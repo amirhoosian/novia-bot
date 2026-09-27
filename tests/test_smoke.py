@@ -15,6 +15,19 @@ def test_bridge_bale_webhook_resolves() -> None:
     assert resolve("/api/v1/bridge/webhooks/bale/").url_name == "bridge-webhook-bale"
 
 
+def test_healthz_endpoint() -> None:
+    """Health check endpoint must be available."""
+    assert resolve("/api/v1/bridge/healthz/").url_name == "bridge-healthz"
+    from django.test import Client
+
+    client = Client()
+    resp = client.get("/api/v1/bridge/healthz/")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+    assert resp.json()["service"] == "nodia-bot"
+    assert resp.json()["platform"] == "bale"
+
+
 def test_disabled_jwt_endpoints_are_not_wired() -> None:
     """[DISABLED:JWT_API] /api/v1/accounts/ must be absent while the flag is off."""
     from config.feature_flags import FEATURE_FLAGS

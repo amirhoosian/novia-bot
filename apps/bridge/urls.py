@@ -6,11 +6,14 @@ from .views import (
     BaleWebhookAPIView,
     BridgeTransferListAPIView,
     GenericRelayAPIView,
+    HealthCheckAPIView,
     RubikaWebhookAPIView,
     TelegramWebhookAPIView,
 )
 
 urlpatterns = [
+    # Health check for webhook infrastructure (load balancer, monitoring).
+    path("healthz/", HealthCheckAPIView.as_view(), name="bridge-healthz"),
     # [DISABLED:FILE_TRANSFER] API-triggered file relay. Re-enable: FEATURE_FILE_TRANSFER=true
     *(
         [

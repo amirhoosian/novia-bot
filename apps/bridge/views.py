@@ -21,6 +21,18 @@ from .utils import check_duplicate_transfer, format_transfer_response
 logger = logging.getLogger(__name__)
 
 
+class HealthCheckAPIView(APIView):
+    """Health check endpoint for webhook infrastructure."""
+
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, *args, **kwargs):
+        """Return 200 OK with basic status."""
+        return Response(
+            {"status": "ok", "service": "nodia-bot", "platform": "bale"}, status=status.HTTP_200_OK
+        )
+
+
 # [DISABLED:FILE_TRANSFER] API-triggered relay — routed only when the flag is on
 # (see apps/bridge/urls.py). Re-enable: FEATURE_FILE_TRANSFER=true
 class GenericRelayAPIView(APIView):
