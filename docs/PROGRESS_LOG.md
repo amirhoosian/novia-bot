@@ -125,3 +125,35 @@
    and account API surface are off; v1 identifies users by `platform_user_id` instead.
 10. `FILE_LOG` (BridgeTransfer admin) stays in migrations; only the admin UI is hidden.
 11. `ASYNC_TASKS=false` forces eager execution but keeps Celery installed so imports don't break.
+
+---
+
+## Step 5 — Objective 5: Activate Bale Only (2026-09-28)
+
+**Actions**
+- Added `HealthCheckAPIView` at `GET /api/v1/bridge/healthz/` (returns JSON `{"status":"ok",...}`).
+- Implemented `BasePlatformWebhookAPIView._extract_update_text()` to parse Bale/Telegram
+  `Update` payloads (`message.text`, `message.chat.id`, `message.from.id`).
+- Modified webhook `post()` to **skip the relay serializer** when `FILE_TRANSFER=false`,
+  so real Bale updates (`/start`, `/help`, …) are accepted and routed to the command registry.
+- Confirmed `BaleConnector` reads `BALE_BOT_TOKEN` / `BALE_API_BASE` from env.
+- Confirmed `BaleCommandHandler` provides Persian `/start` and `/help` messages.
+- Wrote `docs/BALE_SETUP.md` covering: bot creation, env vars, local run, ngrok/Cloudflare
+  tunnel, webhook registration (`setWebhook`), testing commands, production deployment
+  (nginx + gunicorn + systemd configs), webhook payload format, troubleshooting, security.
+- Added `tests/test_smoke.py::test_healthz_endpoint` (GET 200 + JSON body).
+
+**Verification (all green)**
+- `manage.py check` → 0 issues ✅
+- `ruff check .` ✅ · `black --check .` ✅ · `isort --check-only .` ✅
+- `mypy apps config tests` → Success (43 files) ✅
+- `pytest` → 20 passed ✅
+- Health check endpoint responds correctly.
+
+**Assumptions recorded**
+12. The webhook secret (`BALE_WEBHOOK_SECRET`) is optional — when unset, any caller is
+    accepted. Production should set it and Bale will send the `X-Webhook-Secret` header
+    (Bale supports custom headers via webhook config).
+13. Bale uses Telegram-compatible `Update` format; the extractor handles both `from` and
+    `sender` keys for user id.
+14. The health check is unauthenticated (`AllowAny`) — suitable for load balancer probes.
