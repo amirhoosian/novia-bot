@@ -1,0 +1,68 @@
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+extend-exclude = '''
+/(
+  \.venv
+  | docs-site
+)/
+'''
+
+[tool.isort]
+profile = "black"
+line_length = 100
+known_first_party = ["apps", "config", "services"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = [".venv", "docs-site", "مثال مینی اپ بله"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes (unused imports / undefined names)
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # bugbear
+    "C4",  # comprehensions
+]
+ignore = [
+    "E501",   # line length handled by black
+    "B008",   # function call in default arg (DRF patterns)
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Legacy modules kept untouched (tagged/disabled code and standalone helper scripts).
+"apps/bridge/responses.py" = ["F401", "E731"]
+"bot_guide.py" = ["E", "W", "F", "I"]
+"test_connectors.py" = ["E", "W", "F", "I"]
+"config/settings/*.py" = ["E402", "F403", "F401", "F405"]
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "."
+# NOTE: the Django plugin (mypy_django_main) requires django-stubs; it is intentionally
+# not enabled to keep the dev toolchain minimal (see docs/AGENT_SKILLS.md).
+# Enable it later by adding `django-stubs` to requirements-dev.txt and restoring:
+#   plugins = ["mypy_django_main"]
+exclude = ["\\.venv/", "docs-site/", "migrations/"]
+warn_unused_ignores = true
+no_implicit_optional = true
+check_untyped_defs = false
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["apps.*", "config.*"]
+disallow_untyped_defs = false
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings.test"
+python_files = ["test_*.py", "*_test.py"]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "slow: marks tests as slow",
+    "integration: tests that need external services",
+]

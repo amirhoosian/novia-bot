@@ -1,13 +1,15 @@
+from django.contrib.auth.base_user import BaseUserManager
 from django.contrib.auth.models import AbstractBaseUser, PermissionsMixin
 from django.db import models
 from django.utils import timezone
-from django.contrib.auth.base_user import BaseUserManager
 
 
 class UserManager(BaseUserManager):
     use_in_migrations = True
 
-    def _create_user(self, email: str | None, phone_number: str | None, password: str, **extra_fields):
+    def _create_user(
+        self, email: str | None, phone_number: str | None, password: str, **extra_fields
+    ):
         if not email and not phone_number:
             raise ValueError("Either email or phone_number is required.")
 
@@ -17,14 +19,28 @@ class UserManager(BaseUserManager):
         user.save(using=self._db)
         return user
 
-    def create_user(self, email: str | None = None, phone_number: str | None = None, password: str | None = None, **extra_fields):
+    def create_user(
+        self,
+        email: str | None = None,
+        phone_number: str | None = None,
+        password: str | None = None,
+        **extra_fields,
+    ):
         extra_fields.setdefault("is_staff", False)
         extra_fields.setdefault("is_superuser", False)
         if not password:
             raise ValueError("Password is required.")
-        return self._create_user(email=email, phone_number=phone_number, password=password, **extra_fields)
+        return self._create_user(
+            email=email, phone_number=phone_number, password=password, **extra_fields
+        )
 
-    def create_superuser(self, email: str | None = None, phone_number: str | None = None, password: str | None = None, **extra_fields):
+    def create_superuser(
+        self,
+        email: str | None = None,
+        phone_number: str | None = None,
+        password: str | None = None,
+        **extra_fields,
+    ):
         extra_fields.setdefault("is_staff", True)
         extra_fields.setdefault("is_superuser", True)
         extra_fields.setdefault("is_active", True)
@@ -35,7 +51,9 @@ class UserManager(BaseUserManager):
             raise ValueError("Superuser must have is_superuser=True.")
         if not password:
             raise ValueError("Password is required.")
-        return self._create_user(email=email, phone_number=phone_number, password=password, **extra_fields)
+        return self._create_user(
+            email=email, phone_number=phone_number, password=password, **extra_fields
+        )
 
 
 class User(AbstractBaseUser, PermissionsMixin):
@@ -50,7 +68,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     objects = UserManager()
 
     USERNAME_FIELD = "email"
-    REQUIRED_FIELDS = []
+    REQUIRED_FIELDS: list[str] = []
 
     class Meta:
         db_table = "users"

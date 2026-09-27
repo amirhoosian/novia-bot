@@ -61,9 +61,7 @@ class Migration(migrations.Migration):
                 "db_table": "bridge_transfers",
                 "ordering": ("-created_at",),
                 "indexes": [
-                    models.Index(
-                        fields=["user", "status"], name="bridge_tran_user_id_4450ba_idx"
-                    ),
+                    models.Index(fields=["user", "status"], name="bridge_tran_user_id_4450ba_idx"),
                     models.Index(
                         fields=["source_platform", "target_platform"],
                         name="bridge_tran_source__209305_idx",

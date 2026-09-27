@@ -1,4 +1,5 @@
 import os
+
 import requests
 
 from .base import PlatformConnector, PlatformConnectorError, PlatformFile
@@ -25,29 +26,24 @@ class TelegramConnector(PlatformConnector):
         )
         response.raise_for_status()
         payload = response.json()
-        
+
         # Validate response
         self._validate_json_response(payload)
-        
+
         if "result" not in payload:
             raise PlatformConnectorError("Telegram getFile response missing result.")
-        
+
         file_path = payload["result"]["file_path"]
         filename = self._extract_filename(file_ref, file_path=file_path)
-        
+
         # Download actual file
         file_response = requests.get(
-            f"{self.file_api_url}/{file_path}",
-            timeout=self.timeout_seconds
+            f"{self.file_api_url}/{file_path}", timeout=self.timeout_seconds
         )
         file_response.raise_for_status()
         mime_type = self._get_mime_type_from_response(file_response)
-        
-        return PlatformFile(
-            content=file_response.content,
-            filename=filename,
-            mime_type=mime_type
-        )
+
+        return PlatformFile(content=file_response.content, filename=filename, mime_type=mime_type)
 
     def upload_file(self, file: PlatformFile, target_chat_ref: str, caption: str = "") -> dict:
         """Upload file to Telegram."""
@@ -59,8 +55,8 @@ class TelegramConnector(PlatformConnector):
         )
         response.raise_for_status()
         payload = response.json()
-        
+
         # Validate response
         self._validate_json_response(payload)
-        
+
         return payload.get("result", {})

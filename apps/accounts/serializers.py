@@ -20,7 +20,15 @@ class RegisterSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ("id", "email", "phone_number", "first_name", "last_name", "password", "password_confirm")
+        fields = (
+            "id",
+            "email",
+            "phone_number",
+            "first_name",
+            "last_name",
+            "password",
+            "password_confirm",
+        )
         read_only_fields = ("id",)
 
     def validate(self, attrs):
@@ -44,7 +52,10 @@ class EmailOrPhoneTokenObtainPairSerializer(TokenObtainPairSerializer):
         login = attrs.get("login")
         password = attrs.get("password")
 
-        user = User.objects.filter(email__iexact=login).first() or User.objects.filter(phone_number=login).first()
+        user = (
+            User.objects.filter(email__iexact=login).first()
+            or User.objects.filter(phone_number=login).first()
+        )
         if not user or not user.check_password(password):
             raise serializers.ValidationError("Invalid credentials.")
         if not user.is_active:
@@ -61,12 +72,21 @@ class EmailOrPhoneTokenObtainPairSerializer(TokenObtainPairSerializer):
 class ExternalIdentitySerializer(serializers.ModelSerializer):
     class Meta:
         model = ExternalIdentity
-        fields = ("id", "platform", "external_user_id", "external_username", "linked_at", "last_seen_at")
+        fields = (
+            "id",
+            "platform",
+            "external_user_id",
+            "external_username",
+            "linked_at",
+            "last_seen_at",
+        )
         read_only_fields = fields
 
 
 class LinkTokenCreateSerializer(serializers.Serializer):
-    ttl_seconds = serializers.IntegerField(required=False, min_value=60, max_value=1800, default=600)
+    ttl_seconds = serializers.IntegerField(
+        required=False, min_value=60, max_value=1800, default=600
+    )
 
     def create(self, validated_data):
         user = self.context["request"].user
@@ -91,7 +111,9 @@ class LinkTokenRedeemSerializer(serializers.Serializer):
     link_token = serializers.CharField()
     platform = serializers.CharField(max_length=50)
     external_user_id = serializers.CharField(max_length=191)
-    external_username = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    external_username = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, default=""
+    )
 
     default_error_messages = {
         "invalid_token": "Invalid link token.",

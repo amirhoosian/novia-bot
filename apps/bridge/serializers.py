@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
 from apps.accounts.models import ExternalIdentity
+
 from .models import BridgeTransfer
 
 
@@ -19,13 +20,19 @@ class GenericRelaySerializer(serializers.Serializer):
         attrs["target_platform"] = target_platform
 
         if source_platform == target_platform:
-            raise serializers.ValidationError("source_platform and target_platform must be different.")
+            raise serializers.ValidationError(
+                "source_platform and target_platform must be different."
+            )
 
         user = self.context["request"].user
         if not ExternalIdentity.objects.filter(user=user, platform=source_platform).exists():
-            raise serializers.ValidationError(f"Your account is not linked to source platform '{source_platform}'.")
+            raise serializers.ValidationError(
+                f"Your account is not linked to source platform '{source_platform}'."
+            )
         if not ExternalIdentity.objects.filter(user=user, platform=target_platform).exists():
-            raise serializers.ValidationError(f"Your account is not linked to target platform '{target_platform}'.")
+            raise serializers.ValidationError(
+                f"Your account is not linked to target platform '{target_platform}'."
+            )
         return attrs
 
 
@@ -44,7 +51,7 @@ class PlatformWebhookRelaySerializer(serializers.Serializer):
 
 class BridgeTransferSerializer(serializers.ModelSerializer):
     """Serializer for BridgeTransfer model."""
-    
+
     class Meta:
         model = BridgeTransfer
         fields = (

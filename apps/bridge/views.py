@@ -1,22 +1,28 @@
-import os
 import logging
+import os
 
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.models import ExternalIdentity
+
+from .commands import handle_command
 from .models import BridgeTransfer
-from .serializers import GenericRelaySerializer, PlatformWebhookRelaySerializer, BridgeTransferSerializer
+from .serializers import (
+    BridgeTransferSerializer,
+    GenericRelaySerializer,
+    PlatformWebhookRelaySerializer,
+)
 from .tasks import process_bridge_transfer
 from .utils import check_duplicate_transfer, format_transfer_response
-from .commands import handle_command
 
 logger = logging.getLogger(__name__)
 
 
 class GenericRelayAPIView(APIView):
     """Handle file relay requests from authenticated users."""
+
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
@@ -29,8 +35,7 @@ class GenericRelayAPIView(APIView):
         existing = check_duplicate_transfer(request.user, idempotency_key)
         if existing:
             return Response(
-                format_transfer_response(existing, duplicate=True),
-                status=status.HTTP_200_OK
+                format_transfer_response(existing, duplicate=True), status=status.HTTP_200_OK
             )
 
         # Create new transfer
@@ -45,10 +50,9 @@ class GenericRelayAPIView(APIView):
             trigger_source="api",
         )
         process_bridge_transfer.delay(transfer.id)
-        
+
         return Response(
-            format_transfer_response(transfer, queued=True),
-            status=status.HTTP_202_ACCEPTED
+            format_transfer_response(transfer, queued=True), status=status.HTTP_202_ACCEPTED
         )
 
 
@@ -62,6 +66,7 @@ class BridgeTransferListAPIView(generics.ListAPIView):
 
 class BasePlatformWebhookAPIView(APIView):
     """Base class for platform webhook handlers."""
+
     permission_classes = [permissions.AllowAny]
     source_platform = ""
     secret_env_name = ""
@@ -87,8 +92,7 @@ class BasePlatformWebhookAPIView(APIView):
         """Process webhook event."""
         if not self._is_authorized(request):
             return Response(
-                {"detail": "Unauthorized webhook request."},
-                status=status.HTTP_401_UNAUTHORIZED
+                {"detail": "Unauthorized webhook request."}, status=status.HTTP_401_UNAUTHORIZED
             )
 
         serializer = PlatformWebhookRelaySerializer(data=request.data)
@@ -96,15 +100,19 @@ class BasePlatformWebhookAPIView(APIView):
         validated = serializer.validated_data
 
         # Find linked user for this external identity
-        identity = ExternalIdentity.objects.filter(
-            platform=self.source_platform,
-            external_user_id=validated["source_user_id"],
-        ).select_related("user").first()
-        
+        identity = (
+            ExternalIdentity.objects.filter(
+                platform=self.source_platform,
+                external_user_id=validated["source_user_id"],
+            )
+            .select_related("user")
+            .first()
+        )
+
         if not identity:
             return Response(
                 {"detail": "No linked user found for source identity."},
-                status=status.HTTP_404_NOT_FOUND
+                status=status.HTTP_404_NOT_FOUND,
             )
 
         # Check for duplicate transfer
@@ -112,8 +120,7 @@ class BasePlatformWebhookAPIView(APIView):
         existing = check_duplicate_transfer(identity.user, idempotency_key)
         if existing:
             return Response(
-                format_transfer_response(existing, duplicate=True),
-                status=status.HTTP_200_OK
+                format_transfer_response(existing, duplicate=True), status=status.HTTP_200_OK
             )
 
         # Create new transfer
@@ -128,10 +135,9 @@ class BasePlatformWebhookAPIView(APIView):
             trigger_source=f"webhook:{self.source_platform}",
         )
         process_bridge_transfer.delay(transfer.id)
-        
+
         return Response(
-            format_transfer_response(transfer, queued=True),
-            status=status.HTTP_202_ACCEPTED
+            format_transfer_response(transfer, queued=True), status=status.HTTP_202_ACCEPTED
         )
 
 
@@ -142,6 +148,7 @@ class TelegramWebhookAPIView(BasePlatformWebhookAPIView):
 
 class BaleWebhookAPIView(BasePlatformWebhookAPIView):
     """Bale-specific webhook handler with command support."""
+
     source_platform = "bale"
     secret_env_name = "BALE_WEBHOOK_SECRET"
 

@@ -52,3 +52,40 @@
 **Assumptions recorded**
 5. To avoid two drifting copies of the rules, `.agentrules` is canonical and `AGENTS.md`
    contains a summary that links to it (both files exist at the repo root as required).
+
+---
+
+## Step 3 — Objective 3: Skills & Tooling (2026-09-28)
+
+**Actions**
+- Virtualenv `.venv` (CPython 3.13.15) via `uv 0.12.19`.
+- Installed tooling: `ruff 0.16.9`, `black 26.5.1`, `isort 9.0.1`, `mypy 2.3.1`,
+  `pytest 9.1.1`, `pytest-django 4.14.0`, `pre-commit 4.6.2`.
+- Installed future-use libraries: `httpx 0.28.1`, `pypdf 6.19.0`, `python-docx 1.2.0`,
+  `numpy 2.5.3`.
+- Created `pyproject.toml` (black/isort/ruff/mypy/pytest config), `requirements-dev.txt`,
+  `.pre-commit-config.yaml`, `config/settings/test.py` (SQLite + eager Celery for tests),
+  `tests/` with smoke + command-registry tests (9 tests).
+- Formatted the existing codebase with `black` + `isort` and applied ruff auto-fixes
+  (trailing whitespace, import order, `typing.Dict/Optional` modernization, unused `Dict/Any`
+  imports in `apps/platforms/base.py`). **No logic changed** — tests + system checks stayed green.
+- Fixed 3 mypy errors with type annotations only (`responses.error_code`,
+  `User.REQUIRED_FIELDS`, `RubikaConnector._call_api`).
+- `pre-commit run --all-files` → ruff/black/isort/mypy all **Passed** (hook tags verified to
+  exist upstream before pinning).
+- Wrote `docs/AGENT_SKILLS.md`.
+
+**Verification (all green)**
+- `manage.py check` → 0 issues ✅
+- `ruff check .` ✅ · `black --check .` ✅ · `isort --check-only .` ✅
+- `mypy apps config tests` → Success (41 files) ✅
+- `pytest` → 9 passed ✅
+- `pre-commit run --all-files` → 4/4 Passed ✅
+
+**Assumptions recorded**
+6. The Django mypy plugin (`django-stubs`) is intentionally **not** installed — keeping the
+   student-bot toolchain minimal; enable instructions are commented in `pyproject.toml`.
+7. New HTTP code will use `httpx`; existing connectors keep `requests` untouched (breaking
+   them is forbidden by the brief).
+8. Repo-wide reformatting was done as part of this step so that the formatting gates can be
+   enforced from now on; it changes formatting only, never string contents.

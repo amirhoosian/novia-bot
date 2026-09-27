@@ -10,6 +10,7 @@ This script helps you:
 
 import os
 import sys
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -59,7 +60,7 @@ def print_info(text):
 def explain_how_it_works():
     """Explain the complete flow of the bot integration"""
     print_header("HOW THE BOT INTEGRATION WORKS")
-    
+
     print_section("1️⃣  SYSTEM ARCHITECTURE")
     print("""
     ┌─────────────────────────────────────────────────────────────┐
@@ -77,22 +78,22 @@ def explain_how_it_works():
     → Celery creates async file transfer task
     → File is downloaded and re-uploaded to target platform
     """)
-    
+
     print_section("2️⃣  CURRENT SETUP STATUS")
-    
+
     checks = [
         ("Telegram Token", TELEGRAM_BOT_TOKEN),
         ("Bale Token", BALE_BOT_TOKEN),
         ("Rubika Token", RUBIKA_BOT_TOKEN),
     ]
-    
+
     for name, token in checks:
         if token:
             truncated = token[:20] + "..." if len(token) > 20 else token
             print_success(f"{name}: {truncated}")
         else:
             print_error(f"{name}: NOT SET")
-    
+
     print_section("3️⃣  WEBHOOK ENDPOINTS AVAILABLE")
     print("""
     • Telegram: POST http://your-domain/api/v1/bridge/webhooks/telegram/
@@ -101,7 +102,7 @@ def explain_how_it_works():
     
     These endpoints are ALREADY set up in Django!
     """)
-    
+
     print_section("4️⃣  WHY NOTHING HAPPENS WHEN YOU START")
     print("""
     ❌ PROBLEM 1: Webhook not configured on platform
@@ -117,7 +118,7 @@ def explain_how_it_works():
     ❌ PROBLEM 4: No /start command handler
        → Bot doesn't respond to /start
     """)
-    
+
     print_section("5️⃣  COMPLETE STARTUP SEQUENCE")
     print("""
     Step 1: Start Django Server
@@ -163,7 +164,7 @@ def explain_how_it_works():
 def explain_database_schema():
     """Explain the database structure"""
     print_header("DATABASE SCHEMA")
-    
+
     print_section("📊 USERS TABLE (accounts_user)")
     print("""
     ┌──────────────────────────────────────┐
@@ -177,7 +178,7 @@ def explain_database_schema():
     │ date_joined: DateTime                │
     └──────────────────────────────────────┘
     """)
-    
+
     print_section("🔗 LINKED IDENTITIES TABLE (accounts_external_identity)")
     print("""
     ┌──────────────────────────────────────┐
@@ -197,7 +198,7 @@ def explain_database_schema():
       - Bale user 67890
       - Rubika user 11111
     """)
-    
+
     print_section("💾 FILE TRANSFER TABLE (bridge_bridge_transfer)")
     print("""
     ┌──────────────────────────────────────┐
@@ -227,7 +228,7 @@ def explain_database_schema():
 def explain_api_usage():
     """Explain how to use the API"""
     print_header("API USAGE GUIDE")
-    
+
     print_section("1️⃣  REGISTER NEW USER")
     print("""
     POST /api/v1/accounts/register/
@@ -250,7 +251,7 @@ def explain_api_usage():
         "access": "eyJ..."
     }
     """)
-    
+
     print_section("2️⃣  LOGIN")
     print("""
     POST /api/v1/accounts/login/
@@ -267,7 +268,7 @@ def explain_api_usage():
         "access": "eyJ..."
     }
     """)
-    
+
     print_section("3️⃣  CREATE LINK TOKEN")
     print("""
     POST /api/v1/accounts/link-tokens/create/
@@ -284,7 +285,7 @@ def explain_api_usage():
         "expires_at": "2026-04-26T12:30:00Z"
     }
     """)
-    
+
     print_section("4️⃣  LINK PLATFORM IDENTITY")
     print("""
     POST /api/v1/accounts/link-tokens/redeem/
@@ -306,7 +307,7 @@ def explain_api_usage():
         }
     }
     """)
-    
+
     print_section("5️⃣  RELAY FILE BETWEEN PLATFORMS")
     print("""
     POST /api/v1/bridge/relay-file/
@@ -334,7 +335,7 @@ def explain_api_usage():
 def explain_webhook_flow():
     """Explain the webhook flow"""
     print_header("WEBHOOK FLOW EXPLAINED")
-    
+
     print("""
     📱 USER SENDS MESSAGE ON BALE
     │
@@ -383,9 +384,9 @@ def explain_webhook_flow():
 def system_requirements():
     """Show system requirements"""
     print_header("SYSTEM REQUIREMENTS & SETUP")
-    
+
     print_section("✅ REQUIRED SERVICES")
-    
+
     services = [
         ("Python 3.9+", "Language runtime"),
         ("Django 5.1", "Web framework"),
@@ -393,10 +394,10 @@ def system_requirements():
         ("Redis", "Message broker for Celery"),
         ("Celery 5.4", "Async task queue"),
     ]
-    
+
     for service, desc in services:
         print_success(f"{service:20} - {desc}")
-    
+
     print_section("📦 TERMINAL WINDOWS NEEDED")
     print("""
     Window 1: Django Server
@@ -415,7 +416,7 @@ def system_requirements():
     $ celery -A config events
     Real-time task monitoring
     """)
-    
+
     print_section("🔑 ENVIRONMENT VARIABLES")
     print("""
     REQUIRED:
@@ -438,7 +439,7 @@ def system_requirements():
 def main():
     """Main menu"""
     print_header("BOT INTEGRATION GUIDE & TROUBLESHOOTING")
-    
+
     print_section("📚 SELECT TOPIC:")
     print("""
     1. How the bot integration works (Architecture)
@@ -448,10 +449,10 @@ def main():
     5. System requirements & setup
     6. Exit
     """)
-    
+
     while True:
         choice = input(f"\n{COLORS['BOLD']}Select option (1-6): {COLORS['END']}").strip()
-        
+
         if choice == "1":
             explain_how_it_works()
         elif choice == "2":
