@@ -89,3 +89,39 @@
    them is forbidden by the brief).
 8. Repo-wide reformatting was done as part of this step so that the formatting gates can be
    enforced from now on; it changes formatting only, never string contents.
+
+---
+
+## Step 4 — Objective 4: Disable Non-Essential Features (2026-09-28)
+
+**Actions**
+- Created `config/feature_flags.py` with 9 flags (defaults set for v1: only Bale + AI on).
+- Wired flags into `config/settings/base.py`: conditional `INSTALLED_APPS` (simplejwt), DRF
+  auth/permission classes, `CELERY_TASK_ALWAYS_EAGER` forced `True`.
+- Conditional URL routing in `config/urls.py`, `apps/accounts/urls.py`, `apps/bridge/urls.py`
+  — disabled endpoints return 404, not public.
+- Connector registry (`apps/platforms/registry.py`) returns `PlatformConnectorError` for
+  telegram/rubika when `TELEGRAM_RUBIKA=false` (avoids reading their tokens at boot).
+- Command registry (`apps/bridge/commands.py`) registers only `/start`, `/help` for Bale;
+  `/link`, `/send` gated behind `MULTI_PLATFORM_LINK` and `FILE_TRANSFER`.
+- Webhook base view (`apps/bridge/views.py`) skips the relay serializer when
+  `FILE_TRANSFER=false` so real Bale updates are parsed for commands.
+- Admin registrations hidden behind flags (`FILE_LOG`, `CUSTOM_USER`).
+- Tagged every disabled block with `# [DISABLED:FEATURE_NAME]`.
+- Added `.env.example` entries for all `FEATURE_*` + AI config keys.
+- Wrote `docs/DISABLED_FEATURES.md` with feature table, file list, re-enable instructions.
+- Added `tests/test_feature_flags.py` and extended `tests/test_smoke.py` to assert routing.
+
+**Verification (all green)**
+- `manage.py check` → 0 issues ✅
+- `ruff check .` ✅ · `black --check .` ✅ · `isort --check-only .` ✅
+- `mypy apps config tests` → Success (43 files) ✅
+- `pytest` → 19 passed ✅
+- Both default flags and `FEATURE_FORCE_ALL=true` boot cleanly.
+
+**Assumptions recorded**
+9. `CUSTOM_USER` is not deleted — the custom user model and its migrations are kept because
+   `AUTH_USER_MODEL` and `BridgeTransfer.user` FK depend on them. Disabling means the admin
+   and account API surface are off; v1 identifies users by `platform_user_id` instead.
+10. `FILE_LOG` (BridgeTransfer admin) stays in migrations; only the admin UI is hidden.
+11. `ASYNC_TASKS=false` forces eager execution but keeps Celery installed so imports don't break.
