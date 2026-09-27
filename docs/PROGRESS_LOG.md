@@ -157,3 +157,39 @@
 13. Bale uses Telegram-compatible `Update` format; the extractor handles both `from` and
     `sender` keys for user id.
 14. The health check is unauthenticated (`AllowAny`) — suitable for load balancer probes.
+
+---
+
+## Step 6 — Objective 6: Base Student Features (2026-09-28)
+
+**Actions**
+- Created `apps.chat` with `ChatMessage` model (no dependency on `accounts.User`; identified by
+  `platform` + `platform_user_id`).
+- Created `services/ai.py` with `AIService` (httpx-based, supports DeepSeek V3.2 / GLM-4.5),
+  `AIMessage`, `AIResponse`, and `ask_ai()` convenience function.
+- Created `services/chat.py` with `ChatService` (`append`, `get_history`, `clear_history`,
+  `count_messages`).
+- Extended `BaleCommandHandler` with Persian implementations:
+  - `handle_ask(chat_id, user_id, "/ask <question>")` — saves user message, fetches
+    history, calls AI with system prompt + context, saves assistant reply, sends answer
+    (split if >4000 chars).
+  - `handle_reset(chat_id, user_id)` — clears history via `ChatService.clear_history`.
+  - `handle_about(chat_id, user_id)` — sends static about message.
+- Updated base `CommandHandler` to pass full command text to handlers (so `handle_ask`
+  can parse arguments) and register `/ask`, `/reset`, `/about` when `AI_ASK=true`.
+- Updated welcome/help/about messages in Persian for Bale.
+- Added tests: `tests/test_chat_service.py` (5 tests), `tests/test_bale_commands.py` (6 tests).
+
+**Verification (all green)**
+- `manage.py check` → 0 issues ✅
+- `ruff check .` ✅ · `black --check .` ✅ · `isort --check-only .` ✅
+- `mypy apps config tests` → Success (48 files) ✅
+- `pytest` → 32 passed ✅
+
+**Assumptions recorded**
+15. The AI system prompt is hardcoded in `BaleCommandHandler.handle_ask` for simplicity;
+    could be moved to env/config later.
+16. Chat history limit is 10 messages for context (to control token usage).
+17. Bale message length limit assumed ~4000 chars; long answers are split.
+18. No streaming support yet — full response is buffered before sending.
+19. `AI_API_KEY`, `AI_API_BASE`, `AI_MODEL`, `AI_TIMEOUT_SECONDS` read from env (see `.env.example`).
