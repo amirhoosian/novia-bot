@@ -193,3 +193,35 @@
 17. Bale message length limit assumed ~4000 chars; long answers are split.
 18. No streaming support yet — full response is buffered before sending.
 19. `AI_API_KEY`, `AI_API_BASE`, `AI_MODEL`, `AI_TIMEOUT_SECONDS` read from env (see `.env.example`).
+
+---
+
+## Step 7 — Objective 7: Subscription Scaffold (2026-09-28)
+
+**Actions**
+- Added `Subscription` model to `apps.chat.models` with fields: `platform`,
+  `platform_user_id`, `plan` (FREE/BASIC/PRO/YEARLY), `started_at`, `expires_at`,
+  `is_active`. Unique constraint on `(platform, platform_user_id)`.
+- Created `services/subscription.py` with `@requires_subscription(min_plan)` decorator
+  implementing a plan hierarchy (FREE=0, BASIC=1, PRO=2, YEARLY=3). Not applied to any
+  command yet — scaffold only.
+- Added `/subscribe` command to `BaleCommandHandler` returning a placeholder Persian
+  message listing future paid tiers (Basic/Pro/Yearly).
+- Registered `/subscribe` in base `CommandHandler.handlers` (always enabled).
+- Updated welcome/help messages in Persian to include `/subscribe`.
+- Wrote `docs/ROADMAP.md` with phased plan (v1.0 → v3.0), effort estimates (S/M/L/XL),
+  3-month priority list, and monthly cost estimate (USD/IRT).
+
+**Verification (all green)**
+- `manage.py check` → 0 issues ✅
+- `ruff check .` ✅ · `black --check .` ✅ · `isort --check-only .` ✅
+- `mypy apps config tests` → Success (48 files) ✅
+- `pytest` → 32 passed ✅
+
+**Assumptions recorded**
+20. No payment gateway integration yet — `Subscription` is a stub; decorator logs
+    and sends upgrade message but doesn't enforce.
+21. Plan hierarchy is hardcoded in decorator; could be moved to model/config later.
+22. `/subscribe` is always enabled (not behind a feature flag) since it's informational.
+23. Cost estimates use DeepSeek pricing (~$0.14/1M input, $0.28/1M output tokens) and
+    a modest VPS; actual cost depends on usage.
