@@ -52,6 +52,10 @@ class CommandHandler(ABC):
         about_msg = self.get_about_message()
         self.send_message(chat_id, about_msg)
 
+    def handle_subscribe(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /subscribe command - to be implemented by subclasses."""
+        raise NotImplementedError
+
     def get_welcome_message(self, user_id: str) -> str:
         """Override to customize welcome message."""
         return (
@@ -99,6 +103,17 @@ class CommandHandler(ABC):
             "Version: 1.0.0"
         )
 
+    def get_subscribe_message(self) -> str:
+        """Override to customize subscribe message."""
+        return (
+            "💎 Premium Subscriptions\n\n"
+            "Currently only the free tier is available. Paid features coming soon:\n\n"
+            "• **Basic** — Faster responses, longer history\n"
+            "• **Pro** — Access to advanced models, priority queue\n"
+            "• **Yearly** — 20% discount, priority support\n\n"
+            "For launch updates: /about"
+        )
+
     def handle_unknown_command(self, chat_id: str, user_id: str, command: str) -> None:
         """Handle unknown commands."""
         msg = f"❌ Unknown command: {command}\n\nType /help for available commands."
@@ -119,6 +134,7 @@ class CommandHandler(ABC):
             "/start": self.handle_start,
             "/help": self.handle_help,
             "/about": self.handle_about,
+            "/subscribe": self.handle_subscribe,
         }
         # [DISABLED:MULTI_PLATFORM_LINK] /link belongs to the account-linking flow.
         # Re-enable: FEATURE_MULTI_PLATFORM_LINK=true
@@ -166,7 +182,8 @@ class BaleCommandHandler(CommandHandler):
             "/help - نمایش راهنما\n"
             "/ask <سوال> - پرسش از هوش مصنوعی\n"
             "/reset - پاک کردن تاریخچه چت\n"
-            "/about - درباره ربات"
+            "/about - درباره ربات\n"
+            "/subscribe - اشتراک‌های پیشرفته"
         )
 
     def get_help_message(self) -> str:
@@ -176,7 +193,8 @@ class BaleCommandHandler(CommandHandler):
             "• /help — این راهنما\n"
             "• /ask <سوال> — پرسش از هوش مصنوعی\n"
             "• /reset — پاک کردن تاریخچه چت شما\n"
-            "• /about — اطلاعات ربات\n\n"
+            "• /about — اطلاعات ربات\n"
+            "• /subscribe — اشتراک‌های پیشرفته\n\n"
             "برای کمک بیشتر: /start"
         )
 
@@ -200,14 +218,24 @@ class BaleCommandHandler(CommandHandler):
             "نسخه: ۱.۰.۰"
         )
 
-    def handle_ask(self, chat_id: str, user_id: str, question: str) -> None:
+    def get_subscribe_message(self) -> str:
+        return (
+            "💎 اشتراک‌های پیشرفته\n\n"
+            "فعلا فقط نسخه رایگان موجود است. ویژگی‌های پولی به‌زودی اضافه می‌شوند:\n\n"
+            "• **Basic** — پاسخ‌های سریع‌تر، تاریخچه طولانی‌تر\n"
+            "• **Pro** — دسترسی به مدل‌های پیشرفته‌تر، اولویت در صف\n"
+            "• **Yearly** — تخفیف ۲۰٪، پشتیبانی اولویت‌دار\n\n"
+            "برای اطلاع از راه‌اندازی: /about"
+        )
+
+    def handle_ask(self, chat_id: str, user_id: str, command: str) -> None:
         """Handle /ask <question> command."""
         # Import here to avoid circular imports at module load time
         from services.ai import AIService, AIServiceError
         from services.chat import ChatService
 
         # Extract the question from the command
-        parts = question.split(maxsplit=1)
+        parts = command.split(maxsplit=1)
         if len(parts) < 2:
             self.send_message(
                 chat_id, "❌ لطفاً سوال خود را بعد از /ask بنویسید.\nمثال: /ask پایتون چیه؟"
@@ -285,6 +313,10 @@ class BaleCommandHandler(CommandHandler):
         about_msg = self.get_about_message()
         self.send_message(chat_id, about_msg)
 
+    def handle_subscribe(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /subscribe command."""
+        self.send_message(chat_id, self.get_subscribe_message())
+
 
 class TelegramCommandHandler(CommandHandler):
     """English messages for Telegram platform."""
@@ -311,6 +343,9 @@ class TelegramCommandHandler(CommandHandler):
     def handle_about(self, chat_id: str, user_id: str, _command: str = "") -> None:
         logger.warning("handle_about not implemented for Telegram")
 
+    def handle_subscribe(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        logger.warning("handle_subscribe not implemented for Telegram")
+
 
 class RubikaCommandHandler(CommandHandler):
     """Persian messages for Rubika platform."""
@@ -336,6 +371,9 @@ class RubikaCommandHandler(CommandHandler):
 
     def handle_about(self, chat_id: str, user_id: str, _command: str = "") -> None:
         logger.warning("handle_about not implemented for Rubika")
+
+    def handle_subscribe(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        logger.warning("handle_subscribe not implemented for Rubika")
 
 
 # Command handler registry
