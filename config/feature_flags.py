@@ -1,0 +1,95 @@
+"""Central feature flags for nodia-bot.
+
+Every feature in this project must be behind a flag (see ``.agentrules`` §5).
+Flags default to the v1 posture of the bot: **Bale + AI chat only**.
+
+Re-enable any feature without touching code by setting the matching environment
+variable in ``.env``::
+
+    FEATURE_FILE_TRANSFER=true
+    FEATURE_JWT_API=true
+    FEATURE_MULTI_PLATFORM_LINK=true
+    FEATURE_ASYNC_TASKS=true
+    FEATURE_TELEGRAM_RUBIKA=true
+    FEATURE_FILE_LOG=true
+    FEATURE_CUSTOM_USER=true
+
+Disabled blocks in the codebase are tagged with ``# [DISABLED:FEATURE_NAME]``
+(see ``docs/DISABLED_FEATURES.md``). Never delete a disabled block.
+"""
+
+from __future__ import annotations
+
+import os
+
+# Master switch: True forces every flag on (useful while migrating).
+FORCE_ALL_ENABLED = os.getenv("FEATURE_FORCE_ALL", "false").strip().lower() == "true"
+
+#: Default state of every flag for v1 (Bale-only student AI bot).
+DEFAULT_FLAGS: dict[str, bool] = {
+    # [DISABLED:FILE_TRANSFER] cross-platform file relay (services/tasks/commands/API)
+    "FILE_TRANSFER": False,
+    # [DISABLED:JWT_API] DRF JWT auth + account endpoints (not needed for webhooks)
+    "JWT_API": False,
+    # [DISABLED:MULTI_PLATFORM_LINK] identity linking across platforms
+    "MULTI_PLATFORM_LINK": False,
+    # [DISABLED:ASYNC_TASKS] Celery/Redis — tasks run synchronously (eager)
+    "ASYNC_TASKS": False,
+    # [DISABLED:TELEGRAM_RUBIKA] Telegram + Rubika connectors/webhooks
+    "TELEGRAM_RUBIKA": False,
+    # [DISABLED:FILE_LOG] file-transfer logging model/API surface
+    "FILE_LOG": False,
+    # [DISABLED:CUSTOM_USER] complex custom user model & account flows (kept for schema)
+    "CUSTOM_USER": False,
+    # --- active in v1 ---
+    "BALE_CONNECTOR": True,  # Bale messenger is the only supported platform
+    "AI_ASK": True,  # /ask command (DeepSeek V3.2 / GLM-4.5)
+}
+
+
+def _read_flag(name: str, default: bool) -> bool:
+    """Read a single flag from the environment.
+
+    Args:
+        name: Flag key, e.g. ``FILE_TRANSFER``.
+        default: Value used when the environment variable is not set.
+
+    Returns:
+        The resolved boolean value of the flag.
+    """
+    if FORCE_ALL_ENABLED:
+        return True
+    raw = os.getenv(f"FEATURE_{name}")
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def build_flags() -> dict[str, bool]:
+    """Resolve every feature flag (defaults overridden by ``FEATURE_*`` env vars).
+
+    Returns:
+        Mapping of flag name to boolean state.
+    """
+    return {name: _read_flag(name, default) for name, default in DEFAULT_FLAGS.items()}
+
+
+#: Resolved flags — import this, do not call :func:`build_flags` repeatedly.
+FEATURE_FLAGS: dict[str, bool] = build_flags()
+
+
+def is_enabled(name: str) -> bool:
+    """Return whether the named feature flag is enabled.
+
+    Args:
+        name: Flag key, e.g. ``FILE_TRANSFER``.
+
+    Returns:
+        ``True`` when enabled; unknown names return ``False``.
+
+    Raises:
+        KeyError: If ``name`` is not a registered flag.
+    """
+    if name not in DEFAULT_FLAGS:
+        raise KeyError(f"Unknown feature flag: {name}")
+    return FEATURE_FLAGS[name]

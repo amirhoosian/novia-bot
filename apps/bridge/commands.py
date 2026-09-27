@@ -4,6 +4,8 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 
+from config.feature_flags import FEATURE_FLAGS
+
 logger = logging.getLogger(__name__)
 
 
@@ -90,9 +92,15 @@ class CommandHandler(ABC):
         handlers: dict[str, Callable] = {
             "/start": self.handle_start,
             "/help": self.handle_help,
-            "/link": self.handle_link,
-            "/send": self.handle_send,
         }
+        # [DISABLED:MULTI_PLATFORM_LINK] /link belongs to the account-linking flow.
+        # Re-enable: FEATURE_MULTI_PLATFORM_LINK=true
+        if FEATURE_FLAGS["MULTI_PLATFORM_LINK"]:
+            handlers["/link"] = self.handle_link
+        # [DISABLED:FILE_TRANSFER] /send explains the file-transfer flow.
+        # Re-enable: FEATURE_FILE_TRANSFER=true
+        if FEATURE_FLAGS["FILE_TRANSFER"]:
+            handlers["/send"] = self.handle_send
 
         handler = handlers.get(command)
         if handler:
@@ -197,8 +205,12 @@ def get_command_handler(platform: str) -> CommandHandler | None:
     if not _COMMAND_HANDLERS:
         # Initialize handlers on first use
         register_command_handler(BaleCommandHandler())
-        register_command_handler(TelegramCommandHandler())
-        register_command_handler(RubikaCommandHandler())
+        # [DISABLED:TELEGRAM_RUBIKA] Telegram/Rubika handlers are not registered while
+        # their platforms are disabled (avoids requiring their bot tokens at boot).
+        # Re-enable: FEATURE_TELEGRAM_RUBIKA=true
+        if FEATURE_FLAGS["TELEGRAM_RUBIKA"]:
+            register_command_handler(TelegramCommandHandler())
+            register_command_handler(RubikaCommandHandler())
 
     return _COMMAND_HANDLERS.get(platform)
 

@@ -5,6 +5,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Feature flags must be resolved after load_dotenv() so that .env values are honoured.
+from config.feature_flags import FEATURE_FLAGS  # noqa: E402
+
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "change-me")
@@ -19,7 +22,9 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
-    "rest_framework_simplejwt",
+    # [DISABLED:JWT_API] JWT authentication is not needed for webhook-only operation.
+    # Re-enable with FEATURE_JWT_API=true (also re-adds the /api/v1/accounts/ endpoints).
+    *(["rest_framework_simplejwt"] if FEATURE_FLAGS["JWT_API"] else []),
     "apps.accounts",
     "apps.bridge",
 ]
@@ -86,15 +91,30 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 AUTH_USER_MODEL = "accounts.User"
 
-REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
-    ),
-    "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
-}
+# [DISABLED:JWT_API] JWT authentication is disabled in v1 (webhooks are AllowAny).
+# Re-enable with FEATURE_JWT_API=true — restores JWT auth + IsAuthenticated-by-default API.
+REST_FRAMEWORK: dict[str, object]
+if FEATURE_FLAGS["JWT_API"]:
+    REST_FRAMEWORK = {
+        "DEFAULT_AUTHENTICATION_CLASSES": (
+            "rest_framework_simplejwt.authentication.JWTAuthentication",
+        ),
+        "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
+    }
+else:
+    # No auth classes: any endpoint that still requires authentication is unreachable
+    # instead of becoming public. Webhook views set AllowAny explicitly and keep working.
+    REST_FRAMEWORK = {
+        "DEFAULT_AUTHENTICATION_CLASSES": (),
+        "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
+    }
 
 CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://127.0.0.1:6379/0")
 CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
-CELERY_TASK_ALWAYS_EAGER = os.getenv("CELERY_TASK_ALWAYS_EAGER", "False").lower() == "true"
+# [DISABLED:ASYNC_TASKS] Celery/Redis disabled → every task runs synchronously in-process
+# (eager mode), so the bot works without a broker. Re-enable with FEATURE_ASYNC_TASKS=true.
+CELERY_TASK_ALWAYS_EAGER = (not FEATURE_FLAGS["ASYNC_TASKS"]) or (
+    os.getenv("CELERY_TASK_ALWAYS_EAGER", "False").lower() == "true"
+)
 CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_TIME_LIMIT = int(os.getenv("CELERY_TASK_TIME_LIMIT", "300"))

@@ -57,6 +57,9 @@ class UserManager(BaseUserManager):
 
 
 class User(AbstractBaseUser, PermissionsMixin):
+    # [DISABLED:CUSTOM_USER] Kept for schema compatibility only — not used to identify
+    # end users in v1 (bot users are addressed by platform + platform_user_id).
+    # Re-enable: FEATURE_CUSTOM_USER=true
     email = models.EmailField(unique=True, null=True, blank=True)
     phone_number = models.CharField(max_length=20, unique=True, null=True, blank=True)
     first_name = models.CharField(max_length=100, blank=True)
@@ -77,6 +80,9 @@ class User(AbstractBaseUser, PermissionsMixin):
         return self.email or self.phone_number or f"user-{self.pk}"
 
 
+# [DISABLED:MULTI_PLATFORM_LINK] Link-token + identity models are retained (schema), but
+# the linking endpoints and /link command are switched off in v1.
+# Re-enable: FEATURE_MULTI_PLATFORM_LINK=true
 class UserLinkToken(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="link_tokens")
     token_hash = models.CharField(max_length=64, unique=True, db_index=True)
@@ -97,6 +103,7 @@ class UserLinkToken(models.Model):
         return self.used_at is not None
 
 
+# [DISABLED:MULTI_PLATFORM_LINK] See UserLinkToken above.
 class ExternalIdentity(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="external_identities")
     platform = models.CharField(max_length=50)

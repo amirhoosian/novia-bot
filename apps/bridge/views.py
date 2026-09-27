@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.models import ExternalIdentity
+from config.feature_flags import FEATURE_FLAGS
 
 from .commands import handle_command
 from .models import BridgeTransfer
@@ -20,6 +21,8 @@ from .utils import check_duplicate_transfer, format_transfer_response
 logger = logging.getLogger(__name__)
 
 
+# [DISABLED:FILE_TRANSFER] API-triggered relay — routed only when the flag is on
+# (see apps/bridge/urls.py). Re-enable: FEATURE_FILE_TRANSFER=true
 class GenericRelayAPIView(APIView):
     """Handle file relay requests from authenticated users."""
 
@@ -56,6 +59,8 @@ class GenericRelayAPIView(APIView):
         )
 
 
+# [DISABLED:FILE_LOG] Transfer history endpoint — routed only when FILE_TRANSFER is on.
+# Re-enable: FEATURE_FILE_LOG=true (router also needs FEATURE_FILE_TRANSFER=true)
 class BridgeTransferListAPIView(generics.ListAPIView):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = BridgeTransferSerializer
@@ -88,11 +93,53 @@ class BasePlatformWebhookAPIView(APIView):
             return handle_command(self.source_platform, chat_id, user_id, text)
         return False
 
+    @staticmethod
+    def _extract_update_text(data: dict) -> tuple[str, str, str] | None:
+        """Extract ``(chat_id, user_id, text)`` from a platform ``Update`` payload.
+
+        Uses the Telegram-shaped update that Bale also sends
+        (``message.text`` / ``message.chat.id`` / ``message.from.id``).
+
+        Args:
+            data: Raw webhook JSON body.
+
+        Returns:
+            A ``(chat_id, user_id, text)`` tuple, or ``None`` when the payload carries
+            no usable text message.
+        """
+        message = data.get("message") or data.get("edited_message")
+        if not isinstance(message, dict):
+            return None
+        text = message.get("text") or message.get("caption")
+        chat = message.get("chat") or {}
+        sender = message.get("from") or message.get("sender") or {}
+        chat_id = chat.get("id")
+        user_id = sender.get("id")
+        if not text or chat_id is None or user_id is None:
+            return None
+        return str(chat_id), str(user_id), str(text)
+
     def post(self, request, *args, **kwargs):
         """Process webhook event."""
         if not self._is_authorized(request):
             return Response(
                 {"detail": "Unauthorized webhook request."}, status=status.HTTP_401_UNAUTHORIZED
+            )
+
+        # [DISABLED:FILE_TRANSFER] While the file bridge is off, the webhook only serves
+        # bot commands: the relay serializer/identity lookup is skipped so that real
+        # platform updates (/start, /ask, ...) are accepted.
+        # Re-enable: FEATURE_FILE_TRANSFER=true
+        if not FEATURE_FLAGS["FILE_TRANSFER"]:
+            data = request.data if isinstance(request.data, dict) else {}
+            extracted = self._extract_update_text(data)
+            handled = False
+            if extracted:
+                chat_id, user_id, text = extracted
+                handled = self._handle_webhook_text(request, chat_id, user_id, text)
+            return Response(
+                {"ok": True, "command_handled": bool(handled)},
+                status=status.HTTP_200_OK,
             )
 
         serializer = PlatformWebhookRelaySerializer(data=request.data)

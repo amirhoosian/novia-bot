@@ -1,5 +1,7 @@
 from django.urls import path
 
+from config.feature_flags import FEATURE_FLAGS
+
 from .views import (
     BaleWebhookAPIView,
     BridgeTransferListAPIView,
@@ -9,9 +11,33 @@ from .views import (
 )
 
 urlpatterns = [
-    path("relay-file/", GenericRelayAPIView.as_view(), name="bridge-relay-file"),
-    path("transfers/", BridgeTransferListAPIView.as_view(), name="bridge-transfers-list"),
-    path("webhooks/telegram/", TelegramWebhookAPIView.as_view(), name="bridge-webhook-telegram"),
+    # [DISABLED:FILE_TRANSFER] API-triggered file relay. Re-enable: FEATURE_FILE_TRANSFER=true
+    *(
+        [
+            path("relay-file/", GenericRelayAPIView.as_view(), name="bridge-relay-file"),
+            path("transfers/", BridgeTransferListAPIView.as_view(), name="bridge-transfers-list"),
+        ]
+        if FEATURE_FLAGS["FILE_TRANSFER"]
+        else []
+    ),
+    # Always on: the v1 target platform.
     path("webhooks/bale/", BaleWebhookAPIView.as_view(), name="bridge-webhook-bale"),
-    path("webhooks/rubika/", RubikaWebhookAPIView.as_view(), name="bridge-webhook-rubika"),
+    # [DISABLED:TELEGRAM_RUBIKA] Webhooks for the disabled platforms.
+    # Re-enable: FEATURE_TELEGRAM_RUBIKA=true
+    *(
+        [
+            path(
+                "webhooks/telegram/",
+                TelegramWebhookAPIView.as_view(),
+                name="bridge-webhook-telegram",
+            ),
+            path(
+                "webhooks/rubika/",
+                RubikaWebhookAPIView.as_view(),
+                name="bridge-webhook-rubika",
+            ),
+        ]
+        if FEATURE_FLAGS["TELEGRAM_RUBIKA"]
+        else []
+    ),
 ]
