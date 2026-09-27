@@ -19,50 +19,66 @@ class CommandHandler(ABC):
         """Send a message to a chat."""
         raise NotImplementedError
 
-    def handle_start(self, chat_id: str, user_id: str) -> None:
+    def handle_start(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /start command."""
         welcome_msg = self.get_welcome_message(user_id)
         self.send_message(chat_id, welcome_msg)
 
-    def handle_help(self, chat_id: str, user_id: str) -> None:
+    def handle_help(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /help command."""
         help_msg = self.get_help_message()
         self.send_message(chat_id, help_msg)
 
-    def handle_link(self, chat_id: str, user_id: str) -> None:
+    def handle_link(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /link command."""
         link_msg = self.get_link_message(user_id)
         self.send_message(chat_id, link_msg)
 
-    def handle_send(self, chat_id: str, user_id: str) -> None:
+    def handle_send(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /send command."""
         send_msg = self.get_send_message()
         self.send_message(chat_id, send_msg)
+
+    def handle_ask(self, chat_id: str, user_id: str, command: str) -> None:
+        """Handle /ask command - to be implemented by subclasses."""
+        raise NotImplementedError
+
+    def handle_reset(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /reset command - to be implemented by subclasses."""
+        raise NotImplementedError
+
+    def handle_about(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /about command."""
+        about_msg = self.get_about_message()
+        self.send_message(chat_id, about_msg)
 
     def get_welcome_message(self, user_id: str) -> str:
         """Override to customize welcome message."""
         return (
             "🎉 Welcome!\n\n"
-            "I'm a file transfer bot that can relay files between messaging platforms.\n\n"
+            "I'm a student AI assistant on Bale.\n\n"
             "📋 Available commands:\n"
             "/help - Show help\n"
-            "/link - Link your account\n"
-            "/send - Send a file"
+            "/ask <question> - Ask the AI\n"
+            "/reset - Clear chat history\n"
+            "/about - About this bot"
         )
 
     def get_help_message(self) -> str:
         """Override to customize help message."""
         return (
             "📖 Usage Guide:\n\n"
-            "1️⃣ Link your account: /link\n"
-            "2️⃣ Send a file\n"
-            "3️⃣ Choose target platform\n\n"
+            "• /start — Welcome message\n"
+            "• /help — This help\n"
+            "• /ask <question> — Ask the AI a question\n"
+            "• /reset — Clear your chat history\n"
+            "• /about — Bot information\n\n"
             "For more help: /start"
         )
 
     def get_link_message(self, user_id: str) -> str:
         """Override to customize link message."""
-        return f"🔗 Your ID: {user_id}\n\n" "Share this ID to link your account."
+        return f"🔗 Your ID: {user_id}\n\nShare this ID to link your account."
 
     def get_send_message(self) -> str:
         """Override to customize send message."""
@@ -71,6 +87,16 @@ class CommandHandler(ABC):
             "1. Send your file here\n"
             "2. Choose target platform\n"
             "3. Wait for completion..."
+        )
+
+    def get_about_message(self) -> str:
+        """Override to customize about message."""
+        return (
+            "ℹ️ About this bot\n\n"
+            "Name: Novia Bot (Student AI)\n"
+            "Platform: Bale Messenger\n"
+            "AI: DeepSeek V3.2 / GLM-4.5\n"
+            "Version: 1.0.0"
         )
 
     def handle_unknown_command(self, chat_id: str, user_id: str, command: str) -> None:
@@ -92,6 +118,7 @@ class CommandHandler(ABC):
         handlers: dict[str, Callable] = {
             "/start": self.handle_start,
             "/help": self.handle_help,
+            "/about": self.handle_about,
         }
         # [DISABLED:MULTI_PLATFORM_LINK] /link belongs to the account-linking flow.
         # Re-enable: FEATURE_MULTI_PLATFORM_LINK=true
@@ -101,11 +128,16 @@ class CommandHandler(ABC):
         # Re-enable: FEATURE_FILE_TRANSFER=true
         if FEATURE_FLAGS["FILE_TRANSFER"]:
             handlers["/send"] = self.handle_send
+        # AI commands (always enabled in v1)
+        if FEATURE_FLAGS["AI_ASK"]:
+            handlers["/ask"] = self.handle_ask
+            handlers["/reset"] = self.handle_reset
 
         handler = handlers.get(command)
         if handler:
             try:
-                handler(chat_id, user_id)
+                # Pass the full command text so handlers like handle_ask can parse arguments
+                handler(chat_id, user_id, command)
             except Exception as e:
                 logger.error(f"Error handling command {command}: {str(e)}")
         else:
@@ -129,24 +161,27 @@ class BaleCommandHandler(CommandHandler):
     def get_welcome_message(self, user_id: str) -> str:
         return (
             "🎉 خوش‌آمدید!\n\n"
-            "من یک ربات انتقال فایل هستم که می‌توانم فایل‌ها را بین Telegram، Bale و Rubika منتقل کنم.\n\n"
+            "من دستیار هوش مصنوعی دانشجویی در بله هستم.\n\n"
             "📋 دستورات موجود:\n"
             "/help - نمایش راهنما\n"
-            "/link - لینک کردن حساب شما\n"
-            "/send - ارسال فایل\n"
+            "/ask <سوال> - پرسش از هوش مصنوعی\n"
+            "/reset - پاک کردن تاریخچه چت\n"
+            "/about - درباره ربات"
         )
 
     def get_help_message(self) -> str:
         return (
             "📖 راهنمای استفاده:\n\n"
-            "1️⃣ ابتدا حساب خود را لینک کنید: /link\n"
-            "2️⃣ سپس فایل را ارسال کنید\n"
-            "3️⃣ پلتفرم هدف را انتخاب کنید\n\n"
+            "• /start — پیام خوش‌آمدگویی\n"
+            "• /help — این راهنما\n"
+            "• /ask <سوال> — پرسش از هوش مصنوعی\n"
+            "• /reset — پاک کردن تاریخچه چت شما\n"
+            "• /about — اطلاعات ربات\n\n"
             "برای کمک بیشتر: /start"
         )
 
     def get_link_message(self, user_id: str) -> str:
-        return f"🔗 آیدی شما: {user_id}\n\n" "لطفاً این شناسه را به منتقل کننده فایل بدهید."
+        return f"🔗 آیدی شما: {user_id}\n\n" "لطفاً این شناسه را به منتقل‌کننده فایل بدهید."
 
     def get_send_message(self) -> str:
         return (
@@ -155,6 +190,100 @@ class BaleCommandHandler(CommandHandler):
             "2. پلتفرم هدف را انتخاب کنید\n"
             "3. منتظر بمانید..."
         )
+
+    def get_about_message(self) -> str:
+        return (
+            "ℹ️ درباره این ربات\n\n"
+            "نام: ربات نویدیا (دستیار هوش مصنوعی دانشجویی)\n"
+            "پلتفرم: بله مسنجر\n"
+            "هوش مصنوعی: DeepSeek V3.2 / GLM-4.5\n"
+            "نسخه: ۱.۰.۰"
+        )
+
+    def handle_ask(self, chat_id: str, user_id: str, question: str) -> None:
+        """Handle /ask <question> command."""
+        # Import here to avoid circular imports at module load time
+        from services.ai import AIService, AIServiceError
+        from services.chat import ChatService
+
+        # Extract the question from the command
+        parts = question.split(maxsplit=1)
+        if len(parts) < 2:
+            self.send_message(
+                chat_id, "❌ لطفاً سوال خود را بعد از /ask بنویسید.\nمثال: /ask پایتون چیه؟"
+            )
+            return
+
+        user_question = parts[1].strip()
+
+        # Save user message
+        ChatService.append(
+            platform=self.platform_name,
+            platform_user_id=user_id,
+            role="user",
+            content=user_question,
+        )
+
+        # Get chat history for context
+        history = ChatService.get_history(
+            platform=self.platform_name,
+            platform_user_id=user_id,
+            limit=10,
+        )
+
+        # Build messages for AI (system + history + current question)
+        from services.ai import AIMessage
+
+        messages: list[AIMessage] = [
+            AIMessage(
+                role="system",
+                content=(
+                    "You are a helpful AI assistant for students. "
+                    "Answer in Persian when the user writes in Persian, "
+                    "otherwise answer in English. Be concise and educational."
+                ),
+            )
+        ]
+        for msg in history:
+            messages.append(AIMessage(role=msg.role, content=msg.content))
+
+        # Call AI
+        try:
+            ai_service = AIService()
+            response = ai_service.chat(messages)
+            answer = response.content
+        except AIServiceError as exc:
+            logger.error(f"AI service error: {exc}")
+            self.send_message(chat_id, f"❌ خطا در ارتباط با هوش مصنوعی: {exc}")
+            return
+
+        # Save assistant response
+        ChatService.append(
+            platform=self.platform_name,
+            platform_user_id=user_id,
+            role="assistant",
+            content=answer,
+        )
+
+        # Send answer (split if too long for Bale)
+        max_len = 4000
+        for i in range(0, len(answer), max_len):
+            self.send_message(chat_id, answer[i : i + max_len])
+
+    def handle_reset(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /reset command."""
+        from services.chat import ChatService
+
+        deleted = ChatService.clear_history(
+            platform=self.platform_name,
+            platform_user_id=user_id,
+        )
+        self.send_message(chat_id, f"♻️ تاریخچه چت پاک شد. ({deleted} پیام حذف گردید)")
+
+    def handle_about(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /about command."""
+        about_msg = self.get_about_message()
+        self.send_message(chat_id, about_msg)
 
 
 class TelegramCommandHandler(CommandHandler):
@@ -173,6 +302,15 @@ class TelegramCommandHandler(CommandHandler):
         # This would require extending TelegramConnector
         logger.warning("send_message not yet implemented for Telegram")
 
+    def handle_ask(self, chat_id: str, user_id: str, question: str) -> None:
+        logger.warning("handle_ask not implemented for Telegram")
+
+    def handle_reset(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        logger.warning("handle_reset not implemented for Telegram")
+
+    def handle_about(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        logger.warning("handle_about not implemented for Telegram")
+
 
 class RubikaCommandHandler(CommandHandler):
     """Persian messages for Rubika platform."""
@@ -189,6 +327,15 @@ class RubikaCommandHandler(CommandHandler):
         # Rubika doesn't have direct send_message in our connector yet
         # This would require extending RubikaConnector
         logger.warning("send_message not yet implemented for Rubika")
+
+    def handle_ask(self, chat_id: str, user_id: str, question: str) -> None:
+        logger.warning("handle_ask not implemented for Rubika")
+
+    def handle_reset(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        logger.warning("handle_reset not implemented for Rubika")
+
+    def handle_about(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        logger.warning("handle_about not implemented for Rubika")
 
 
 # Command handler registry

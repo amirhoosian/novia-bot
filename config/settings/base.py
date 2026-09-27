@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     *(["rest_framework_simplejwt"] if FEATURE_FLAGS["JWT_API"] else []),
     "apps.accounts",
     "apps.bridge",
+    "apps.chat",
 ]
 
 MIDDLEWARE = [
