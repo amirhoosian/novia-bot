@@ -1,0 +1,81 @@
+# Agent Rules — nodia-bot (novia-bot)
+
+Canonical coding rules for all AI agents and humans working on this repository.
+`AGENTS.md` at the repo root mirrors the critical subset and points here.
+
+---
+
+## 1. Language & style
+
+- Python **3.11+** (repo venv is `.venv`, CPython 3.13).
+- **PEP 8**, formatted with `black`, imports sorted with `isort`, **max line length 100**.
+- Linting via `ruff` (replaces flake8/pylint).
+- Type checking via `mypy` (strict-ish; `disallow_untyped_defs` for new code).
+
+## 2. Naming
+
+- `snake_case` for modules, functions, variables, methods.
+- `PascalCase` for classes, Django models, exceptions, DataClasses.
+- `UPPER_CASE` for module-level constants and settings.
+- Django app labels / DB tables: `snake_case` (`app_label`, `db_table`).
+
+## 3. Django architecture
+
+- **Fat models, thin views.**
+- **Services layer** (`apps/<app>/services.py` or `services/`) for all business logic.
+- **No business logic in views** and **no business logic in platform connectors** —
+  connectors translate to/from platform APIs only.
+- Platform-specific code stays inside its own connector file under `apps/platforms/`.
+- Shared/cross-app logic goes to `apps/common/` or a top-level `services/` module.
+- **No direct third-party API calls in views** — always through a service class.
+- Serializers validate; services act; views orchestrate HTTP only.
+
+## 4. Secrets & configuration
+
+- Secrets come **only from environment variables** (`python-dotenv` / `.env`).
+- **Never hardcode** tokens, keys, URLs with credentials, or passwords.
+- Every env var must be documented in `.env.example` and in `docs/FINAL_REPORT.md`.
+
+## 5. Feature flags
+
+- **Every new feature must be behind a feature flag** defined in `config/feature_flags.py`.
+- Disabled legacy features are tagged with `# [DISABLED:FEATURE_NAME]` on the line above the
+  block and are **never deleted** — only commented or flagged.
+- **Never modify disabled code without explicit instruction.**
+
+## 6. Types & docstrings
+
+- **Type hints required on all new code** (functions, methods, class attributes).
+- **Google-style docstrings required** on all new functions/classes/methods:
+  summary line, then `Args:`, `Returns:`, `Raises:` sections where applicable.
+
+## 7. Tests
+
+- `pytest` + `pytest-django`; tests live in `tests/` (mirroring the app layout).
+- **Tests required for all new endpoints and services.**
+- Existing test command: `pytest` (uses `config.settings.test`, SQLite, no external services).
+
+## 8. Commits
+
+- Format: `feat|fix|refactor|docs|chore(scope): message`
+  (this session's steps use `…(step-N): message`).
+- **No new dependency without justification written in the commit message.**
+- Keep history linear and one commit per logical step.
+
+## 9. Dependencies
+
+- **Prefer the standard library over third-party packages.**
+- Package manager: `uv` (`uv pip install …`, `uv run …`). Do not introduce `pip` installs
+  directly into the system Python.
+
+## 10. Scope discipline (v1)
+
+- Target platform for v1 is **Bale only**. Do not re-enable Telegram/Rubika/JWT/file-transfer
+  without an explicit instruction.
+- New bot commands must be registered in the command registry and covered by tests.
+- AI calls go through the AI service (`services/ai.py`), never inline in handlers.
+
+## 11. Documentation
+
+- Update the relevant `docs/*.md` file in the same commit as the code change.
+- The static docs site (`docs-site/`) must stay under 500 KB total and require no build step.
