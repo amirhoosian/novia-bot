@@ -194,6 +194,14 @@ def test_healthz() -> None:
     assert response.json()["status"] == "ok"
 
 
+@pytest.mark.parametrize("path", ["/health", "/health/", "/healthz/"])
+def test_root_health_paths(path: str) -> None:
+    """Tunnel health probes (Pinggy) get a plain 200 at the root path."""
+    response = self_client().get(path)
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 def test_unknown_command_is_answered(outbox) -> None:
     response = post(text_update("/nonsense"))
     assert response.status_code == 200

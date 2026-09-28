@@ -1,6 +1,7 @@
 import logging
 import os
 
+from django.http import JsonResponse
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -31,6 +32,21 @@ class HealthCheckAPIView(APIView):
         return Response(
             {"status": "ok", "service": "nodia-bot", "platform": "bale"}, status=status.HTTP_200_OK
         )
+
+
+def health_check(request) -> JsonResponse:
+    """Minimal health response for tunnel/load-balancer pings (no auth, no DB).
+
+    Pinggy and similar tunnels probe the root path ``/health``; this view answers
+    with a plain JSON body so the tunnel keeps the tunnel alive.
+
+    Args:
+        request: The incoming request (ignored).
+
+    Returns:
+        ``{"status": "ok"}`` with HTTP 200.
+    """
+    return JsonResponse({"status": "ok"})
 
 
 # [DISABLED:FILE_TRANSFER] API-triggered relay — routed only when the flag is on
