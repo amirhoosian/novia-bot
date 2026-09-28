@@ -1,12 +1,7 @@
-"""Subscription decorator for gating paid features.
+"""Backwards-compatible subscription guard used by command handlers.
 
-Usage:
-    @requires_subscription(plan=SubscriptionPlan.BASIC)
-    def handle_premium_command(self, chat_id, user_id, command):
-        ...
-
-The decorator checks if the user has an active subscription of the required plan
-or higher. If not, sends an "upgrade" message and returns early.
+The real logic now lives in :mod:`apps.subscriptions.services`; this module keeps
+the ``@requires_subscription`` decorator API stable for the command layer.
 """
 
 from __future__ import annotations
@@ -14,60 +9,63 @@ from __future__ import annotations
 import functools
 import logging
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
-from apps.chat.models import Subscription, SubscriptionPlan
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from apps.bridge.commands import CommandHandler
 
 logger = logging.getLogger(__name__)
 
+#: Old plan codes kept so existing decorators/imports keep working.
+LEGACY_PLAN_ALIASES = {
+    "free": "free",
+    "basic": "pro",
+    "pro": "premium",
+    "yearly": "premium",
+}
 
-def requires_subscription(
-    min_plan: SubscriptionPlan = SubscriptionPlan.BASIC,
-) -> Callable:
-    """Decorator to require a minimum subscription plan for a command handler.
+
+def requires_subscription(min_plan: str = "pro") -> Callable:
+    """Require an active subscription of at least ``min_plan``.
 
     Args:
-        min_plan: Minimum plan required (BASIC, PRO, YEARLY). FREE is never sufficient.
+        min_plan: Minimum plan code (``free`` is never sufficient, matching the
+            original behaviour).
 
     Returns:
-        A decorator that wraps the handler method.
+        A decorator that wraps a command handler method.
     """
 
     def decorator(func: Callable) -> Callable:
         @functools.wraps(func)
-        def wrapper(self, chat_id: str, user_id: str, command: str = "") -> None:
-            # Get user's subscription
-            try:
-                sub = Subscription.objects.get(
-                    platform=self.platform_name,
-                    platform_user_id=user_id,
+        def wrapper(self: CommandHandler, chat_id: str, user_id: str, command: str = "") -> None:
+            from apps.subscriptions.models import Plan
+            from apps.subscriptions.services import SubscriptionService
+
+            required = LEGACY_PLAN_ALIASES.get(str(min_plan), str(min_plan))
+            subscription = SubscriptionService.current(user_id=user_id, platform=self.platform_name)
+            required_price = (
+                Plan.objects.filter(code=required).values_list("price", flat=True).first()
+            )
+            threshold = int(required_price or 0)
+            has = int(subscription.plan.price) if subscription and subscription.plan else 0
+
+            if subscription is None or has < threshold:
+                plan = Plan.objects.filter(code=required).first()
+                title = plan.title if plan else required
+                self.send_message(
+                    chat_id,
+                    f"🔔 این قابلیت برای کاربران اشتراک «{title}» فعال است.\n\n"
+                    "برای مشاهده پلن‌ها: /plans\n"
+                    "برای خرید: /subscribe",
                 )
-            except Subscription.DoesNotExist:
-                sub = None
-
-            # Check if subscription is active and meets minimum plan
-            plan_hierarchy = {
-                SubscriptionPlan.FREE: 0,
-                SubscriptionPlan.BASIC: 1,
-                SubscriptionPlan.PRO: 2,
-                SubscriptionPlan.YEARLY: 3,
-            }
-
-            user_level = plan_hierarchy.get(sub.plan if sub else SubscriptionPlan.FREE, 0)
-            required_level = plan_hierarchy.get(min_plan, 1)
-
-            if not sub or not sub.is_active or sub.is_expired or user_level < required_level:
-                # Send upgrade message
-                upgrade_msg = (
-                    f"🔒 This feature requires a **{min_plan.label}** subscription or higher.\n\n"
-                    "Use /subscribe to see available plans."
-                )
-                self.send_message(chat_id, upgrade_msg)
                 logger.info(
-                    f"Subscription check failed for {self.platform_name}:{user_id} "
-                    f"(required: {min_plan}, has: {sub.plan if sub else 'none'})"
+                    "Subscription check failed for %s:%s (required %s)",
+                    self.platform_name,
+                    user_id,
+                    required,
                 )
-                return
-
+                return None
             return func(self, chat_id, user_id, command)
 
         return wrapper

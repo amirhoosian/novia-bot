@@ -140,6 +140,10 @@ class CommandHandler(ABC):
             "/status": self.handle_status,
             "/subscribe": self.handle_subscribe,
         }
+        if FEATURE_FLAGS["SUBSCRIPTION"]:
+            handlers["/plans"] = self.handle_plans
+            handlers["/my_subscription"] = self.handle_my_subscription
+            handlers["/cancel_subscription"] = self.handle_cancel_subscription
         if FEATURE_FLAGS["WALLET"]:
             handlers["/wallet"] = self.handle_wallet
             handlers["/history"] = self.handle_history
@@ -175,6 +179,66 @@ class CommandHandler(ABC):
         from apps.core.feature_status import status_lines
 
         self.send_message(chat_id, "\n".join(status_lines()))
+
+    def handle_plans(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /plans — list available subscription plans."""
+        from apps.subscriptions.services import SubscriptionService
+
+        plans = SubscriptionService.active_plans()
+        if not plans:
+            self.send_message(chat_id, "🚧 فهرست پلن‌ها هنوز آماده نشده است.")
+            return
+        lines = ["📦 پلن‌های موجود:", ""]
+        for plan in plans:
+            price = "رایگان" if plan.is_free else f"{plan.price:,} ریال"
+            lines.append(
+                f"• {plan.title} — {price}\n"
+                f"  مدت: {plan.duration_days} روز\n"
+                f"  کد: {plan.code}"
+            )
+        lines += ["", "برای خرید: /subscribe <کد پلن>"]
+        self.send_message(chat_id, "\n\n".join(lines))
+
+    def handle_my_subscription(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /my_subscription — show the user's current subscription."""
+        from apps.subscriptions.services import SubscriptionService
+
+        subscription = SubscriptionService.get(user_id=user_id, platform=self.platform_name)
+        if subscription is None:
+            self.send_message(
+                chat_id,
+                "ℹ️ شما هنوز اشتراک فعالی ندارید.\nبرای دیدن پلن‌ها: /plans",
+            )
+            return
+        if not subscription.is_valid:
+            self.send_message(
+                chat_id,
+                "⏳ اشتراک شما منقضی یا غیرفعال شده است.\nبرای تمدید: /subscribe",
+            )
+            return
+        plan = subscription.plan
+        title = plan.title if plan else "—"
+        expiry = subscription.expires_at.strftime("%Y-%m-%d") if subscription.expires_at else "—"
+        self.send_message(
+            chat_id,
+            f"⭐ اشتراک شما\n\n"
+            f"پلن: {title}\n"
+            f"وضعیت: فعال\n"
+            f"روز باقی‌مانده: {subscription.remaining_days}\n"
+            f"انقضا: {expiry}",
+        )
+
+    def handle_cancel_subscription(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /cancel_subscription — cancel the user's subscription."""
+        from apps.subscriptions.services import SubscriptionService
+
+        if SubscriptionService.cancel(user_id=user_id, platform=self.platform_name):
+            self.send_message(
+                chat_id,
+                "🚫 اشتراک شما لغو شد.\n" "هر زمان خواستید دوباره فعال کنید: /subscribe",
+            )
+        else:
+            self.send_message(chat_id, "ℹ️ اشتراک فعالی برای لغو پیدا نشد.")
 
     def handle_wallet(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /wallet — show the user's wallet balance."""
@@ -409,9 +473,78 @@ class BaleCommandHandler(CommandHandler):
         self.send_message(chat_id, about_msg)
 
     @feature_ready(["BALE_PROVIDER_TOKEN"], "سیستم پرداخت")
-    def handle_subscribe(self, chat_id: str, user_id: str, _command: str = "") -> None:
-        """Handle /subscribe command."""
-        self.send_message(chat_id, self.get_subscribe_message())
+    def handle_subscribe(self, chat_id: str, user_id: str, command: str = "") -> None:
+        """Handle /subscribe [plan_code] [discount_code] — buy a plan via Bale Wallet."""
+        from apps.payments.models import InvoiceStatus
+        from apps.payments.services import BalePaymentService
+        from apps.subscriptions.services import SubscriptionService
+
+        parts = command.split()
+        if len(parts) < 2:
+            self.handle_plans(chat_id, user_id)
+            self.send_message(
+                chat_id,
+                "برای خرید بنویسید: /subscribe <کد پلن>\nمثال: /subscribe pro",
+            )
+            return
+
+        plan = SubscriptionService.get_plan(parts[1])
+        if plan is None or not plan.is_active:
+            self.send_message(chat_id, "❌ چنین پلنی پیدا نشد. /plans را ببینید.")
+            return
+
+        discount_code = parts[2] if len(parts) > 2 else ""
+        quote = SubscriptionService.quote(user_id=user_id, plan=plan, discount_code=discount_code)
+
+        if quote.is_free:
+            SubscriptionService.activate(
+                user_id=user_id, plan=plan, platform=self.platform_name, source="free"
+            )
+            reason = "معاف از پرداخت" if quote.is_exempt else "پلن رایگان"
+            self.send_message(
+                chat_id,
+                f"✅ اشتراک «{plan.title}» فعال شد ({reason}).\n"
+                f"مدت: {plan.duration_days} روز\nبرای مشاهده: /my_subscription",
+            )
+            return
+
+        if BalePaymentService.pending_for(user_id, platform=self.platform_name):
+            self.send_message(
+                chat_id,
+                "⏳ یک صورتحساب در انتظار پرداخت دارید.\n"
+                "لطفاً همان را پرداخت کنید یا کمی بعد دوباره تلاش کنید.",
+            )
+            return
+
+        payment = BalePaymentService.create_invoice(
+            user_id=user_id,
+            plan_code=plan.code,
+            title=plan.title[:32],
+            description=plan.description or f"خرید اشتراک {plan.title}",
+            amount=quote.final_price,
+            platform=self.platform_name,
+            discount_amount=quote.discount_amount,
+        )
+        try:
+            BalePaymentService.sendInvoice(payment, chat_id=chat_id)
+        except Exception as exc:  # network/API issues must not crash the bot
+            logger.error("Could not send invoice: %s", exc)
+            payment.status = InvoiceStatus.FAILED
+            payment.save(update_fields=["status", "updated_at"])
+            self.send_message(
+                chat_id, "❌ ارسال صورتحساب ممکن نشد. لطفاً کمی بعد دوباره تلاش کنید."
+            )
+            return
+
+        discount_line = (
+            f"\n🎁 تخفیف اعمال‌شده: {quote.discount_amount:,}" if quote.discount_amount else ""
+        )
+        self.send_message(
+            chat_id,
+            f"🧾 صورتحساب «{plan.title}» ارسال شد.\n"
+            f"مبلغ قابل پرداخت: {quote.final_price:,} ریال{discount_line}\n\n"
+            "پرداخت از طریق کیف پول بله انجام می‌شود.",
+        )
 
 
 class TelegramCommandHandler(CommandHandler):
