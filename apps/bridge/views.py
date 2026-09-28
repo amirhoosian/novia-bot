@@ -249,14 +249,21 @@ class BasePlatformWebhookAPIView(APIView):
             return False
         from apps.adminpanel import callbacks as _admin_callbacks  # noqa: F401
 
+        # Importing the nav module registers the nav:/act: handlers (idempotent).
+        from . import nav as _nav  # noqa: F401
         from .callbacks import dispatch_callback
 
+        raw_message = callback.get("message")
+        message: dict = raw_message if isinstance(raw_message, dict) else {}
+        raw_chat = message.get("chat")
+        chat: dict = raw_chat if isinstance(raw_chat, dict) else {}
         dispatch_callback(
             platform=self.source_platform,
             callback_data=str(callback.get("data", "")),
             callback_query_id=str(callback.get("id", "")),
             user_id=str((callback.get("from") or {}).get("id", "")),
-            chat_id=str(callback.get("message", {}).get("chat", {}).get("id", "")),
+            chat_id=str(chat.get("id", "")),
+            message_id=str(message.get("message_id", "")),
         )
         return True
 
@@ -336,8 +343,10 @@ class BasePlatformWebhookAPIView(APIView):
                     return Response({"ok": True, "event": "pre_checkout"}, status=200)
                 if self._handle_successful_payment(data, chat_id, user_id):
                     return Response({"ok": True, "event": "successful_payment"}, status=200)
-                if self._handle_callback_query(data):
-                    return Response({"ok": True, "event": "callback"}, status=200)
+            # Inline-button presses (admin approvals, navigation, actions) work
+            # whether or not payments are enabled.
+            if self._handle_callback_query(data):
+                return Response({"ok": True, "event": "callback"}, status=200)
 
             if extracted is None and self._handle_document(data, *self._extract_sender(data)):
                 return Response({"ok": True, "event": "document"}, status=200)

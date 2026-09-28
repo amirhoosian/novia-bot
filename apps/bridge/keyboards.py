@@ -1,0 +1,241 @@
+"""Inline ("glass") keyboards for the user-facing commands.
+
+Every helper returns a Bale ``InlineKeyboardMarkup`` — a JSON body ready to be
+passed as ``reply_markup``. Buttons are ``(label, callback_data)`` pairs; the
+labels are Persian while ``callback_data`` stays short ASCII because Bale
+limits it to 64 bytes.
+
+Navigation is *edit-in-place*: pressing a button re-renders the same message
+instead of sending a new one (see :mod:`apps.bridge.nav`).
+
+The admin panel's reply keyboard lives in ``apps.adminpanel.keyboards`` and is
+deliberately untouched by this module.
+"""
+
+from __future__ import annotations
+
+from apps.platforms.bale import build_inline_markup
+
+#: ``callback_data`` prefix used by the navigation router.
+NAV_PREFIX = "nav:"
+
+#: Screen identifiers (also the ``callback_data`` suffix).
+HOME = "home"
+AI = "ai"
+FILES = "files"
+WALLET = "wallet"
+SUBS = "subs"
+PLANS = "plans"
+HELP = "help"
+STATUS = "status"
+ABOUT = "about"
+HISTORY = "history"
+MY_SUB = "mysub"
+
+
+def act_button(label: str, action: str) -> tuple[str, str]:
+    """Build one action button (runs a command instead of changing screen).
+
+    Args:
+        label: Persian label shown on the button.
+        action: Action id, e.g. ``f:extract`` or ``w:balance``.
+
+    Returns:
+        A ``(label, callback_data)`` pair.
+    """
+    return label, f"act:{action}"
+
+
+def nav_button(label: str, screen: str) -> tuple[str, str]:
+    """Build one navigation button.
+
+    Args:
+        label: Persian label shown on the button.
+        screen: Target screen, see the constants above.
+
+    Returns:
+        A ``(label, callback_data)`` pair.
+    """
+    return label, f"{NAV_PREFIX}{screen}"
+
+
+def back_home() -> list[tuple[str, str]]:
+    """The standard "back to home" row."""
+    return [nav_button("🏠 منوی اصلی", HOME)]
+
+
+def main_menu_ikb() -> dict:
+    """Main menu shown after /start and on the home screen.
+
+    Returns:
+        An ``InlineKeyboardMarkup`` with the five main sections.
+    """
+    return build_inline_markup(
+        [
+            [nav_button("🤖 هوش مصنوعی", AI), nav_button("🧰 ابزار فایل", FILES)],
+            [nav_button("👛 کیف پول", WALLET), nav_button("⭐ اشتراک", SUBS)],
+            [nav_button("❓ راهنما", HELP), nav_button("ℹ️ درباره", ABOUT)],
+        ]
+    )
+
+
+def ai_answer_ikb() -> dict:
+    """Keyboard attached to every AI answer (reset + way back home)."""
+    return build_inline_markup(
+        [
+            [act_button("♻️ پاک کردن چت", "ai:reset")],
+            back_home(),
+        ]
+    )
+
+
+def ai_ikb() -> dict:
+    """AI section menu."""
+    return build_inline_markup(
+        [
+            [
+                act_button("💬 پرسش از هوش مصنوعی", "ai:ask"),
+                act_button("📝 خلاصه‌سازی", "ai:summarize"),
+            ],
+            [act_button("🌐 ترجمه", "ai:translate"), act_button("♻️ پاک کردن چت", "ai:reset")],
+            [nav_button("🩺 وضعیت سرویس‌ها", STATUS)],
+            back_home(),
+        ]
+    )
+
+
+def files_ikb() -> dict:
+    """Offline file-tools menu (grouped by what the user must send next)."""
+    return build_inline_markup(
+        [
+            [
+                act_button("📄 استخراج متن", "f:extract"),
+                act_button("🔢 شمارش کلمات", "f:wordcount"),
+            ],
+            [
+                act_button("🔄 تبدیل", "f:convert"),
+                act_button("✂️ تقسیم", "f:split"),
+            ],
+            [act_button("🧩 ادغام", "f:merge"), act_button("🗜 فشرده‌سازی", "f:compress")],
+            [act_button("🔍 تایپ نوری (OCR)", "f:ocr")],
+            [
+                act_button("🔠 بزرگ", "f:upper"),
+                act_button("🔡 کوچک", "f:lower"),
+            ],
+            [
+                act_button("✂️ حذف فاصله", "f:trim"),
+                act_button("🧹 حذف تکراری", "f:dedupe"),
+            ],
+            [act_button("🔢 شمارش عبارت", "f:count")],
+            back_home(),
+        ]
+    )
+
+
+def wallet_ikb() -> dict:
+    """Wallet section menu."""
+    return build_inline_markup(
+        [
+            [act_button("👛 موجودی", "w:balance"), nav_button("📄 تراکنش‌ها", HISTORY)],
+            [act_button("⬆️ شارژ کیف پول", "w:topup")],
+            back_home(),
+        ]
+    )
+
+
+def subscription_ikb() -> dict:
+    """Subscription section menu."""
+    return build_inline_markup(
+        [
+            [nav_button("📦 پلن‌ها", PLANS), nav_button("⭐ اشتراک من", MY_SUB)],
+            [act_button("🛒 خرید / تمدید", "sub:buy")],
+            [act_button("🚫 لغو اشتراک", "sub:cancel")],
+            back_home(),
+        ]
+    )
+
+
+def plans_ikb(plans: list[tuple[str, str]] | None = None) -> dict:
+    """Plans screen: one buy button per plan plus a back row.
+
+    Args:
+        plans: ``(label, plan_code)`` pairs; defaults to a single hint row.
+
+    Returns:
+        An ``InlineKeyboardMarkup``.
+    """
+    rows: list[list[tuple[str, str]]] = []
+    for label, code in plans or []:
+        rows.append([act_button(label, f"buy:{code}")])
+    rows.append(back_home())
+    return build_inline_markup(rows)
+
+
+def help_ikb() -> dict:
+    """Help screen."""
+    return build_inline_markup(
+        [
+            [
+                act_button("📋 دستورهای پایه", "h:basic"),
+                act_button("🧰 ابزار فایل", "h:files"),
+            ],
+            [
+                act_button("💳 پرداخت و اشتراک", "h:sub"),
+                act_button("👛 کیف پول", "h:wallet"),
+            ],
+            [nav_button("🩺 وضعیت سرویس‌ها", STATUS), nav_button("🏠 منوی اصلی", HOME)],
+        ]
+    )
+
+
+def status_ikb() -> dict:
+    """Status screen — refresh re-runs ``/status`` for the live report."""
+    return build_inline_markup([[act_button("🔄 بروزرسانی", "h:status")], back_home()])
+
+
+def about_ikb() -> dict:
+    """About screen."""
+    return build_inline_markup([[nav_button("❓ راهنما", HELP)], back_home()])
+
+
+def history_ikb() -> dict:
+    """Wallet history screen."""
+    return build_inline_markup(
+        [[nav_button("👛 کیف پول", WALLET), nav_button("📄 تراکنش‌ها", HISTORY)], back_home()]
+    )
+
+
+def my_subscription_ikb() -> dict:
+    """Current-subscription screen."""
+    return build_inline_markup(
+        [[nav_button("📦 پلن‌ها", PLANS), nav_button("🛒 خرید", SUBS)], back_home()]
+    )
+
+
+#: screen -> builder, used by the navigation router.
+SCREENS: dict[str, object] = {
+    HOME: main_menu_ikb,
+    AI: ai_ikb,
+    FILES: files_ikb,
+    WALLET: wallet_ikb,
+    SUBS: subscription_ikb,
+    PLANS: plans_ikb,
+    HELP: help_ikb,
+    STATUS: status_ikb,
+    ABOUT: about_ikb,
+    HISTORY: history_ikb,
+    MY_SUB: my_subscription_ikb,
+}
+
+
+def keyboard_for(screen: str) -> dict | None:
+    """Return the markup for a screen id.
+
+    Args:
+        screen: One of the screen constants.
+
+    Returns:
+        The markup, or ``None`` when the screen is unknown.
+    """
+    builder = SCREENS.get(screen)
+    return builder() if callable(builder) else None

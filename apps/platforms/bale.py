@@ -5,6 +5,50 @@ import requests
 from .base import PlatformConnector, PlatformConnectorError, PlatformFile
 
 
+def build_inline_markup(
+    buttons: "list[tuple[str, str]] | list[list[tuple[str, str]]] | list[list[dict]]",
+) -> dict:
+    """Serialise buttons into a Bale ``InlineKeyboardMarkup``.
+
+    Accepts a flat list of ``(label, callback_data)`` pairs (one row) or a
+    list of rows (multi-row). Already-serialised button dicts are passed
+    through untouched.
+
+    Args:
+        buttons: Flat pairs, rows of pairs, or rows of button dicts.
+
+    Returns:
+        The JSON body for ``reply_markup``.
+    """
+    if not buttons:
+        return {"inline_keyboard": []}
+    first = buttons[0]
+    # A flat list of pairs is one row; a list of rows is used as-is.
+    nested = (
+        isinstance(first, (list, tuple))
+        and bool(first)
+        and isinstance(first[0], (list, tuple, dict))
+    )
+    rows: list
+    rows = list(buttons) if nested else [list(buttons)]
+
+    serialised: list[list[dict]] = []
+    for row in rows:
+        built: list[dict] = []
+        for button in row:
+            if isinstance(button, dict):
+                built.append(dict(button))
+            elif isinstance(button, (list, tuple)) and len(button) == 2:
+                label, data = button
+                entry: dict = {"text": str(label)}
+                if data:
+                    entry["callback_data"] = str(data)
+                built.append(entry)
+        if built:
+            serialised.append(built)
+    return {"inline_keyboard": serialised}
+
+
 class BaleConnector(PlatformConnector):
     platform_name = "bale"
 
@@ -124,26 +168,99 @@ class BaleConnector(PlatformConnector):
             },
         )
 
-    def send_inline_keyboard(self, chat_id: str, text: str, buttons: list[tuple[str, str]]) -> dict:
-        """Send a text message with a one-row inline keyboard.
+    def send_inline_keyboard(
+        self,
+        chat_id: str,
+        text: str,
+        buttons: list[tuple[str, str]] | list[list[tuple[str, str]]],
+    ) -> dict:
+        """Send a text message with an inline keyboard.
 
         Args:
             chat_id: Target chat id.
             text: Message text.
-            buttons: ``(label, callback_data)`` pairs.
+            buttons: Either a flat list of ``(label, callback_data)`` pairs
+                (rendered as a single row) or a list of rows for multi-row
+                layouts.
 
         Returns:
             The API ``result`` payload.
         """
-        return self._send_with_markup(
-            chat_id,
-            text,
-            {
-                "inline_keyboard": [
-                    [{"text": str(label), "callback_data": str(data)} for label, data in buttons]
-                ]
-            },
+        return self._send_with_markup(chat_id, text, build_inline_markup(buttons))
+
+    def send_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
+        """Send a text message with a ready-made ``reply_markup``.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+            markup: A serialised keyboard (see ``apps.bridge.keyboards``).
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._send_with_markup(chat_id, text, markup)
+
+    def send_message_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
+        """Alias of :meth:`send_with_markup` (the name used by the nav router).
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+            markup: A serialised keyboard (see ``apps.bridge.keyboards``).
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._send_with_markup(chat_id, text, markup)
+
+    def edit_message_text(
+        self, chat_id: str, message_id: int, text: str, markup: dict | None = None
+    ) -> dict:
+        """Edit a previously sent message in place (edit-in-place navigation).
+
+        Args:
+            chat_id: Chat the message lives in.
+            message_id: Id of the message to edit.
+            text: New text.
+            markup: Optional new keyboard; ``None`` keeps the current one.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        body: dict = {"chat_id": chat_id, "message_id": message_id, "text": text}
+        if markup is not None:
+            body["reply_markup"] = markup
+        response = requests.post(
+            f"{self.bot_api_url}/editMessageText",
+            json=body,
+            timeout=self.timeout_seconds,
         )
+        response.raise_for_status()
+        payload = response.json()
+        self._validate_json_response(payload)
+        return payload.get("result", {})
+
+    def edit_message_reply_markup(self, chat_id: str, message_id: int, markup: dict) -> dict:
+        """Replace only the keyboard of an already sent message.
+
+        Args:
+            chat_id: Chat the message lives in.
+            message_id: Id of the message.
+            markup: The new keyboard.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        response = requests.post(
+            f"{self.bot_api_url}/editMessageReplyMarkup",
+            json={"chat_id": chat_id, "message_id": message_id, "reply_markup": markup},
+            timeout=self.timeout_seconds,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        self._validate_json_response(payload)
+        return payload.get("result", {})
 
     def answer_callback_query(self, callback_query_id: str, text: str = "") -> dict:
         """Acknowledge an inline button press.

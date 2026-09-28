@@ -78,15 +78,15 @@ def main() -> int:
     port = stub.server_address[1]
     os.environ["BALE_API_BASE"] = f"http://127.0.0.1:{port}"
 
-    from django.test.utils import setup_test_environment, teardown_test_environment
     from django.test.runner import DiscoverRunner
+    from django.test.utils import setup_test_environment, teardown_test_environment
 
     setup_test_environment()
     runner = DiscoverRunner(verbosity=0, interactive=False)
     old_config = runner.setup_databases()
 
-    from django.test import Client
     from django.core.management import call_command
+    from django.test import Client
 
     call_command("migrate", run_syncdb=True, verbosity=0)
     call_command("seed_plans", verbosity=0)

@@ -93,9 +93,24 @@ def _download(handler: CommandHandler, file_ref: str) -> tuple[bytes, str, str]:
     return platform_file.content, platform_file.filename, platform_file.mime_type
 
 
+def _prompt(handler: CommandHandler, chat_id: str, text: str) -> None:
+    """Send a prompt carrying the file-tools glass keyboard.
+
+    Falls back to a plain message when the keyboard cannot be delivered.
+
+    Args:
+        handler: Command handler.
+        chat_id: Chat id.
+        text: Prompt text.
+    """
+    from apps.bridge import keyboards as kb
+
+    handler.send_screen(chat_id, text, kb.FILES)
+
+
 def handle_files_help(handler: CommandHandler, chat_id: str, _user_id: str, _cmd: str) -> None:
     """``/files`` — list every offline tool."""
-    handler.send_message(chat_id, help_text())
+    _prompt(handler, chat_id, help_text())
 
 
 def handle_file_action(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
@@ -117,7 +132,7 @@ def handle_file_action(handler: CommandHandler, chat_id: str, user_id: str, cmd:
         and not argument
     ):
         PendingActionStore.set(handler.platform_name, user_id, action)
-        handler.send_message(chat_id, "✍️ متن خود را بفرستید تا پردازش شود:")
+        _prompt(handler, chat_id, "✍️ متن خود را بفرستید تا پردازش شود:")
         return
 
     if action in {
@@ -130,15 +145,17 @@ def handle_file_action(handler: CommandHandler, chat_id: str, user_id: str, cmd:
     }:
         if not argument:
             PendingActionStore.set(handler.platform_name, user_id, action)
-            handler.send_message(chat_id, "✍️ متن خود را بفرستید:")
+            _prompt(handler, chat_id, "✍️ متن خود را بفرستید:")
             return
         # ``/count <needle> <text>`` — the first word is what we look for.
         if action == FileAction.COUNT:
             needle, _, rest = argument.partition(" ")
             if not rest:
                 PendingActionStore.set(handler.platform_name, user_id, action, needle)
-                handler.send_message(
-                    chat_id, f"✍️ متنی که می‌خواهید «{needle}» در آن شمرده شود را بفرستید:"
+                _prompt(
+                    handler,
+                    chat_id,
+                    f"✍️ متنی که می‌خواهید «{needle}» در آن شمرده شود را بفرستید:",
                 )
                 return
             _run_text(handler, chat_id, user_id, action, rest.strip(), needle)
@@ -159,10 +176,10 @@ def handle_file_action(handler: CommandHandler, chat_id: str, user_id: str, cmd:
             if action == FileAction.MERGE
             else "📎 فایل مورد نظر را ارسال کنید."
         )
-        handler.send_message(chat_id, hint)
+        _prompt(handler, chat_id, hint)
         return
 
-    handler.send_message(chat_id, help_text())
+    _prompt(handler, chat_id, help_text())
 
 
 def _run_text(
@@ -341,7 +358,8 @@ def _handle_merge(
     # Keep the action pending so the next upload is collected too.
     PendingActionStore.set(handler.platform_name, user_id, FileAction.MERGE)
     total = PendingActionStore.merge_count(handler.platform_name, user_id)
-    handler.send_message(
+    _prompt(
+        handler,
         chat_id,
         f"🧩 فایل «{filename}» ثبت شد ({total} فایل).\n" "برای پایان، دوباره /merge را بزنید.",
     )

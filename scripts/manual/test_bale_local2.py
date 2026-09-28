@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Complete local test of Bale bot - fully mocked."""
 
+import json
 import os
 import sys
-import json
 
 # Set test environment BEFORE any Django imports
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.test")
@@ -15,15 +15,18 @@ os.environ["AI_API_BASE"] = "https://api.deepseek.com"
 os.environ["AI_MODEL"] = "deepseek-chat"
 
 import django
+
 django.setup()
 
+from unittest.mock import MagicMock, patch
+
 from django.test import Client
-from unittest.mock import patch, MagicMock
 
 print("=" * 60)
 print("STEP 1: Migrations")
 print("=" * 60)
 from django.core.management import call_command
+
 call_command("migrate", verbosity=0)
 print("✅ Migrations: OK")
 
@@ -51,7 +54,7 @@ with patch("services.ai.httpx.Client") as mock_client:
     }
     mock_client.return_value.__enter__.return_value.post.return_value = mock_resp
     
-    from services.ai import AIService, AIMessage
+    from services.ai import AIMessage, AIService
     svc = AIService(api_key="test", api_base="https://api.deepseek.com")
     resp = svc.chat([AIMessage(role="user", content="test")])
     print(f"✅ AI Service: OK - returned '{resp.content[:30]}...'")

@@ -34,7 +34,10 @@ via `[tool.ruff.lint.per-file-ignores]`.
 |---|---|---|---|
 | `mypy` | 2.3.1 | Static type checking (`apps`, `config`, `tests`; migrations and `.venv` excluded) | `pyproject.toml → [tool.mypy]` |
 
-Current status: **`mypy apps config tests` → Success: no issues found in 41 source files.**
+Current status: **`mypy apps config tests` → 114 errors, all pre-existing** (baseline at
+`2de8ab3` was 129; the inline-keyboard code adds none, and the `post()` annotation fix
+removed 15). Until those legacy errors are cleaned up, compare against the baseline instead
+of expecting a zero.
 
 > The Django mypy plugin (`mypy_django_main` / `django-stubs`) is **not** enabled, to keep the
 > toolchain minimal. How to enable later is documented in `pyproject.toml`.
@@ -108,9 +111,9 @@ verified to exist upstream).
 ```bash
 .venv/bin/python manage.py check     # System check identified no issues (0 silenced).
 .venv/bin/ruff check .               # All checks passed!
-.venv/bin/black --check .            # 52 files would be left unchanged
+.venv/bin/black --check .            # 133 files would be left unchanged
 .venv/bin/isort --check-only .       # no changes
-.venv/bin/mypy apps config tests     # Success: no issues found in 41 source files
-.venv/bin/pytest                     # 9 passed
-.venv/bin/pre-commit run --all-files # ruff/black/isort/mypy → Passed
+.venv/bin/mypy apps config tests     # 114 pre-existing errors, 0 new (see §3)
+.venv/bin/pytest                     # 349 passed
+.venv/bin/pre-commit run --all-files # ruff/black/isort → Passed
 ```

@@ -3,6 +3,7 @@
 
 import os
 import sys
+
 import django
 from django.conf import settings
 
@@ -20,6 +21,7 @@ settings.DATABASES = {
 }
 
 import django
+
 django.setup()
 
 from django.core.management import call_command
@@ -60,7 +62,8 @@ os.environ["AI_API_BASE"] = "https://api.deepseek.com"
 os.environ["AI_MODEL"] = "deepseek-chat"
 
 try:
-    from services.ai import AIService, AIMessage
+    from services.ai import AIMessage, AIService
+
     # We can't test real API without key, but we can test initialization
     try:
         svc = AIService(api_key="test", api_base="https://api.deepseek.com")

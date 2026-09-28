@@ -17,6 +17,23 @@ logger = logging.getLogger(__name__)
 _CALLBACKS: dict[str, Callable[..., None]] = {}
 
 
+def _accepts_message_id(handler: Callable[..., None]) -> bool:
+    """Return whether a callback handler accepts ``message_id``.
+
+    Args:
+        handler: The registered callback handler.
+
+    Returns:
+        ``True`` when the handler declares a ``message_id`` parameter.
+    """
+    import inspect
+
+    try:
+        return "message_id" in inspect.signature(handler).parameters
+    except (TypeError, ValueError):  # pragma: no cover - builtins
+        return False
+
+
 def register_callback(prefix: str, handler: Callable[..., None]) -> None:
     """Register a callback handler for a ``callback_data`` prefix.
 
@@ -34,6 +51,7 @@ def dispatch_callback(
     callback_query_id: str,
     user_id: str,
     chat_id: str,
+    message_id: str = "",
 ) -> bool:
     """Dispatch a callback press to the matching registered handler.
 
@@ -43,6 +61,8 @@ def dispatch_callback(
         callback_query_id: Id used to acknowledge the press.
         user_id: Id of the user who pressed the button.
         chat_id: Chat the button belongs to.
+        message_id: Id of the message carrying the button, when known. Handlers
+            that accept it use it to edit the message in place.
 
     Returns:
         ``True`` when a handler ran, ``False`` when nothing matched.
@@ -50,13 +70,17 @@ def dispatch_callback(
     for prefix, handler in _CALLBACKS.items():
         if callback_data.startswith(prefix):
             try:
-                handler(
-                    platform=platform,
-                    callback_data=callback_data,
-                    callback_query_id=callback_query_id,
-                    user_id=user_id,
-                    chat_id=chat_id,
-                )
+                kwargs = {
+                    "platform": platform,
+                    "callback_data": callback_data,
+                    "callback_query_id": callback_query_id,
+                    "user_id": user_id,
+                    "chat_id": chat_id,
+                }
+                # Only forward message_id to handlers that accept it.
+                if _accepts_message_id(handler):
+                    kwargs["message_id"] = message_id
+                handler(**kwargs)
             except Exception:  # pragma: no cover - a bad press must not 500 the webhook
                 logger.exception("Callback handler %s failed", prefix)
             return True

@@ -232,3 +232,21 @@
 
 - Task 11: verification. 328 tests pass; manage.py check clean; ruff + black clean; local webhook simulation (33 commands, all HTTP 200). Fixed 2 bugs found by the simulation: outbound failures caused HTTP 500, and /count ignored its needle. Added scripts/manual/simulate_webhook.py.
 - Task 11 complete: FINAL_REPORT.md (fa) + FINAL_REPORT_EN.md (en). 328 tests green, check/ruff/black/makemigrations all clean, 33-command simulation all 200.
+
+- 2026-09-28T22:51:55+03:30 | UI redesign: inline ("glass") keyboards for user-facing commands
+
+- UI redesign: the previously unwired `apps/bridge/keyboards.py` + `apps/bridge/nav.py` are now
+  connected end to end. `/start /help /about /status /files /wallet /history /plans
+  /my_subscription /cancel_subscription /reset`, unknown commands, AI answers (`/ask`,
+  `/summarize`, `/translate`) and every file-tool prompt send an inline keyboard; a press either
+  edits the message in place (`nav:<screen>`) or runs a command (`act:<...>`, including dynamic
+  `act:buy:<code>` → `/subscribe <code>`). The Bale webhook now forwards `message_id` and routes
+  `callback_query` even when payments are disabled; nav callbacks are registered on first use.
+  The admin reply keyboard and its approval buttons are untouched.
+  Guardrails: `send_screen()` falls back to plain text if the markup path fails, so a UI problem
+  can never swallow a reply (covered by `tests/test_inline_keyboards.py`, 21 tests).
+  Also fixed while verifying: mypy used to bail on numpy stubs pulled in by pikepdf/PIL (now
+  skipped as third-party internals) and the `post()` test helper was annotated `-> "object"`
+  (now `HttpResponse`); `isort --check-only .` is clean over `scripts/manual` again.
+  Verification: `manage.py check` 0 issues · ruff · black · isort all clean · mypy 114
+  pre-existing errors, 0 new · **349 passed** · 33-command local simulation all HTTP 200.

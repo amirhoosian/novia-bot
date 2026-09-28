@@ -58,10 +58,20 @@ ignore_missing_imports = true
 module = ["apps.*", "config.*"]
 disallow_untyped_defs = false
 
-# Third-party internals are not our code: pytest pulls in numpy stubs, which use
-# 3.12+ syntax while we target py311. Skip following them.
+# Third-party internals are not our code: pytest/PIL/pikepdf pull in numpy stubs,
+# which use 3.12+ syntax while we target py311. Skip following them.
 [[tool.mypy.overrides]]
-module = ["numpy", "numpy.*", "_pytest.*", "pytest.*", "pygments.*"]
+module = [
+    "numpy",
+    "numpy.*",
+    "_pytest.*",
+    "pytest.*",
+    "pygments.*",
+    "PIL",
+    "PIL.*",
+    "pikepdf",
+    "pikepdf.*",
+]
 follow_imports = "skip"
 
 [tool.pytest.ini_options]

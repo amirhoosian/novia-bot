@@ -7,6 +7,8 @@ from collections.abc import Callable
 from apps.core.decorators import feature_ready
 from config.feature_flags import FEATURE_FLAGS
 
+from . import keyboards as kb
+
 logger = logging.getLogger(__name__)
 
 
@@ -20,15 +22,50 @@ class CommandHandler(ABC):
         """Send a message to a chat."""
         raise NotImplementedError
 
+    def send_screen(
+        self, chat_id: str, text: str, screen: str | None = None, markup: dict | None = None
+    ) -> None:
+        """Send ``text`` together with an inline ("glass") keyboard.
+
+        Never raises: if the platform cannot deliver the markup (missing
+        method, unknown screen, network error) the message is retried as
+        plain text so a UI problem can never swallow a reply.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message body.
+            screen: Screen id from :mod:`apps.bridge.keyboards` (default: home).
+            markup: Explicit keyboard; overrides the screen's default.
+        """
+        target = screen or kb.HOME
+        try:
+            from .nav import show_screen
+
+            show_screen(
+                platform=self.platform_name,
+                chat_id=chat_id,
+                screen=target,
+                text=text,
+                markup=(
+                    markup
+                    if markup is not None
+                    else (kb.keyboard_for(target) or kb.main_menu_ikb())
+                ),
+                message_id="",
+            )
+        except Exception:
+            logger.exception("Inline keyboard failed for screen %s; sending plain text", target)
+            self.send_message(chat_id, text)
+
     def handle_start(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /start command."""
         welcome_msg = self.get_welcome_message(user_id)
-        self.send_message(chat_id, welcome_msg)
+        self.send_screen(chat_id, welcome_msg, kb.HOME)
 
     def handle_help(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /help command."""
         help_msg = self.get_help_message()
-        self.send_message(chat_id, help_msg)
+        self.send_screen(chat_id, help_msg, kb.HELP)
 
     def handle_link(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /link command."""
@@ -51,7 +88,7 @@ class CommandHandler(ABC):
     def handle_about(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /about command."""
         about_msg = self.get_about_message()
-        self.send_message(chat_id, about_msg)
+        self.send_screen(chat_id, about_msg, kb.ABOUT)
 
     def handle_subscribe(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /subscribe command - to be implemented by subclasses."""
@@ -118,7 +155,7 @@ class CommandHandler(ABC):
     def handle_unknown_command(self, chat_id: str, user_id: str, command: str) -> None:
         """Handle unknown commands."""
         msg = f"❌ دستور «{command}» شناخته نشد.\n\n" "برای دیدن دستورهای موجود: /help"
-        self.send_message(chat_id, msg)
+        self.send_screen(chat_id, msg, kb.HOME)
 
     def handle_command(self, chat_id: str, user_id: str, command: str) -> None:
         """
@@ -211,7 +248,7 @@ class CommandHandler(ABC):
         """Handle /status — report active / under-development / disabled features."""
         from apps.core.feature_status import status_lines
 
-        self.send_message(chat_id, "\n".join(status_lines()))
+        self.send_screen(chat_id, "\n".join(status_lines()), kb.STATUS)
 
     def handle_plans(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /plans — list available subscription plans."""
@@ -219,18 +256,27 @@ class CommandHandler(ABC):
 
         plans = SubscriptionService.active_plans()
         if not plans:
-            self.send_message(chat_id, "🚧 فهرست پلن‌ها هنوز آماده نشده است.")
+            self.send_screen(chat_id, "🚧 فهرست پلن‌ها هنوز آماده نشده است.", kb.PLANS)
             return
         lines = ["📦 پلن‌های موجود:", ""]
+        buy_buttons: list[tuple[str, str]] = []
         for plan in plans:
             price = "رایگان" if plan.is_free else f"{plan.price:,} ریال"
+            buy_buttons.append(
+                (f"{plan.title} — {'رایگان' if plan.is_free else f'{plan.price:,}'}", plan.code)
+            )
             lines.append(
                 f"• {plan.title} — {price}\n"
                 f"  مدت: {plan.duration_days} روز\n"
                 f"  کد: {plan.code}"
             )
-        lines += ["", "برای خرید: /subscribe <کد پلن>"]
-        self.send_message(chat_id, "\n\n".join(lines))
+        lines += ["", "برای خرید یک دکمه را بزنید یا بنویسید: /subscribe <کد پلن>"]
+        self.send_screen(
+            chat_id,
+            "\n\n".join(lines),
+            kb.PLANS,
+            markup=kb.plans_ikb(buy_buttons),
+        )
 
     def handle_my_subscription(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /my_subscription — show the user's current subscription."""
@@ -238,27 +284,30 @@ class CommandHandler(ABC):
 
         subscription = SubscriptionService.get(user_id=user_id, platform=self.platform_name)
         if subscription is None:
-            self.send_message(
+            self.send_screen(
                 chat_id,
                 "ℹ️ شما هنوز اشتراک فعالی ندارید.\nبرای دیدن پلن‌ها: /plans",
+                kb.MY_SUB,
             )
             return
         if not subscription.is_valid:
-            self.send_message(
+            self.send_screen(
                 chat_id,
                 "⏳ اشتراک شما منقضی یا غیرفعال شده است.\nبرای تمدید: /subscribe",
+                kb.MY_SUB,
             )
             return
         plan = subscription.plan
         title = plan.title if plan else "—"
         expiry = subscription.expires_at.strftime("%Y-%m-%d") if subscription.expires_at else "—"
-        self.send_message(
+        self.send_screen(
             chat_id,
             f"⭐ اشتراک شما\n\n"
             f"پلن: {title}\n"
             f"وضعیت: فعال\n"
             f"روز باقی‌مانده: {subscription.remaining_days}\n"
             f"انقضا: {expiry}",
+            kb.MY_SUB,
         )
 
     def handle_cancel_subscription(self, chat_id: str, user_id: str, _command: str = "") -> None:
@@ -266,25 +315,27 @@ class CommandHandler(ABC):
         from apps.subscriptions.services import SubscriptionService
 
         if SubscriptionService.cancel(user_id=user_id, platform=self.platform_name):
-            self.send_message(
+            self.send_screen(
                 chat_id,
                 "🚫 اشتراک شما لغو شد.\n" "هر زمان خواستید دوباره فعال کنید: /subscribe",
+                kb.SUBS,
             )
         else:
-            self.send_message(chat_id, "ℹ️ اشتراک فعالی برای لغو پیدا نشد.")
+            self.send_screen(chat_id, "ℹ️ اشتراک فعالی برای لغو پیدا نشد.", kb.SUBS)
 
     def handle_wallet(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /wallet — show the user's wallet balance."""
         from apps.wallet.services import WalletService
 
         wallet = WalletService.get_wallet(user_id=user_id, platform=self.platform_name)
-        self.send_message(
+        self.send_screen(
             chat_id,
             f"👛 کیف پول شما\n\n"
             f"موجودی: {wallet.formatted_balance}\n"
             f"شماره کیف پول: {wallet.pk}\n\n"
             f"برای مشاهده تراکنش‌ها: /history\n"
             f"برای شارژ کیف پول با مدیر تماس بگیرید.",
+            kb.WALLET,
         )
 
     def handle_history(self, chat_id: str, user_id: str, _command: str = "") -> None:
@@ -293,7 +344,9 @@ class CommandHandler(ABC):
 
         rows = WalletService.history(user_id=user_id, platform=self.platform_name, limit=10)
         if not rows:
-            self.send_message(chat_id, "📄 هنوز هیچ تراکنشی در کیف پول شما ثبت نشده است.")
+            self.send_screen(
+                chat_id, "📄 هنوز هیچ تراکنشی در کیف پول شما ثبت نشده است.", kb.HISTORY
+            )
             return
         lines = ["📄 آخرین تراکنش‌های کیف پول شما:", ""]
         for row in rows:
@@ -303,7 +356,7 @@ class CommandHandler(ABC):
                 f"   {row.description or '—'}\n"
                 f"   موجودی پس از تراکنش: {row.balance_after:,}"
             )
-        self.send_message(chat_id, "\n\n".join(lines))
+        self.send_screen(chat_id, "\n\n".join(lines), kb.HISTORY)
 
     def handle_deposit(self, chat_id: str, user_id: str, command: str) -> None:
         """Handle /deposit <user_id> <amount> [description] — admin only."""
@@ -444,8 +497,10 @@ class BaleCommandHandler(CommandHandler):
         # Extract the question from the command
         parts = command.split(maxsplit=1)
         if len(parts) < 2:
-            self.send_message(
-                chat_id, "❌ لطفاً سوال خود را بعد از /ask بنویسید.\nمثال: /ask پایتون چیه؟"
+            self.send_screen(
+                chat_id,
+                "❌ لطفاً سوال خود را بعد از /ask بنویسید.\nمثال: /ask پایتون چیه؟",
+                kb.AI,
             )
             return
 
@@ -500,10 +555,13 @@ class BaleCommandHandler(CommandHandler):
             content=answer,
         )
 
-        # Send answer (split if too long for Bale)
+        # Send answer (split if too long for Bale); the first chunk carries the
+        # "reset / back home" glass buttons so the conversation stays navigable.
         max_len = 4000
-        for i in range(0, len(answer), max_len):
-            self.send_message(chat_id, answer[i : i + max_len])
+        chunks = [answer[i : i + max_len] for i in range(0, len(answer), max_len)] or [""]
+        self.send_screen(chat_id, chunks[0], kb.AI, markup=kb.ai_answer_ikb())
+        for chunk in chunks[1:]:
+            self.send_message(chat_id, chunk)
 
     @feature_ready(["AI_API_KEY"], "سرویس هوش مصنوعی")
     def handle_summarize(self, chat_id: str, user_id: str, command: str) -> None:
@@ -521,10 +579,11 @@ class BaleCommandHandler(CommandHandler):
             style, text = head, rest.strip()
         if not text:
             PendingActionStore.set(self.platform_name, user_id, "summarize")
-            self.send_message(
+            self.send_screen(
                 chat_id,
                 "✍️ متنی که می‌خواهید خلاصه شود را بفرستید:\n"
                 "/summarize detailed <متن> برای خلاصه مفصل",
+                kb.AI,
             )
             return
 
@@ -540,7 +599,7 @@ class BaleCommandHandler(CommandHandler):
             role="user",
             content=f"[summarize:{style}] {text[:500]}",
         )
-        self.send_message(chat_id, f"📝 خلاصه:\n\n{result}")
+        self.send_screen(chat_id, f"📝 خلاصه:\n\n{result}", kb.AI, markup=kb.ai_answer_ikb())
         for chunk in split_for_send(result)[1:]:
             self.send_message(chat_id, chunk)
 
@@ -552,11 +611,12 @@ class BaleCommandHandler(CommandHandler):
         parts = command.split(maxsplit=2)
         if len(parts) < 3:
             langs = "، ".join(f"{k} ({v})" for k, v in LANGUAGES.items())
-            self.send_message(
+            self.send_screen(
                 chat_id,
                 "ℹ️ نحوه استفاده:\n/translate <زبان> <متن>\n\n"
                 f"زبان‌های موجود: {langs}\n"
                 "مثال: /translate en پایتون چیه؟",
+                kb.AI,
             )
             return
         target, text = parts[1], parts[2].strip()
@@ -565,7 +625,7 @@ class BaleCommandHandler(CommandHandler):
         except AICommandError as exc:
             self.send_message(chat_id, f"❌ {exc}")
             return
-        self.send_message(chat_id, f"🌐 ترجمه:\n\n{result}")
+        self.send_screen(chat_id, f"🌐 ترجمه:\n\n{result}", kb.AI, markup=kb.ai_answer_ikb())
         for chunk in split_for_send(result)[1:]:
             self.send_message(chat_id, chunk)
 
@@ -597,12 +657,16 @@ class BaleCommandHandler(CommandHandler):
             platform=self.platform_name,
             platform_user_id=user_id,
         )
-        self.send_message(chat_id, f"♻️ تاریخچه چت پاک شد. ({deleted} پیام حذف گردید)")
+        self.send_screen(
+            chat_id,
+            f"♻️ تاریخچه چت پاک شد. ({deleted} پیام حذف گردید)",
+            kb.HOME,
+        )
 
     def handle_about(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /about command."""
         about_msg = self.get_about_message()
-        self.send_message(chat_id, about_msg)
+        self.send_screen(chat_id, about_msg, kb.ABOUT)
 
     @feature_ready(["BALE_PROVIDER_TOKEN"], "سیستم پرداخت")
     def handle_subscribe(self, chat_id: str, user_id: str, command: str = "") -> None:
@@ -614,15 +678,16 @@ class BaleCommandHandler(CommandHandler):
         parts = command.split()
         if len(parts) < 2:
             self.handle_plans(chat_id, user_id)
-            self.send_message(
+            self.send_screen(
                 chat_id,
                 "برای خرید بنویسید: /subscribe <کد پلن>\nمثال: /subscribe pro",
+                kb.SUBS,
             )
             return
 
         plan = SubscriptionService.get_plan(parts[1])
         if plan is None or not plan.is_active:
-            self.send_message(chat_id, "❌ چنین پلنی پیدا نشد. /plans را ببینید.")
+            self.send_screen(chat_id, "❌ چنین پلنی پیدا نشد. /plans را ببینید.", kb.PLANS)
             return
 
         discount_code = parts[2] if len(parts) > 2 else ""
@@ -633,18 +698,20 @@ class BaleCommandHandler(CommandHandler):
                 user_id=user_id, plan=plan, platform=self.platform_name, source="free"
             )
             reason = "معاف از پرداخت" if quote.is_exempt else "پلن رایگان"
-            self.send_message(
+            self.send_screen(
                 chat_id,
                 f"✅ اشتراک «{plan.title}» فعال شد ({reason}).\n"
                 f"مدت: {plan.duration_days} روز\nبرای مشاهده: /my_subscription",
+                kb.MY_SUB,
             )
             return
 
         if BalePaymentService.pending_for(user_id, platform=self.platform_name):
-            self.send_message(
+            self.send_screen(
                 chat_id,
                 "⏳ یک صورتحساب در انتظار پرداخت دارید.\n"
                 "لطفاً همان را پرداخت کنید یا کمی بعد دوباره تلاش کنید.",
+                kb.SUBS,
             )
             return
 
@@ -671,11 +738,12 @@ class BaleCommandHandler(CommandHandler):
         discount_line = (
             f"\n🎁 تخفیف اعمال‌شده: {quote.discount_amount:,}" if quote.discount_amount else ""
         )
-        self.send_message(
+        self.send_screen(
             chat_id,
             f"🧾 صورتحساب «{plan.title}» ارسال شد.\n"
             f"مبلغ قابل پرداخت: {quote.final_price:,} ریال{discount_line}\n\n"
             "پرداخت از طریق کیف پول بله انجام می‌شود.",
+            kb.SUBS,
         )
 
 

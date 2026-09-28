@@ -8,6 +8,7 @@ import json
 from unittest.mock import patch
 
 import pytest
+from django.http import HttpResponse
 
 from apps.adminpanel.models import AdminRole, AdminUser
 from apps.adminpanel.services import AdminService
@@ -61,7 +62,7 @@ def text_update(text: str, user_id: str = "1000", chat_id: int = 77) -> dict:
     }
 
 
-def post(update: dict, secret: str = "") -> "object":
+def post(update: dict, secret: str = "") -> "HttpResponse":
     """POST an update to the Bale webhook, optionally with the secret header."""
     client = self_client()
     headers = {"HTTP_X_WEBHOOK_SECRET": secret} if secret else {}
@@ -87,6 +88,8 @@ class Outbox:
         self.messages: list[tuple[str, str]] = []
         self.invoices: list[dict] = []
         self.uploads: list[dict] = []
+        self.markups: list[dict] = []
+        self.edits: list[dict] = []
 
     def send_message(self, chat_id: str, text: str) -> dict:
         self.messages.append((str(chat_id), text))
@@ -99,6 +102,28 @@ class Outbox:
     def send_inline_keyboard(self, chat_id: str, text: str, buttons) -> dict:
         self.messages.append((str(chat_id), text))
         return {"message_id": len(self.messages)}
+
+    def send_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
+        self.messages.append((str(chat_id), text))
+        self.markups.append(markup)
+        return {"message_id": len(self.messages)}
+
+    #: The nav router calls this name; both must record the markup.
+    send_message_with_markup = send_with_markup
+
+    def edit_message_text(
+        self, chat_id: str, message_id: int, text: str, markup: dict | None = None
+    ) -> dict:
+        self.edits.append(
+            {"chat_id": str(chat_id), "message_id": message_id, "text": text, "markup": markup}
+        )
+        return {"message_id": message_id}
+
+    def edit_message_reply_markup(self, chat_id: str, message_id: int, markup: dict) -> dict:
+        self.edits.append(
+            {"chat_id": str(chat_id), "message_id": message_id, "text": None, "markup": markup}
+        )
+        return {"message_id": message_id}
 
     def send_invoice(self, **kwargs) -> dict:
         self.invoices.append(kwargs)
@@ -132,6 +157,8 @@ def outbox() -> Outbox:
     SENT.messages.clear()
     SENT.invoices.clear()
     SENT.uploads.clear()
+    SENT.markups.clear()
+    SENT.edits.clear()
     return SENT
 
 
