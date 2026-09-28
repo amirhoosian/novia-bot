@@ -225,3 +225,4 @@
 22. `/subscribe` is always enabled (not behind a feature flag) since it's informational.
 23. Cost estimates use DeepSeek pricing (~$0.14/1M input, $0.28/1M output tokens) and
     a modest VPS; actual cost depends on usage.
+- 2026-09-28T11:47:37+03:30 | docs-site/app.js completed and committed
