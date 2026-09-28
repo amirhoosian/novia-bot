@@ -117,7 +117,7 @@ class CommandHandler(ABC):
 
     def handle_unknown_command(self, chat_id: str, user_id: str, command: str) -> None:
         """Handle unknown commands."""
-        msg = f"❌ Unknown command: {command}\n\nType /help for available commands."
+        msg = f"❌ دستور «{command}» شناخته نشد.\n\n" "برای دیدن دستورهای موجود: /help"
         self.send_message(chat_id, msg)
 
     def handle_command(self, chat_id: str, user_id: str, command: str) -> None:

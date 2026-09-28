@@ -73,7 +73,8 @@ def handle_admin(handler: CommandHandler, chat_id: str, user_id: str, _cmd: str)
         _deny(handler, chat_id)
         return
     record = AdminService.get(user_id, platform=handler.platform_name)
-    permissions = None if record is None else list(record.permissions or [])
+    # The main admin always sees the full menu (``None`` = no restriction).
+    permissions = None if record is None or record.is_main else list(record.permissions or [])
     handler.send_message(chat_id, admin_menu_text(permissions))
     try:
         from apps.platforms.registry import get_connector

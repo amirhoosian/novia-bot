@@ -122,6 +122,29 @@ class BasePlatformWebhookAPIView(APIView):
                 return True
         return False
 
+    @staticmethod
+    def _extract_sender(data: dict) -> tuple[str, str]:
+        """Return ``(chat_id, user_id)`` even when the message carries no text.
+
+        Document/photo updates have no ``text`` field, but the pending file
+        action is keyed by user id, so it must still be resolved.
+
+        Args:
+            data: Raw webhook JSON body.
+
+        Returns:
+            The chat id and sender id (empty strings when absent).
+        """
+        message = data.get("message") or {}
+        if not isinstance(message, dict):
+            return "", ""
+        chat = message.get("chat") or {}
+        sender = message.get("from") or message.get("sender") or {}
+        return (
+            str(chat.get("id") or ""),
+            str(sender.get("id") or ""),
+        )
+
     def _handle_document(self, data: dict, chat_id: str, user_id: str) -> bool:
         """Run a pending offline file action on an uploaded document.
 
@@ -178,7 +201,12 @@ class BasePlatformWebhookAPIView(APIView):
         Returns:
             ``True`` when the update was a successful payment.
         """
+        # Bale may nest the payment under ``message`` or send it at the top level.
         payment_update = data.get("successful_payment")
+        if not isinstance(payment_update, dict):
+            message = data.get("message")
+            if isinstance(message, dict):
+                payment_update = message.get("successful_payment")
         if not isinstance(payment_update, dict):
             return False
         from apps.payments.services import BalePaymentService, PaymentError
@@ -219,6 +247,8 @@ class BasePlatformWebhookAPIView(APIView):
         callback = data.get("callback_query")
         if not isinstance(callback, dict):
             return False
+        from apps.adminpanel import callbacks as _admin_callbacks  # noqa: F401
+
         from .callbacks import dispatch_callback
 
         dispatch_callback(
@@ -297,7 +327,7 @@ class BasePlatformWebhookAPIView(APIView):
                 if self._handle_callback_query(data):
                     return Response({"ok": True, "event": "callback"}, status=200)
 
-            if extracted is None and self._handle_document(data, chat_id, user_id):
+            if extracted is None and self._handle_document(data, *self._extract_sender(data)):
                 return Response({"ok": True, "event": "document"}, status=200)
 
             handled = bool(extracted) and self._handle_webhook_text(request, chat_id, user_id, text)

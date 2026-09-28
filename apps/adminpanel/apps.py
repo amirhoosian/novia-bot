@@ -6,3 +6,7 @@ class AdminPanelConfig(AppConfig):
     name = "apps.adminpanel"
     label = "adminpanel"
     verbose_name = "پنل مدیریت"
+
+    def ready(self) -> None:
+        """Register the inline approval buttons (``[✅ تایید] [❌ رد]``)."""
+        from . import callbacks  # noqa: F401

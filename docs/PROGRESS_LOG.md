@@ -227,3 +227,5 @@
     a modest VPS; actual cost depends on usage.
 - 2026-09-28T11:47:37+03:30 | docs-site/app.js completed and committed
 - 2026-09-28T11:47:37+03:30 | FINAL_REPORT.md (Persian) and FINAL_REPORT_EN.md (English) completed and committed
+
+- Task 10: 321 tests (42 new end-to-end webhook tests). Fixed 4 real bugs found by them: main-admin menu, nested successful_payment, unregistered approval callback, sender id on document updates. Commit: test: expand coverage to 321 tests
