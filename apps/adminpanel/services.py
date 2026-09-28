@@ -1,0 +1,330 @@
+"""Business logic for the in-bot admin panel.
+
+Rules enforced here:
+
+* the main admin (``BALE_ADMIN_USER_ID``) always has full power;
+* sub-admins only get the permissions stored on their record;
+* *critical* actions (see :class:`apps.adminpanel.models.CriticalAction`) are
+  queued as :class:`~apps.adminpanel.models.PendingApproval` and only executed
+  after the main admin presses ``[✅ تایید]``.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from apps.core.permissions import ALL_PERMISSIONS, is_main_admin, main_admin_id
+
+from .models import AdminRole, AdminUser, ApprovalStatus, CriticalAction, PendingApproval
+
+logger = logging.getLogger(__name__)
+
+#: callback_data prefix used by the inline approval buttons.
+APPROVAL_PREFIX = "appr"
+
+
+class AdminError(Exception):
+    """Raised when an admin operation is not allowed or fails."""
+
+
+def normalize_permissions(raw: Any) -> list[str]:
+    """Normalise a permission input into a clean list of keys.
+
+    Args:
+        raw: List, comma/space separated string or ``None``.
+
+    Returns:
+        Sorted list of known permission keys.
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        text = raw.replace("،", ",").replace(";", ",")
+        items = [p.strip() for p in text.replace(" ", ",").split(",")]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(p).strip() for p in raw]
+    else:
+        items = [str(raw).strip()]
+    return sorted({p for p in items if p in ALL_PERMISSIONS})
+
+
+class AdminService:
+    """Stateless service for admin records and the permission hierarchy."""
+
+    # --- records ---
+
+    @staticmethod
+    def ensure_main_admin(platform: str = "bale") -> AdminUser:
+        """Create the main admin record if it is missing (idempotent).
+
+        Args:
+            platform: Platform name.
+
+        Returns:
+            The main :class:`AdminUser`.
+        """
+        admin, _ = AdminUser.objects.get_or_create(
+            user_id=main_admin_id(),
+            platform=platform,
+            defaults={"role": AdminRole.MAIN, "permissions": list(ALL_PERMISSIONS)},
+        )
+        return admin
+
+    @staticmethod
+    def get(user_id: str, platform: str = "bale") -> AdminUser | None:
+        """Return the admin record for a user, or ``None``."""
+        return AdminUser.objects.filter(
+            user_id=str(user_id), platform=platform, is_active=True
+        ).first()
+
+    @staticmethod
+    def is_admin(user_id: str, platform: str = "bale") -> bool:
+        """Return whether the user is an active admin (main or sub)."""
+        if is_main_admin(user_id):
+            return True
+        return AdminService.get(user_id, platform) is not None
+
+    @staticmethod
+    def has_permission(user_id: str, permission: str, platform: str = "bale") -> bool:
+        """Return whether a user may perform ``permission``.
+
+        Args:
+            user_id: Caller id.
+            permission: Permission key.
+            platform: Platform name.
+
+        Returns:
+            ``True`` when allowed.
+        """
+        if is_main_admin(user_id):
+            return True
+        record = AdminService.get(user_id, platform)
+        return bool(record and record.has_permission(permission))
+
+    @staticmethod
+    def list_admins(platform: str = "bale") -> list[AdminUser]:
+        """Return all admins (main first)."""
+        return list(AdminUser.objects.filter(platform=platform).order_by("role", "-created_at"))
+
+    @staticmethod
+    def add_sub_admin(
+        *,
+        user_id: str,
+        added_by: str,
+        permissions: Any = "",
+        platform: str = "bale",
+    ) -> AdminUser:
+        """Add (or re-activate) a sub-admin.
+
+        Args:
+            user_id: New admin numeric id.
+            added_by: Who is adding them.
+            permissions: Permission keys (list or string).
+            platform: Platform name.
+
+        Returns:
+            The created/updated :class:`AdminUser`.
+
+        Raises:
+            AdminError: If the id is the main admin or already an admin.
+        """
+        if is_main_admin(user_id):
+            raise AdminError("این شناسه مدیر اصلی است.")
+        if AdminUser.objects.filter(user_id=str(user_id), platform=platform).exists():
+            raise AdminError("این کاربر از قبل مدیر است.")
+        return AdminUser.objects.create(
+            user_id=str(user_id),
+            platform=platform,
+            role=AdminRole.SUB,
+            permissions=normalize_permissions(permissions),
+            added_by=str(added_by),
+        )
+
+    @staticmethod
+    def remove_admin(*, user_id: str, platform: str = "bale") -> bool:
+        """Deactivate a sub-admin (the main admin can never be removed).
+
+        Returns:
+            ``True`` when a record was deactivated.
+        """
+        if is_main_admin(user_id):
+            raise AdminError("مدیر اصلی حذف نمی‌شود.")
+        updated = AdminUser.objects.filter(
+            user_id=str(user_id), platform=platform, role=AdminRole.SUB
+        ).update(is_active=False)
+        return bool(updated)
+
+    @staticmethod
+    def set_permissions(*, user_id: str, permissions: Any, platform: str = "bale") -> list[str]:
+        """Replace a sub-admin's permission list.
+
+        Returns:
+            The new normalised permission list.
+        """
+        record = AdminService.get(user_id, platform)
+        if record is None:
+            raise AdminError("مدیر پیدا نشد.")
+        if record.is_main:
+            raise AdminError("دسترسی مدیر اصلی قابل تغییر نیست.")
+        record.permissions = normalize_permissions(permissions)
+        record.save(update_fields=["permissions", "updated_at"])
+        return record.permissions
+
+    @staticmethod
+    def is_critical(action: str) -> bool:
+        """Return whether an action requires the main admin's approval."""
+        return action in {c.value for c in CriticalAction}
+
+    # --- approvals ---
+
+    @staticmethod
+    def request_approval(
+        *,
+        action: str,
+        requested_by: str,
+        description: str,
+        payload: dict | None = None,
+        platform: str = "bale",
+    ) -> PendingApproval:
+        """Queue a critical action for the main admin's approval.
+
+        Args:
+            action: One of :class:`CriticalAction`.
+            requested_by: Sub-admin asking for the action.
+            description: Persian summary shown to the main admin.
+            payload: Data needed to execute the action later.
+            platform: Platform name.
+
+        Returns:
+            The created :class:`PendingApproval`.
+        """
+        return PendingApproval.objects.create(
+            action=action,
+            requested_by=str(requested_by),
+            description=description[:255],
+            payload=payload or {},
+            platform=platform,
+        )
+
+    @staticmethod
+    def pending_approvals(limit: int = 10) -> list[PendingApproval]:
+        """Return pending approval requests (newest first)."""
+        return list(
+            PendingApproval.objects.filter(status=ApprovalStatus.PENDING).order_by("-created_at")[
+                :limit
+            ]
+        )
+
+    @staticmethod
+    def approval_text(approval: PendingApproval) -> str:
+        """Build the Persian approval message for the main admin.
+
+        Args:
+            approval: The pending request.
+
+        Returns:
+            A ready-to-send message.
+        """
+        return (
+            "🔐 درخواست تایید از مدیر فرعی\n\n"
+            f"عملیات: {approval.get_action_display()}\n"
+            f"توضیح: {approval.description or '—'}\n"
+            f"درخواست‌دهنده: {approval.requested_by}\n\n"
+            "برای تایید یا رد از دکمه‌های زیر استفاده کنید."
+        )
+
+    @staticmethod
+    def decide(
+        *,
+        approval_id: int,
+        approved: bool,
+        decided_by: str,
+        executor: Callable[[PendingApproval], str] | None = None,
+    ) -> str:
+        """Approve or reject a request and run the action on approval.
+
+        Args:
+            approval_id: Id of the :class:`PendingApproval`.
+            approved: ``True`` to approve, ``False`` to reject.
+            decided_by: Id of the deciding admin (must be the main admin).
+            executor: Callable that performs the queued action.
+
+        Returns:
+            A Persian result message to send back to the main admin.
+        """
+        if not is_main_admin(decided_by):
+            return "⛔️ فقط مدیر اصلی می‌تواند درخواست‌ها را تایید یا رد کند."
+
+        approval = PendingApproval.objects.filter(pk=approval_id).first()
+        if approval is None:
+            return "❌ درخواست پیدا نشد."
+        if approval.status != ApprovalStatus.PENDING:
+            return f"ℹ️ این درخواست قبلاً {approval.get_status_display()} شده است."
+
+        if not approved:
+            approval.reject(decided_by=decided_by, reason="رد شد توسط مدیر اصلی")
+            return "❌ درخواست رد شد."
+
+        result = ""
+        if executor is not None:
+            try:
+                result = executor(approval) or "انجام شد."
+            except Exception as exc:  # a failing action must not break the callback
+                logger.exception("Approval %s failed", approval_id)
+                result = f"خطا در اجرا: {exc}"
+        else:
+            result = "تایید شد (بدون عملیات خودکار)."
+        approval.approve(decided_by=decided_by, result=result)
+        return f"✅ تایید شد.\n{result}"
+
+    # --- statistics ---
+
+    @staticmethod
+    def stats() -> dict[str, int]:
+        """Return the numbers shown in the admin "آمار" section.
+
+        Returns:
+            Mapping of Persian-friendly counters.
+        """
+        from apps.payments.services import BalePaymentService
+        from apps.subscriptions.services import SubscriptionService
+        from apps.wallet.services import WalletService
+
+        payments = BalePaymentService.stats()
+        subs = SubscriptionService.stats()
+        wallets = WalletService.stats()
+        return {
+            "wallets": wallets["wallets"],
+            "total_balance": wallets["total_balance"],
+            "transactions": wallets["transactions"],
+            "payments": payments["payments"],
+            "revenue": payments["revenue"],
+            "subscriptions": subs["total"],
+            "active_subscriptions": subs["active"],
+            "admins": AdminUser.objects.filter(is_active=True).count(),
+            "pending_approvals": PendingApproval.objects.filter(
+                status=ApprovalStatus.PENDING
+            ).count(),
+        }
+
+    @staticmethod
+    def overview() -> str:
+        """Build the Persian "آمار" report.
+
+        Returns:
+            A ready-to-send multi-line report.
+        """
+        data = AdminService.stats()
+        return (
+            "📊 آمار کلی ربات\n\n"
+            f"👛 کیف پول‌ها: {data['wallets']} کیف پول / "
+            f"{data['total_balance']:,} ریال موجودی\n"
+            f"💳 تراکنش‌های کیف پول: {data['transactions']}\n"
+            f"🧾 صورتحساب‌ها: {data['payments']} (درآمد: {data['revenue']:,} ریال)\n"
+            f"⭐ اشتراک‌ها: {data['subscriptions']} "
+            f"({data['active_subscriptions']} فعال)\n"
+            f"🛡 مدیران فعال: {data['admins']}\n"
+            f"🔐 درخواست‌های در انتظار: {data['pending_approvals']}"
+        )

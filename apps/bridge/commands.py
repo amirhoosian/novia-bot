@@ -148,6 +148,13 @@ class CommandHandler(ABC):
             handlers["/wallet"] = self.handle_wallet
             handlers["/history"] = self.handle_history
             handlers["/deposit"] = self.handle_deposit
+        if FEATURE_FLAGS["ADMIN_PANEL"]:
+            from apps.adminpanel.commands import ADMIN_COMMANDS
+
+            for name, admin_handler in ADMIN_COMMANDS.items():
+                handlers[name] = lambda chat_id, user_id, cmd, _fn=admin_handler: _fn(
+                    self, chat_id, user_id, cmd
+                )
         # [DISABLED:MULTI_PLATFORM_LINK] /link belongs to the account-linking flow.
         # Re-enable: FEATURE_MULTI_PLATFORM_LINK=true
         if FEATURE_FLAGS["MULTI_PLATFORM_LINK"]:
@@ -173,6 +180,21 @@ class CommandHandler(ABC):
                 )
         else:
             self.handle_unknown_command(chat_id, user_id, command_name)
+
+    def handle_admin_menu_text(self, chat_id: str, user_id: str, text: str) -> bool:
+        """Handle a pressed admin-menu button label (non-command text).
+
+        Args:
+            chat_id: Chat id.
+            user_id: Caller id.
+            text: The pressed button label.
+
+        Returns:
+            ``True`` when the label belonged to the admin menu.
+        """
+        from apps.adminpanel.commands import handle_admin_menu_text
+
+        return handle_admin_menu_text(self, chat_id, user_id, text)
 
     def handle_status(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /status — report active / under-development / disabled features."""

@@ -1,0 +1,121 @@
+"""Admin users and pending approval requests.
+
+The main admin (id ``259162804`` by default) has full power. Sub-adins only get
+the permissions listed in their JSON ``permissions`` field, and *critical*
+actions always require the main admin's approval through
+:class:`PendingApproval`.
+"""
+
+from __future__ import annotations
+
+from django.db import models
+from django.utils import timezone
+
+
+class AdminRole(models.TextChoices):
+    """Role of an admin record."""
+
+    MAIN = "main", "مدیر اصلی"
+    SUB = "sub", "مدیر فرعی"
+
+
+class ApprovalStatus(models.TextChoices):
+    """Lifecycle of a critical-action approval request."""
+
+    PENDING = "pending", "در انتظار تایید"
+    APPROVED = "approved", "تایید شده"
+    REJECTED = "rejected", "رد شده"
+
+
+class CriticalAction(models.TextChoices):
+    """Actions that always need the main admin's approval."""
+
+    WALLET_EDIT = "wallet_edit", "ویرایش کیف پول"
+    DELETE_USER = "delete_user", "حذف کاربر"
+    TOGGLE_SUBSCRIPTION = "toggle_subscription", "تغییر وضعیت اشتراک"
+    PLAN_CREATE = "plan_create", "ساخت پلن"
+    PLAN_EDIT = "plan_edit", "ویرایش پلن"
+    PLAN_DELETE = "plan_delete", "حذف پلن"
+    ADMIN_ADD = "admin_add", "افزودن مدیر"
+    ADMIN_REMOVE = "admin_remove", "حذف مدیر"
+    ADMIN_PERMS = "admin_perms", "تغییر دسترسی مدیر"
+
+
+class AdminUser(models.Model):
+    """A bot administrator identified by platform + numeric user id."""
+
+    user_id = models.CharField(max_length=191, db_index=True)
+    platform = models.CharField(max_length=50, default="bale", db_index=True)
+    role = models.CharField(max_length=10, choices=AdminRole.choices, default=AdminRole.SUB)
+    permissions = models.JSONField(default=list, blank=True)
+    added_by = models.CharField(max_length=191, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "admin_users"
+        unique_together = (("user_id", "platform"),)
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        return f"{self.platform}:{self.user_id} ({self.role})"
+
+    @property
+    def is_main(self) -> bool:
+        """Whether this record is the main admin."""
+        return self.role == AdminRole.MAIN
+
+    def has_permission(self, permission: str) -> bool:
+        """Return whether the admin holds ``permission``.
+
+        Args:
+            permission: Permission key, e.g. ``wallet``.
+
+        Returns:
+            ``True`` for the main admin (full power) or when listed.
+        """
+        if not self.is_active:
+            return False
+        return self.is_main or permission in (self.permissions or [])
+
+
+class PendingApproval(models.Model):
+    """A critical action waiting for the main admin's decision."""
+
+    action = models.CharField(max_length=40, choices=CriticalAction.choices)
+    payload = models.JSONField(default=dict, blank=True)
+    description = models.CharField(max_length=255, blank=True)
+    requested_by = models.CharField(max_length=191, db_index=True)
+    platform = models.CharField(max_length=50, default="bale")
+    status = models.CharField(
+        max_length=20, choices=ApprovalStatus.choices, default=ApprovalStatus.PENDING
+    )
+    decided_by = models.CharField(max_length=191, blank=True)
+    result = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "pending_approvals"
+        ordering = ("-created_at",)
+        indexes = [models.Index(fields=["status", "-created_at"])]
+
+    def __str__(self) -> str:
+        return f"{self.action} by {self.requested_by} [{self.status}]"
+
+    def approve(self, *, decided_by: str = "", result: str = "") -> None:
+        """Mark the request as approved."""
+        self.status = ApprovalStatus.APPROVED
+        self.decided_by = decided_by
+        self.result = result[:2000]
+        self.decided_at = timezone.now()
+        self.save(update_fields=["status", "decided_by", "result", "decided_at"])
+
+    def reject(self, *, decided_by: str = "", reason: str = "") -> None:
+        """Mark the request as rejected."""
+        self.status = ApprovalStatus.REJECTED
+        self.decided_by = decided_by
+        self.result = reason[:2000]
+        self.decided_at = timezone.now()
+        self.save(update_fields=["status", "decided_by", "result", "decided_at"])

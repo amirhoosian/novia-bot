@@ -98,11 +98,16 @@ class BasePlatformWebhookAPIView(APIView):
 
     def _handle_webhook_text(self, request, chat_id: str, user_id: str, text: str):
         """
-        Handle text content from webhook (commands, etc).
+        Handle text content from webhook (commands, admin menu buttons).
         Override in subclasses to add platform-specific behavior.
         """
         if text and text.startswith("/"):
             return handle_command(self.source_platform, chat_id, user_id, text)
+        # Admin menu reply-keyboard labels are plain text, not commands.
+        if FEATURE_FLAGS["ADMIN_PANEL"] and text:
+            handler = get_command_handler(self.source_platform)
+            if handler is not None and handler.handle_admin_menu_text(chat_id, user_id, text):
+                return True
         return False
 
     def _handle_pre_checkout(self, data: dict) -> bool:

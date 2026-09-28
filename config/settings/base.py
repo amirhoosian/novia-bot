@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     "apps.wallet",
     "apps.payments",
     "apps.subscriptions",
+    "apps.adminpanel",
 ]
 
 MIDDLEWARE = [
