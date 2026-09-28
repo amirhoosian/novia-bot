@@ -250,3 +250,28 @@
   (now `HttpResponse`); `isort --check-only .` is clean over `scripts/manual` again.
   Verification: `manage.py check` 0 issues · ruff · black · isort all clean · mypy 114
   pre-existing errors, 0 new · **349 passed** · 33-command local simulation all HTTP 200.
+
+- 2026-09-29T01:40:00+03:30 | /health endpoint + /start error diagnosis
+
+- Task 1 (/health): Pinggy probes the root path /health, which was unregistered (404).
+  Added a minimal no-auth `health_check` view (JsonResponse {"status": "ok"}) and
+  registered /health, /health/, and /healthz/ at the root in config/urls.py. The
+  existing /api/v1/bridge/healthz/ is untouched. Commit: fix(urls): add /health alias
+  for tunnel health checks (c503bf3).
+
+- Task 2 (/start error): reproduced locally per the procedure — dev server + curl
+  POST /start returned HTTP 200 with no traceback, and the message was delivered to
+  Bale (verified via the API, message_id 46). Root cause is NOT in the code: the
+  Pinggy tunnel is down (no pinggy process on this machine, the tunnel hostname does
+  not resolve), so Bale cannot deliver updates — 21 user updates accumulated
+  unprocessed over ~3 hours (visible via getUpdates). The webhook itself is open
+  (BALE_WEBHOOK_SECRET empty) and correctly registered.
+  Attempted fix: started a cloudflared quick tunnel and re-registered the webhook,
+  but Cloudflare is blocked on this network (DNS to argotunnel times out) so the
+  tunnel died; the webhook was reverted to the original Pinggy URL.
+  To make recovery a one-step operation, added `manage.py register_webhook
+  <public_url> [--drop-pending] [--status]` (apps/core/management/commands/
+  register_webhook.py) with tests. Recovery: restart Pinggy, then run
+  `python manage.py register_webhook <new-tunnel-url> --drop-pending`.
+  Verification: manage.py check 0 issues · ruff/black/isort clean · mypy 114
+  pre-existing errors, 0 new · 354 passed.

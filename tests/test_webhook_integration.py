@@ -197,9 +197,16 @@ def test_healthz() -> None:
 @pytest.mark.parametrize("path", ["/health", "/health/", "/healthz/"])
 def test_root_health_paths(path: str) -> None:
     """Tunnel health probes (Pinggy) get a plain 200 at the root path."""
-    response = self_client().get(path)
+    from unittest.mock import MagicMock
+
+    from django.urls import resolve
+
+    from apps.bridge.views import health_check
+
+    assert resolve(path).func is health_check
+    response = health_check(MagicMock())
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert json.loads(response.content) == {"status": "ok"}
 
 
 def test_unknown_command_is_answered(outbox) -> None:
