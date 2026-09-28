@@ -108,7 +108,38 @@ class BasePlatformWebhookAPIView(APIView):
             handler = get_command_handler(self.source_platform)
             if handler is not None and handler.handle_admin_menu_text(chat_id, user_id, text):
                 return True
+        # A pending offline text action (e.g. "/upper" then a message).
+        if FEATURE_FLAGS["FILES"] and text:
+            from apps.files.commands import handle_plain_text
+
+            handler = get_command_handler(self.source_platform)
+            if handler is not None and handle_plain_text(handler, chat_id, user_id, text):
+                return True
         return False
+
+    def _handle_document(self, data: dict, chat_id: str, user_id: str) -> bool:
+        """Run a pending offline file action on an uploaded document.
+
+        Args:
+            data: Raw webhook JSON body.
+            chat_id: Chat id.
+            user_id: Sender id.
+
+        Returns:
+            ``True`` when an upload was processed.
+        """
+        message = data.get("message") or {}
+        document = message.get("document") or message.get("photo")
+        if not isinstance(document, dict):
+            return False
+        if not FEATURE_FLAGS["FILES"]:
+            return False
+        from apps.files.commands import handle_document
+
+        handler = get_command_handler(self.source_platform)
+        if handler is None:
+            return False
+        return handle_document(handler, chat_id, user_id, document)
 
     def _handle_pre_checkout(self, data: dict) -> bool:
         """Answer a ``pre_checkout_query`` update (Bale allows 10 seconds).
@@ -260,6 +291,9 @@ class BasePlatformWebhookAPIView(APIView):
                     return Response({"ok": True, "event": "successful_payment"}, status=200)
                 if self._handle_callback_query(data):
                     return Response({"ok": True, "event": "callback"}, status=200)
+
+            if extracted is None and self._handle_document(data, chat_id, user_id):
+                return Response({"ok": True, "event": "document"}, status=200)
 
             handled = bool(extracted) and self._handle_webhook_text(request, chat_id, user_id, text)
             return Response(

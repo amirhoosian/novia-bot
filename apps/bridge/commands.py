@@ -155,6 +155,15 @@ class CommandHandler(ABC):
                 handlers[name] = lambda chat_id, user_id, cmd, _fn=admin_handler: _fn(
                     self, chat_id, user_id, cmd
                 )
+        if FEATURE_FLAGS["FILES"]:
+            from apps.files.commands import handle_file_action, handle_files_help
+            from apps.files.models import FileAction
+
+            handlers["/files"] = lambda c, u, cmd: handle_files_help(self, c, u, cmd)
+            for file_action in FileAction.values:
+                handlers[f"/{file_action}"] = lambda c, u, cmd, _fn=handle_file_action: _fn(
+                    self, c, u, cmd
+                )
         # [DISABLED:MULTI_PLATFORM_LINK] /link belongs to the account-linking flow.
         # Re-enable: FEATURE_MULTI_PLATFORM_LINK=true
         if FEATURE_FLAGS["MULTI_PLATFORM_LINK"]:
@@ -372,6 +381,7 @@ class BaleCommandHandler(CommandHandler):
             "• /about — اطلاعات ربات\n"
             "• /status — وضعیت سرویس‌ها (فعال / در حال توسعه / غیرفعال)\n"
             "• /subscribe — اشتراک‌های پیشرفته\n\n"
+            "🧰 ابزارهای آفلاین فایل: /files\n"
             "👛 کیف پول (بدون نیاز به اینترنت):\n"
             "• /wallet — موجودی کیف پول\n"
             "• /history — آخرین تراکنش‌ها\n\n"
