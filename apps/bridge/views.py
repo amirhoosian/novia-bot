@@ -8,7 +8,7 @@ from rest_framework.views import APIView
 from apps.accounts.models import ExternalIdentity
 from config.feature_flags import FEATURE_FLAGS
 
-from .commands import handle_command
+from .commands import get_command_handler, handle_command
 from .models import BridgeTransfer
 from .serializers import (
     BridgeTransferSerializer,
@@ -105,6 +105,106 @@ class BasePlatformWebhookAPIView(APIView):
             return handle_command(self.source_platform, chat_id, user_id, text)
         return False
 
+    def _handle_pre_checkout(self, data: dict) -> bool:
+        """Answer a ``pre_checkout_query`` update (Bale allows 10 seconds).
+
+        Args:
+            data: Raw webhook JSON body.
+
+        Returns:
+            ``True`` when the update was a pre-checkout query.
+        """
+        query = data.get("pre_checkout_query")
+        if not isinstance(query, dict):
+            return False
+        from apps.payments.services import BalePaymentService
+
+        BalePaymentService.answerPreCheckoutQuery(
+            pre_checkout_query_id=str(query.get("id", "")),
+            invoice_payload=str(query.get("invoice_payload", "")),
+            total_amount=int(query.get("total_amount", 0) or 0),
+        )
+        return True
+
+    def _handle_successful_payment(self, data: dict, chat_id: str, user_id: str) -> bool:
+        """Activate the subscription after a successful payment.
+
+        Args:
+            data: Raw webhook JSON body.
+            chat_id: Chat id to notify.
+            user_id: Fallback payer id (the update payload is authoritative).
+
+        Returns:
+            ``True`` when the update was a successful payment.
+        """
+        payment_update = data.get("successful_payment")
+        if not isinstance(payment_update, dict):
+            return False
+        from apps.payments.services import BalePaymentService, PaymentError
+        from apps.subscriptions.services import SubscriptionService
+
+        try:
+            payment, info = BalePaymentService.successful_payment(payment_update)
+        except PaymentError:
+            return True
+        if payment is None:
+            return True
+        target = chat_id or payment.user_id
+        if info.get("duplicate"):
+            self._notify(
+                self.source_platform,
+                target,
+                "ℹ️ این پرداخت قبلاً ثبت شده بود؛ اشتراک شما فعال است.",
+            )
+            return True
+        SubscriptionService.activate_from_payment(payment)
+        self._notify(
+            self.source_platform,
+            target,
+            "✅ پرداخت با موفقیت انجام شد و اشتراک شما فعال شد.\n"
+            "برای مشاهده وضعیت: /my_subscription",
+        )
+        return True
+
+    def _handle_callback_query(self, data: dict) -> bool:
+        """Route an inline-keyboard press to the callback registry.
+
+        Args:
+            data: Raw webhook JSON body.
+
+        Returns:
+            ``True`` when the update was a callback query.
+        """
+        callback = data.get("callback_query")
+        if not isinstance(callback, dict):
+            return False
+        from .callbacks import dispatch_callback
+
+        dispatch_callback(
+            platform=self.source_platform,
+            callback_data=str(callback.get("data", "")),
+            callback_query_id=str(callback.get("id", "")),
+            user_id=str((callback.get("from") or {}).get("id", "")),
+            chat_id=str(callback.get("message", {}).get("chat", {}).get("id", "")),
+        )
+        return True
+
+    @staticmethod
+    def _notify(platform: str, chat_id: str, text: str) -> None:
+        """Send a message through the platform connector, swallowing errors.
+
+        Args:
+            platform: Platform name.
+            chat_id: Target chat id.
+            text: Message text.
+        """
+        try:
+            handler = get_command_handler(platform)
+            if handler is not None:
+                handler.send_message(chat_id, text)
+        except Exception:  # pragma: no cover - network errors must not break the webhook
+            logger.exception("Could not deliver notification to %s", chat_id)
+
     @staticmethod
     def _extract_update_text(data: dict) -> tuple[str, str, str] | None:
         """Extract ``(chat_id, user_id, text)`` from a platform ``Update`` payload.
@@ -145,10 +245,18 @@ class BasePlatformWebhookAPIView(APIView):
         if not FEATURE_FLAGS["FILE_TRANSFER"]:
             data = request.data if isinstance(request.data, dict) else {}
             extracted = self._extract_update_text(data)
-            handled = False
-            if extracted:
-                chat_id, user_id, text = extracted
-                handled = self._handle_webhook_text(request, chat_id, user_id, text)
+            chat_id, user_id, text = extracted or ("", "", "")
+
+            # Payment updates must be answered first (Bale allows only 10s).
+            if FEATURE_FLAGS["PAYMENTS"]:
+                if self._handle_pre_checkout(data):
+                    return Response({"ok": True, "event": "pre_checkout"}, status=200)
+                if self._handle_successful_payment(data, chat_id, user_id):
+                    return Response({"ok": True, "event": "successful_payment"}, status=200)
+                if self._handle_callback_query(data):
+                    return Response({"ok": True, "event": "callback"}, status=200)
+
+            handled = bool(extracted) and self._handle_webhook_text(request, chat_id, user_id, text)
             return Response(
                 {"ok": True, "command_handled": bool(handled)},
                 status=status.HTTP_200_OK,

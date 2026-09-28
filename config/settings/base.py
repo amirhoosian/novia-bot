@@ -30,6 +30,8 @@ INSTALLED_APPS = [
     "apps.chat",
     "apps.core",
     "apps.wallet",
+    "apps.payments",
+    "apps.subscriptions",
 ]
 
 MIDDLEWARE = [

@@ -80,4 +80,222 @@ class BaleConnector(PlatformConnector):
 
         return payload.get("result", {})
 
+    def _send_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
+        """POST ``sendMessage`` with a reply/inline keyboard markup.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+            markup: Serialised keyboard markup.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        response = requests.post(
+            f"{self.bot_api_url}/sendMessage",
+            json={"chat_id": chat_id, "text": text, "reply_markup": markup},
+            timeout=self.timeout_seconds,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        self._validate_json_response(payload)
+        return payload.get("result", {})
+
+    def send_message_with_keyboard(
+        self, chat_id: str, text: str, keyboard: list[list[str]]
+    ) -> dict:
+        """Send a text message with a reply keyboard.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+            keyboard: Rows of button labels (Persian text is fine).
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._send_with_markup(
+            chat_id,
+            text,
+            {
+                "keyboard": [[str(label) for label in row] for row in keyboard],
+                "resize_keyboard": True,
+                "one_time_keyboard": False,
+            },
+        )
+
+    def send_inline_keyboard(self, chat_id: str, text: str, buttons: list[tuple[str, str]]) -> dict:
+        """Send a text message with a one-row inline keyboard.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+            buttons: ``(label, callback_data)`` pairs.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._send_with_markup(
+            chat_id,
+            text,
+            {
+                "inline_keyboard": [
+                    [{"text": str(label), "callback_data": str(data)} for label, data in buttons]
+                ]
+            },
+        )
+
+    def answer_callback_query(self, callback_query_id: str, text: str = "") -> dict:
+        """Acknowledge an inline button press.
+
+        Args:
+            callback_query_id: Id received with the callback update.
+            text: Optional toast text shown to the user.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        response = requests.post(
+            f"{self.bot_api_url}/answerCallbackQuery",
+            json={"callback_query_id": callback_query_id, "text": text},
+            timeout=self.timeout_seconds,
+        )
+        response.raise_for_status()
+
+    def send_invoice(
+        self,
+        *,
+        chat_id: str,
+        title: str,
+        description: str,
+        payload: str,
+        provider_token: str,
+        prices: list[dict],
+        photo_url: str = "",
+    ) -> dict:
+        """Send a Bale-wallet money request (invoice).
+
+        Args:
+            chat_id: Target chat id.
+            title: Product name (1–32 chars).
+            description: Product description (1–255 chars).
+            payload: Bot-defined payload echoed back on success (≤128 bytes).
+            provider_token: Bale wallet provider token obtained from @botfather.
+            prices: List of ``{"label": str, "amount": int}`` (amounts in IRR).
+            photo_url: Optional product image URL.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        body: dict = {
+            "chat_id": chat_id,
+            "title": title,
+            "description": description,
+            "payload": payload,
+            "provider_token": provider_token,
+            "prices": prices,
+        }
+        if photo_url:
+            body["photo_url"] = photo_url
+        response = requests.post(
+            f"{self.bot_api_url}/sendInvoice",
+            json=body,
+            timeout=self.timeout_seconds,
+        )
+        response.raise_for_status()
+        body_json = response.json()
+        self._validate_json_response(body_json)
+        return body_json.get("result", {})
+
+    def answer_pre_checkout_query(
+        self,
+        *,
+        pre_checkout_query_id: str,
+        ok: bool,
+        error_message: str = "",
+    ) -> bool:
+        """Approve or reject a payment before it is finalised (must answer < 10s).
+
+        Args:
+            pre_checkout_query_id: Id from the ``pre_checkout_query`` update.
+            ok: ``True`` to approve, ``False`` to reject.
+            error_message: User-facing reason (required when rejecting).
+
+        Returns:
+            ``True`` when the API accepted the answer.
+        """
+        body: dict = {"pre_checkout_query_id": pre_checkout_query_id, "ok": ok}
+        if not ok:
+            body["error_message"] = error_message or "پرداخت تأیید نشد."
+        response = requests.post(
+            f"{self.bot_api_url}/answerPreCheckoutQuery",
+            json=body,
+            timeout=self.timeout_seconds,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        self._validate_json_response(payload)
+        return bool(payload.get("result", False))
+
+    def inquire_transaction(self, transaction_id: str) -> dict:
+        """Query the status of a wallet transaction.
+
+        Args:
+            transaction_id: The unique transaction id.
+
+        Returns:
+            The transaction payload (id, status, amount, userID, createdAt).
+        """
+        response = requests.get(
+            f"{self.bot_api_url}/inquireTransaction",
+            params={"transaction_id": transaction_id},
+            timeout=self.timeout_seconds,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        self._validate_json_response(payload)
+        return payload.get("result", {})
+
+    def set_webhook(self, url: str, secret_token: str = "") -> bool:
+        """Register the bot webhook URL.
+
+        Args:
+            url: Public HTTPS URL that receives updates.
+            secret_token: Optional shared secret echoed in ``X-Webhook-Secret``.
+
+        Returns:
+            ``True`` when the API accepted the registration.
+        """
+        response = requests.post(
+            f"{self.bot_api_url}/setWebhook",
+            json={"url": url, "secret_token": secret_token},
+            timeout=self.timeout_seconds,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        self._validate_json_response(payload)
+        return bool(payload.get("result", True))
+
+    def get_updates(self, offset: int = 0, limit: int = 10) -> list[dict]:
+        """Fetch pending updates (used by the local webhook simulator).
+
+        Args:
+            offset: Offset of the first update id to return.
+            limit: Maximum number of updates.
+
+        Returns:
+            The list of update dicts (empty when there is nothing pending).
+        """
+        response = requests.get(
+            f"{self.bot_api_url}/getUpdates",
+            params={"offset": offset, "limit": limit},
+            timeout=self.timeout_seconds,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        self._validate_json_response(payload)
+        result = payload.get("result", [])
+        return result if isinstance(result, list) else []
+        payload = response.json()
+        self._validate_json_response(payload)
         return payload.get("result", {})
