@@ -29,6 +29,7 @@ INSTALLED_APPS = [
     "apps.bridge",
     "apps.chat",
     "apps.core",
+    "apps.wallet",
 ]
 
 MIDDLEWARE = [
@@ -61,17 +62,25 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
+DATABASE_ENGINE = os.getenv("DB_ENGINE", "django.db.backends.mysql")
+
+# [DISABLED:DB_MYSQL_DEFAULTS] The utf8mb4 charset option is MySQL-specific; passing it to
+# SQLite/PostgreSQL raises TypeError. Re-enable by setting DB_ENGINE to a MySQL backend.
+DATABASE_OPTIONS: dict = (
+    {"charset": "utf8mb4", "init_command": "SET sql_mode='STRICT_TRANS_TABLES'"}
+    if DATABASE_ENGINE.endswith("mysql")
+    else {}
+)
+
 DATABASES = {
     "default": {
-        "ENGINE": os.getenv("DB_ENGINE", "django.db.backends.mysql"),
+        "ENGINE": DATABASE_ENGINE,
         "NAME": os.getenv("DB_NAME", os.getenv("MYSQL_DATABASE", "bot_backend")),
         "USER": os.getenv("MYSQL_USER", "root"),
         "PASSWORD": os.getenv("MYSQL_PASSWORD", "root"),
         "HOST": os.getenv("MYSQL_HOST", "127.0.0.1"),
         "PORT": os.getenv("MYSQL_PORT", "3306"),
-        "OPTIONS": {
-            "charset": "utf8mb4",
-        },
+        "OPTIONS": DATABASE_OPTIONS,
     }
 }
 

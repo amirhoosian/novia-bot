@@ -140,6 +140,10 @@ class CommandHandler(ABC):
             "/status": self.handle_status,
             "/subscribe": self.handle_subscribe,
         }
+        if FEATURE_FLAGS["WALLET"]:
+            handlers["/wallet"] = self.handle_wallet
+            handlers["/history"] = self.handle_history
+            handlers["/deposit"] = self.handle_deposit
         # [DISABLED:MULTI_PLATFORM_LINK] /link belongs to the account-linking flow.
         # Re-enable: FEATURE_MULTI_PLATFORM_LINK=true
         if FEATURE_FLAGS["MULTI_PLATFORM_LINK"]:
@@ -171,6 +175,78 @@ class CommandHandler(ABC):
         from apps.core.feature_status import status_lines
 
         self.send_message(chat_id, "\n".join(status_lines()))
+
+    def handle_wallet(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /wallet — show the user's wallet balance."""
+        from apps.wallet.services import WalletService
+
+        wallet = WalletService.get_wallet(user_id=user_id, platform=self.platform_name)
+        self.send_message(
+            chat_id,
+            f"👛 کیف پول شما\n\n"
+            f"موجودی: {wallet.formatted_balance}\n"
+            f"شماره کیف پول: {wallet.pk}\n\n"
+            f"برای مشاهده تراکنش‌ها: /history\n"
+            f"برای شارژ کیف پول با مدیر تماس بگیرید.",
+        )
+
+    def handle_history(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /history — show the last wallet transactions."""
+        from apps.wallet.services import WalletService
+
+        rows = WalletService.history(user_id=user_id, platform=self.platform_name, limit=10)
+        if not rows:
+            self.send_message(chat_id, "📄 هنوز هیچ تراکنشی در کیف پول شما ثبت نشده است.")
+            return
+        lines = ["📄 آخرین تراکنش‌های کیف پول شما:", ""]
+        for row in rows:
+            sign = "➕" if row.amount >= 0 else "➖"
+            lines.append(
+                f"{sign} {abs(row.amount):,} — {row.get_type_display()}\n"
+                f"   {row.description or '—'}\n"
+                f"   موجودی پس از تراکنش: {row.balance_after:,}"
+            )
+        self.send_message(chat_id, "\n\n".join(lines))
+
+    def handle_deposit(self, chat_id: str, user_id: str, command: str) -> None:
+        """Handle /deposit <user_id> <amount> [description] — admin only."""
+        from apps.core.permissions import ensure_permission
+        from apps.wallet.services import WalletError, WalletService
+
+        args = command.split()
+        if len(args) < 3:
+            self.send_message(
+                chat_id,
+                "ℹ️ نحوه استفاده:\n/deposit <شناسه کاربر> <مبلغ> [توضیح]\n\n"
+                "مثال: /deposit 123456 50000 شارژ تستی",
+            )
+            return
+        target_id, raw_amount = args[1], args[2]
+        description = " ".join(args[3:]) or "واریز توسط مدیر"
+
+        perm = ensure_permission(self, chat_id, user_id, "wallet")
+        if not perm:
+            return
+
+        try:
+            txn = WalletService.deposit(
+                user_id=target_id,
+                amount=raw_amount,
+                platform=self.platform_name,
+                description=description,
+                performed_by=user_id,
+            )
+        except WalletError as exc:
+            self.send_message(chat_id, f"❌ {exc}")
+            return
+
+        self.send_message(
+            chat_id,
+            f"✅ واریز انجام شد.\n"
+            f"کاربر: {target_id}\n"
+            f"مبلغ: {txn.amount:,}\n"
+            f"موجودی جدید: {txn.balance_after:,}",
+        )
 
 
 class BaleCommandHandler(CommandHandler):
@@ -210,6 +286,9 @@ class BaleCommandHandler(CommandHandler):
             "• /about — اطلاعات ربات\n"
             "• /status — وضعیت سرویس‌ها (فعال / در حال توسعه / غیرفعال)\n"
             "• /subscribe — اشتراک‌های پیشرفته\n\n"
+            "👛 کیف پول (بدون نیاز به اینترنت):\n"
+            "• /wallet — موجودی کیف پول\n"
+            "• /history — آخرین تراکنش‌ها\n\n"
             "برای کمک بیشتر: /start"
         )
 
