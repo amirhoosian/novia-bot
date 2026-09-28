@@ -414,3 +414,77 @@ def test_sub_admin_critical_action_needs_approval(outbox) -> None:
     post(text_update("/admin_plan_delete keep", user_id="8888"))
     assert PendingApproval.objects.filter(action=CriticalAction.PLAN_DELETE).count() == 1
     assert Plan.objects.filter(code="keep").exists()
+
+
+class TestResilience:
+    """The webhook must always answer 200 and never crash the process."""
+
+    def test_outbound_failure_does_not_500(self, monkeypatch, outbox) -> None:
+        """An invalid/expired token (404 from Bale) must not break the webhook."""
+        from apps.platforms.bale import BaleConnector
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("404 Client Error for sendMessage")
+
+        monkeypatch.setattr(BaleConnector, "send_message", boom)
+        response = post(text_update("/start"))
+        assert response.status_code == 200
+
+    def test_unknown_command_does_not_500(self, outbox) -> None:
+        response = post(text_update("/does_not_exist"))
+        assert response.status_code == 200
+
+    def test_malformed_update_does_not_500(self, outbox) -> None:
+        """Garbage payloads return 200 instead of a 500."""
+        for payload in ({}, {"message": None}, {"message": {"text": None}}, {"foo": "bar"}):
+            response = post(payload)
+            assert response.status_code == 200
+
+    def test_unknown_callback_data_does_not_500(self, outbox) -> None:
+        response = post(
+            {
+                "callback_query": {
+                    "id": "cb",
+                    "from": {"id": 1},
+                    "data": "unknown:zzz",
+                    "message": {"chat": {"id": 1}},
+                }
+            }
+        )
+        assert response.status_code == 200
+
+    def test_non_admin_commands_are_refused(self, outbox) -> None:
+        """/admin* from a normal user is refused, not executed."""
+        for command in (
+            "/admin_user_info 900",
+            "/admin_discount x 10",
+            "/admin_plan_create c t 1 30",
+            "/admin_plan_delete c",
+            "/admin_broadcast سلام",
+            "/deposit 900 100",
+        ):
+            outbox.messages.clear()
+            response = post(text_update(command, user_id="4242"))
+            assert response.status_code == 200
+            assert "دسترسی" in outbox.messages[0][1]
+
+    def test_count_command_uses_the_needle(self, outbox) -> None:
+        """``/count <needle> <text>`` counts the needle, not spaces."""
+        post(text_update("/count X aXbXc", user_id="4300"))
+        assert "«X»: 2 بار" in outbox.messages[0][1]
+
+    def test_count_waits_for_text(self, outbox) -> None:
+        """``/count X`` then a message counts X inside it."""
+        post(text_update("/count X", user_id="4301"))
+        assert "متنی که می‌خواهید" in outbox.messages[0][1]
+        outbox.messages.clear()
+        post(
+            {
+                "message": {
+                    "text": "aXbXc",
+                    "chat": {"id": 4301},
+                    "from": {"id": 4301},
+                }
+            }
+        )
+        assert "«X»: 2 بار" in outbox.messages[0][1]

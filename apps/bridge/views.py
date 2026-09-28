@@ -303,7 +303,19 @@ class BasePlatformWebhookAPIView(APIView):
         return str(chat_id), str(user_id), str(text)
 
     def post(self, request, *args, **kwargs):
-        """Process webhook event."""
+        """Process a webhook event.
+
+        Always answers 200 for an authorised update: a failure while handling
+        one message must not make Bale retry it forever.
+        """
+        try:
+            return self._post(request, *args, **kwargs)
+        except Exception:  # pragma: no cover - safety net
+            logger.exception("Webhook handling failed")
+            return Response({"ok": True, "error": "handled"}, status=status.HTTP_200_OK)
+
+    def _post(self, request, *args, **kwargs):
+        """Dispatch one webhook update (may raise; see :meth:`post`)."""
         if not self._is_authorized(request):
             return Response(
                 {"detail": "Unauthorized webhook request."}, status=status.HTTP_401_UNAUTHORIZED

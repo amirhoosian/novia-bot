@@ -229,3 +229,5 @@
 - 2026-09-28T11:47:37+03:30 | FINAL_REPORT.md (Persian) and FINAL_REPORT_EN.md (English) completed and committed
 
 - Task 10: 321 tests (42 new end-to-end webhook tests). Fixed 4 real bugs found by them: main-admin menu, nested successful_payment, unregistered approval callback, sender id on document updates. Commit: test: expand coverage to 321 tests
+
+- Task 11: verification. 328 tests pass; manage.py check clean; ruff + black clean; local webhook simulation (33 commands, all HTTP 200). Fixed 2 bugs found by the simulation: outbound failures caused HTTP 500, and /count ignored its needle. Added scripts/manual/simulate_webhook.py.

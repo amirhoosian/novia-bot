@@ -132,6 +132,17 @@ def handle_file_action(handler: CommandHandler, chat_id: str, user_id: str, cmd:
             PendingActionStore.set(handler.platform_name, user_id, action)
             handler.send_message(chat_id, "✍️ متن خود را بفرستید:")
             return
+        # ``/count <needle> <text>`` — the first word is what we look for.
+        if action == FileAction.COUNT:
+            needle, _, rest = argument.partition(" ")
+            if not rest:
+                PendingActionStore.set(handler.platform_name, user_id, action, needle)
+                handler.send_message(
+                    chat_id, f"✍️ متنی که می‌خواهید «{needle}» در آن شمرده شود را بفرستید:"
+                )
+                return
+            _run_text(handler, chat_id, user_id, action, rest.strip(), needle)
+            return
         _run_text(handler, chat_id, user_id, action, argument)
         return
 

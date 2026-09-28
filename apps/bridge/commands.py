@@ -357,8 +357,20 @@ class BaleCommandHandler(CommandHandler):
         self.connector = BaleConnector()
 
     def send_message(self, chat_id: str, text: str) -> None:
-        """Send message via Bale."""
-        self.connector.send_message(chat_id, text)
+        """Send a message via Bale.
+
+        Network/API failures (expired token, outage, bad chat id) are logged
+        and swallowed: the webhook must always return 200 so Bale does not
+        retry a message we already handled.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+        """
+        try:
+            self.connector.send_message(chat_id, text)
+        except Exception:
+            logger.exception("Could not send message to %s", chat_id)
 
     def get_welcome_message(self, user_id: str) -> str:
         return (

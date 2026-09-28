@@ -5,6 +5,7 @@ extend-exclude = '''
 /(
   \.venv
   | docs-site
+  | scripts/manual
 )/
 '''
 
@@ -16,7 +17,7 @@ known_first_party = ["apps", "config", "services"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-extend-exclude = [".venv", "docs-site", "مثال مینی اپ بله"]
+extend-exclude = [".venv", "docs-site", "مثال مینی اپ بله", "scripts/manual"]
 
 [tool.ruff.lint]
 select = [
