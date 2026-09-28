@@ -44,6 +44,11 @@ DEFAULT_FLAGS: dict[str, bool] = {
     # --- active in v1 ---
     "BALE_CONNECTOR": True,  # Bale messenger is the only supported platform
     "AI_ASK": True,  # /ask command (DeepSeek V3.2 / GLM-4.5)
+    "SUBSCRIPTION": True,  # plans, discounts, exemptions, subscriptions
+    "WALLET": True,  # user wallet + transaction history
+    "PAYMENTS": True,  # Bale Wallet invoices (Bale wallet is the only method)
+    "ADMIN_PANEL": True,  # in-bot admin panel with approvals
+    "FILES": True,  # offline file features (no AI required)
 }
 
 

@@ -28,6 +28,7 @@ INSTALLED_APPS = [
     "apps.accounts",
     "apps.bridge",
     "apps.chat",
+    "apps.core",
 ]
 
 MIDDLEWARE = [
@@ -62,8 +63,8 @@ ASGI_APPLICATION = "config.asgi.application"
 
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.mysql",
-        "NAME": os.getenv("MYSQL_DATABASE", "bot_backend"),
+        "ENGINE": os.getenv("DB_ENGINE", "django.db.backends.mysql"),
+        "NAME": os.getenv("DB_NAME", os.getenv("MYSQL_DATABASE", "bot_backend")),
         "USER": os.getenv("MYSQL_USER", "root"),
         "PASSWORD": os.getenv("MYSQL_PASSWORD", "root"),
         "HOST": os.getenv("MYSQL_HOST", "127.0.0.1"),

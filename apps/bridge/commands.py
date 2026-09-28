@@ -4,6 +4,7 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 
+from apps.core.decorators import feature_ready
 from config.feature_flags import FEATURE_FLAGS
 
 logger = logging.getLogger(__name__)
@@ -128,12 +129,15 @@ class CommandHandler(ABC):
             user_id: User identifier
             command: Command string (e.g., "/help")
         """
-        command = command.strip().lower()
+        # Only the command *name* is case-folded; the arguments keep their case
+        # so that text commands (/ask ...), file names and codes stay intact.
+        command_name = command.strip().split(maxsplit=1)[0].lower() if command.strip() else ""
 
         handlers: dict[str, Callable] = {
             "/start": self.handle_start,
             "/help": self.handle_help,
             "/about": self.handle_about,
+            "/status": self.handle_status,
             "/subscribe": self.handle_subscribe,
         }
         # [DISABLED:MULTI_PLATFORM_LINK] /link belongs to the account-linking flow.
@@ -149,15 +153,24 @@ class CommandHandler(ABC):
             handlers["/ask"] = self.handle_ask
             handlers["/reset"] = self.handle_reset
 
-        handler = handlers.get(command)
+        handler = handlers.get(command_name)
         if handler:
             try:
                 # Pass the full command text so handlers like handle_ask can parse arguments
                 handler(chat_id, user_id, command)
             except Exception as e:
-                logger.error(f"Error handling command {command}: {str(e)}")
+                logger.error(f"Error handling command {command_name}: {str(e)}")
+                self.send_message(
+                    chat_id, "⚠️ خطایی رخ داد. لطفاً دوباره تلاش کنید یا /status بزنید."
+                )
         else:
-            self.handle_unknown_command(chat_id, user_id, command)
+            self.handle_unknown_command(chat_id, user_id, command_name)
+
+    def handle_status(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /status — report active / under-development / disabled features."""
+        from apps.core.feature_status import status_lines
+
+        self.send_message(chat_id, "\n".join(status_lines()))
 
 
 class BaleCommandHandler(CommandHandler):
@@ -183,6 +196,7 @@ class BaleCommandHandler(CommandHandler):
             "/ask <سوال> - پرسش از هوش مصنوعی\n"
             "/reset - پاک کردن تاریخچه چت\n"
             "/about - درباره ربات\n"
+            "/status - وضعیت سرویس‌ها\n"
             "/subscribe - اشتراک‌های پیشرفته"
         )
 
@@ -194,6 +208,7 @@ class BaleCommandHandler(CommandHandler):
             "• /ask <سوال> — پرسش از هوش مصنوعی\n"
             "• /reset — پاک کردن تاریخچه چت شما\n"
             "• /about — اطلاعات ربات\n"
+            "• /status — وضعیت سرویس‌ها (فعال / در حال توسعه / غیرفعال)\n"
             "• /subscribe — اشتراک‌های پیشرفته\n\n"
             "برای کمک بیشتر: /start"
         )
@@ -228,6 +243,7 @@ class BaleCommandHandler(CommandHandler):
             "برای اطلاع از راه‌اندازی: /about"
         )
 
+    @feature_ready(["AI_API_KEY"], "سرویس هوش مصنوعی")
     def handle_ask(self, chat_id: str, user_id: str, command: str) -> None:
         """Handle /ask <question> command."""
         # Import here to avoid circular imports at module load time
@@ -313,6 +329,7 @@ class BaleCommandHandler(CommandHandler):
         about_msg = self.get_about_message()
         self.send_message(chat_id, about_msg)
 
+    @feature_ready(["BALE_PROVIDER_TOKEN"], "سیستم پرداخت")
     def handle_subscribe(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /subscribe command."""
         self.send_message(chat_id, self.get_subscribe_message())
