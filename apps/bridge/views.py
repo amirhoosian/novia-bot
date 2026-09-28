@@ -108,6 +108,11 @@ class BasePlatformWebhookAPIView(APIView):
             handler = get_command_handler(self.source_platform)
             if handler is not None and handler.handle_admin_menu_text(chat_id, user_id, text):
                 return True
+        # A pending AI text command (e.g. "/summarize" then a message).
+        if FEATURE_FLAGS["AI_ASK"] and text:
+            handler = get_command_handler(self.source_platform)
+            if handler is not None and handler.handle_pending_text(chat_id, user_id, text):
+                return True
         # A pending offline text action (e.g. "/upper" then a message).
         if FEATURE_FLAGS["FILES"] and text:
             from apps.files.commands import handle_plain_text

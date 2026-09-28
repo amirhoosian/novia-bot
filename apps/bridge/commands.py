@@ -176,6 +176,8 @@ class CommandHandler(ABC):
         if FEATURE_FLAGS["AI_ASK"]:
             handlers["/ask"] = self.handle_ask
             handlers["/reset"] = self.handle_reset
+            handlers["/summarize"] = self.handle_summarize
+            handlers["/translate"] = self.handle_translate
 
         handler = handlers.get(command_name)
         if handler:
@@ -377,6 +379,8 @@ class BaleCommandHandler(CommandHandler):
             "• /start — پیام خوش‌آمدگویی\n"
             "• /help — این راهنما\n"
             "• /ask <سوال> — پرسش از هوش مصنوعی\n"
+            "• /summarize [متن] — خلاصه‌سازی متن\n"
+            "• /translate <زبان> <متن> — ترجمه متن\n"
             "• /reset — پاک کردن تاریخچه چت شما\n"
             "• /about — اطلاعات ربات\n"
             "• /status — وضعیت سرویس‌ها (فعال / در حال توسعه / غیرفعال)\n"
@@ -488,6 +492,90 @@ class BaleCommandHandler(CommandHandler):
         max_len = 4000
         for i in range(0, len(answer), max_len):
             self.send_message(chat_id, answer[i : i + max_len])
+
+    @feature_ready(["AI_API_KEY"], "سرویس هوش مصنوعی")
+    def handle_summarize(self, chat_id: str, user_id: str, command: str) -> None:
+        """Handle /summarize [short|detailed|bullets] <text>."""
+        from apps.ai_services import AICommandError, split_for_send, summarize
+        from apps.files.commands import PendingActionStore
+        from services.chat import ChatService
+
+        parts = command.split(maxsplit=1)
+        text = parts[1].strip() if len(parts) > 1 else ""
+        style = "short"
+        head = text.split(maxsplit=1)[0] if text else ""
+        if head in {"short", "detailed", "bullets"}:
+            _, _, rest = text.partition(" ")
+            style, text = head, rest.strip()
+        if not text:
+            PendingActionStore.set(self.platform_name, user_id, "summarize")
+            self.send_message(
+                chat_id,
+                "✍️ متنی که می‌خواهید خلاصه شود را بفرستید:\n"
+                "/summarize detailed <متن> برای خلاصه مفصل",
+            )
+            return
+
+        try:
+            result = summarize(text, style)
+        except AICommandError as exc:
+            self.send_message(chat_id, f"❌ {exc}")
+            return
+
+        ChatService.append(
+            platform=self.platform_name,
+            platform_user_id=user_id,
+            role="user",
+            content=f"[summarize:{style}] {text[:500]}",
+        )
+        self.send_message(chat_id, f"📝 خلاصه:\n\n{result}")
+        for chunk in split_for_send(result)[1:]:
+            self.send_message(chat_id, chunk)
+
+    @feature_ready(["AI_API_KEY"], "سرویس هوش مصنوعی")
+    def handle_translate(self, chat_id: str, user_id: str, command: str) -> None:
+        """Handle /translate <lang> <text>."""
+        from apps.ai_services import LANGUAGES, AICommandError, split_for_send, translate
+
+        parts = command.split(maxsplit=2)
+        if len(parts) < 3:
+            langs = "، ".join(f"{k} ({v})" for k, v in LANGUAGES.items())
+            self.send_message(
+                chat_id,
+                "ℹ️ نحوه استفاده:\n/translate <زبان> <متن>\n\n"
+                f"زبان‌های موجود: {langs}\n"
+                "مثال: /translate en پایتون چیه؟",
+            )
+            return
+        target, text = parts[1], parts[2].strip()
+        try:
+            result = translate(text, target)
+        except AICommandError as exc:
+            self.send_message(chat_id, f"❌ {exc}")
+            return
+        self.send_message(chat_id, f"🌐 ترجمه:\n\n{result}")
+        for chunk in split_for_send(result)[1:]:
+            self.send_message(chat_id, chunk)
+
+    def handle_pending_text(self, chat_id: str, user_id: str, text: str) -> bool:
+        """Run a pending AI text command (``/summarize`` then a message).
+
+        Args:
+            chat_id: Chat id.
+            user_id: User id.
+            text: The message text.
+
+        Returns:
+            ``True`` when a pending AI action consumed the message.
+        """
+        from apps.files.commands import PendingActionStore
+
+        pending = PendingActionStore.get(self.platform_name, user_id)
+        if pending is None or pending[0] != "summarize":
+            return False
+        PendingActionStore.pop(self.platform_name, user_id)
+        self.handle_summarize(chat_id, user_id, f"/summarize {text}")
+        return True
 
     def handle_reset(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /reset command."""
