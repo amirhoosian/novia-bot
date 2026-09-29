@@ -24,5 +24,10 @@ staticfiles/
 db.sqlite3
 *.log
 
+# Runtime media written by the app (test artefacts and user uploads)
+media/
+receipts/
+file_cache/
+
 # Editors
 .idea/
