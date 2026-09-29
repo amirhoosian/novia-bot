@@ -111,7 +111,7 @@ class CardInfo(models.Model):
         return f"{self.bank_name} {self.card_number}"
 
     @classmethod
-    def active(cls) -> "CardInfo | None":
+    def active(cls) -> CardInfo | None:
         """Return the card users are told to pay into, if configured."""
         return cls.objects.filter(is_active=True).order_by("-updated_at").first()
 

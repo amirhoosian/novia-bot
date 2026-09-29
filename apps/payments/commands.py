@@ -32,7 +32,7 @@ def _connector(platform: str):
     return get_connector(platform)
 
 
-def _require_admin(handler: "CommandHandler", chat_id: str, user_id: str) -> bool:
+def _require_admin(handler: CommandHandler, chat_id: str, user_id: str) -> bool:
     """Send a denial and return ``False`` when the caller is not the main admin.
 
     Args:
@@ -52,7 +52,7 @@ def _require_admin(handler: "CommandHandler", chat_id: str, user_id: str) -> boo
 # --- user side -------------------------------------------------------------
 
 
-def start_card_payment(handler: "CommandHandler", chat_id: str, user_id: str, plan) -> None:
+def start_card_payment(handler: CommandHandler, chat_id: str, user_id: str, plan) -> None:
     """Show the card details for a plan the user wants to buy.
 
     Args:
@@ -74,7 +74,7 @@ def start_card_payment(handler: "CommandHandler", chat_id: str, user_id: str, pl
 
 
 def handle_receipt(
-    handler: "CommandHandler",
+    handler: CommandHandler,
     chat_id: str,
     user_id: str,
     *,
@@ -130,7 +130,7 @@ def handle_receipt(
     return True
 
 
-def _notify_admin(handler: "CommandHandler", request_obj: PaymentRequest, image: bytes) -> None:
+def _notify_admin(handler: CommandHandler, request_obj: PaymentRequest, image: bytes) -> None:
     """Send the receipt and the decision buttons to the main admin.
 
     Args:
@@ -155,9 +155,7 @@ def _notify_admin(handler: "CommandHandler", request_obj: PaymentRequest, image:
         logger.exception("Could not notify the admin about payment %s", request_obj.pk)
 
 
-def handle_my_payments(
-    handler: "CommandHandler", chat_id: str, user_id: str, _cmd: str = ""
-) -> None:
+def handle_my_payments(handler: CommandHandler, chat_id: str, user_id: str, _cmd: str = "") -> None:
     """``/my_payments`` — the user's own payment history."""
     rows = card.history_for(user_id, handler.platform_name, limit=10)
     if not rows:
@@ -181,7 +179,7 @@ def handle_my_payments(
 
 
 def handle_admin_payments(
-    handler: "CommandHandler", chat_id: str, user_id: str, _cmd: str = ""
+    handler: CommandHandler, chat_id: str, user_id: str, _cmd: str = ""
 ) -> None:
     """``/admin_payments`` — pending requests with approve/reject buttons."""
     if not _require_admin(handler, chat_id, user_id):
@@ -207,7 +205,7 @@ def handle_admin_payments(
             logger.exception("Could not send decision buttons for %s", row.pk)
 
 
-def handle_admin_setcard(handler: "CommandHandler", chat_id: str, user_id: str, cmd: str) -> None:
+def handle_admin_setcard(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_setcard <number> <holder> <bank>`` — rotate the card."""
     if not _require_admin(handler, chat_id, user_id):
         return
@@ -235,7 +233,7 @@ def handle_admin_setcard(handler: "CommandHandler", chat_id: str, user_id: str, 
 
 
 def handle_admin_payment_info(
-    handler: "CommandHandler", chat_id: str, user_id: str, cmd: str
+    handler: CommandHandler, chat_id: str, user_id: str, cmd: str
 ) -> None:
     """``/admin_payment_info <id>`` — details of one request."""
     if not _require_admin(handler, chat_id, user_id):
@@ -265,7 +263,7 @@ def handle_admin_payment_info(
 
 
 def handle_admin_payment_history(
-    handler: "CommandHandler", chat_id: str, user_id: str, _cmd: str = ""
+    handler: CommandHandler, chat_id: str, user_id: str, _cmd: str = ""
 ) -> None:
     """``/admin_payment_history`` — every request, decided or not."""
     if not _require_admin(handler, chat_id, user_id):
