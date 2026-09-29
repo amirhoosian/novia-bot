@@ -185,6 +185,26 @@ class BasePlatformWebhookAPIView(APIView):
         handler = get_command_handler(self.source_platform)
         if handler is None:
             return False
+        # A receipt for a pending card payment takes priority over file tools.
+        from apps.payments.commands import PendingPlan, handle_receipt
+
+        if PendingPlan.get(self.source_platform, user_id) is not None:
+            try:
+                from apps.platforms.registry import get_connector
+
+                platform_file = get_connector(self.source_platform).download_file(
+                    str(document.get("file_id") or "")
+                )
+                return handle_receipt(
+                    handler,
+                    chat_id,
+                    user_id,
+                    image=platform_file.content,
+                    filename=platform_file.filename or "receipt.jpg",
+                )
+            except Exception:
+                logger.exception("Could not read the receipt upload")
+                return True
         return handle_document(handler, chat_id, user_id, document)
 
     def _handle_pre_checkout(self, data: dict) -> bool:

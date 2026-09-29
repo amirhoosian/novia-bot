@@ -137,6 +137,7 @@ def platform_env(monkeypatch):
     """Enable both platforms: parity is meaningless if one is switched off."""
     monkeypatch.setenv("BALE_ENABLED", "true")
     monkeypatch.setenv("TELEGRAM_ENABLED", "true")
+    monkeypatch.setenv("PAYMENT_MODE", "card")
     monkeypatch.setenv("BALE_ADMIN_USER_ID", ADMIN[BALE])
     monkeypatch.setenv("TELEGRAM_ADMIN_USER_ID", ADMIN[TELEGRAM])
     monkeypatch.setenv("AI_API_KEY", "")
@@ -173,11 +174,9 @@ class TestCommandParity:
         assert bale_text, f"no Bale reply for {command}"
         assert normalise(tg_text) == normalise(bale_text), f"{command} differs between platforms"
 
-    @pytest.mark.parametrize(
-        "command", ["/ask سوال", "/summarize متن", "/translate en متن", "/subscribe pro"]
-    )
+    @pytest.mark.parametrize("command", ["/ask سوال", "/summarize متن", "/translate en متن"])
     def test_graceful_messages_identical(self, command, box) -> None:
-        """Missing keys must degrade the same way everywhere."""
+        """A missing AI key must degrade the same way on both platforms."""
         bale = run(BALE, box, command)
         bale_text = bale.messages[0] if bale.messages else ""
         box.messages.clear()
@@ -185,6 +184,17 @@ class TestCommandParity:
         tg_text = tg.messages[0] if tg.messages else ""
         assert normalise(bale_text) == normalise(tg_text)
         assert "در حال راه‌اندازی" in bale_text
+
+    @pytest.mark.parametrize("command", ["/subscribe pro"])
+    def test_subscribe_answers_identically(self, command, box) -> None:
+        """Card payments must behave the same on both platforms."""
+        bale = run(BALE, box, command)
+        bale_text = bale.messages[0] if bale.messages else ""
+        box.messages.clear()
+        tg = run(TELEGRAM, box, command)
+        tg_text = tg.messages[0] if tg.messages else ""
+        assert normalise(bale_text) == normalise(tg_text)
+        assert bale_text, "no reply to /subscribe"
 
     def test_unknown_command_identical(self, box) -> None:
         bale = run(BALE, box, "/nope")

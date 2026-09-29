@@ -304,6 +304,7 @@ class TestSubscriptionCommands:
         assert "🚧" in sent[0]
 
     def test_subscribe_without_token_is_graceful(self, monkeypatch) -> None:
+        monkeypatch.setenv("PAYMENT_MODE", "bale")
         monkeypatch.delenv("BALE_PROVIDER_TOKEN", raising=False)
         handler, sent = self._handler()
         handler.handle_command("1", "2", "/subscribe pro")
@@ -325,6 +326,7 @@ class TestSubscriptionCommands:
         assert "چنین پلنی پیدا نشد" in sent[0]
 
     def test_subscribe_paid_plan_creates_invoice(self, monkeypatch) -> None:
+        monkeypatch.setenv("PAYMENT_MODE", "bale")
         monkeypatch.setenv("BALE_PROVIDER_TOKEN", "tok")
         Plan.objects.create(code="pro", title="حرفه‌ای", price=50000)
         handler, sent = self._handler()

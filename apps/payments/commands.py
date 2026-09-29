@@ -1,0 +1,359 @@
+"""Card-to-card payment commands and the receipt/decision plumbing."""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING
+
+from apps.core.permissions import is_main_admin, main_admin_id
+
+from . import card
+from .models import PaymentRequest, PaymentRequestStatus
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from apps.bridge.commands import CommandHandler
+
+logger = logging.getLogger(__name__)
+
+DENIED = "⛔️ این بخش فقط برای مدیر اصلی است."
+
+
+def _connector(platform: str):
+    """Return the platform connector.
+
+    Args:
+        platform: Platform name.
+
+    Returns:
+        The connector instance.
+    """
+    from apps.platforms.registry import get_connector
+
+    return get_connector(platform)
+
+
+def _require_admin(handler: "CommandHandler", chat_id: str, user_id: str) -> bool:
+    """Send a denial and return ``False`` when the caller is not the main admin.
+
+    Args:
+        handler: Command handler.
+        chat_id: Chat id.
+        user_id: Caller id.
+
+    Returns:
+        ``True`` when the caller may proceed.
+    """
+    if is_main_admin(user_id, handler.platform_name):
+        return True
+    handler.send_message(chat_id, DENIED)
+    return False
+
+
+# --- user side -------------------------------------------------------------
+
+
+def start_card_payment(handler: "CommandHandler", chat_id: str, user_id: str, plan) -> None:
+    """Show the card details for a plan the user wants to buy.
+
+    Args:
+        handler: Command handler.
+        chat_id: Chat id.
+        user_id: Buyer id.
+        plan: The chosen plan.
+    """
+    from .models import CardInfo
+
+    try:
+        text = card.build_instructions(amount=plan.price, card=CardInfo.active())
+    except card.CardPaymentError as exc:
+        handler.send_message(chat_id, str(exc))
+        return
+
+    PendingPlan.set(handler.platform_name, user_id, plan.code)
+    handler.send_message(chat_id, text)
+
+
+def handle_receipt(
+    handler: "CommandHandler",
+    chat_id: str,
+    user_id: str,
+    *,
+    image: bytes,
+    filename: str = "receipt.jpg",
+) -> bool:
+    """Turn a receipt upload into a pending :class:`PaymentRequest`.
+
+    Args:
+        handler: Command handler.
+        chat_id: Chat id.
+        user_id: Sender id.
+        image: Raw image bytes.
+        filename: Original file name.
+
+    Returns:
+        ``True`` when the upload was consumed as a receipt.
+    """
+    from apps.subscriptions.services import SubscriptionService
+
+    plan_code = PendingPlan.pop(handler.platform_name, user_id)
+    if plan_code is None:
+        return False
+
+    plan = SubscriptionService.get_plan(plan_code)
+    if plan is None:
+        handler.send_message(chat_id, "❌ پلن مورد نظر پیدا نشد. دوباره /subscribe بزنید.")
+        return True
+
+    if len(image) > card.MAX_RECEIPT_BYTES:
+        handler.send_message(
+            chat_id,
+            "❌ حجم تصویر رسید بیش از حد مجاز است.\n" "لطفاً تصویر کوچک‌تری بفرستید.",
+        )
+        return True
+
+    from django.core.files.base import ContentFile
+
+    request_obj = card.create_request(
+        user_id=user_id,
+        platform=handler.platform_name,
+        plan=plan,
+        amount=plan.price,
+    )
+    request_obj.receipt_image.save(filename, ContentFile(image), save=True)
+
+    handler.send_message(
+        chat_id,
+        "✅ رسید شما ثبت شد و برای بررسی به مدیر ارسال شد.\n"
+        "پس از تایید، اشتراک شما فعال می‌شود.",
+    )
+    _notify_admin(handler, request_obj, image)
+    return True
+
+
+def _notify_admin(handler: "CommandHandler", request_obj: PaymentRequest, image: bytes) -> None:
+    """Send the receipt and the decision buttons to the main admin.
+
+    Args:
+        handler: Command handler.
+        request_obj: The pending request.
+        image: Raw receipt bytes.
+    """
+    platform = handler.platform_name
+    admin = main_admin_id(platform)
+    try:
+        connector = _connector(platform)
+        if hasattr(connector, "send_photo"):
+            connector.send_photo(admin, image, card.admin_text(request_obj))
+        else:  # pragma: no cover - platforms without photo support
+            connector.send_message(admin, card.admin_text(request_obj))
+        connector.send_inline_keyboard(
+            admin,
+            f"💳 رسید پرداخت — #{request_obj.pk}",
+            card.decision_buttons(request_obj.pk),
+        )
+    except Exception:
+        logger.exception("Could not notify the admin about payment %s", request_obj.pk)
+
+
+def handle_my_payments(
+    handler: "CommandHandler", chat_id: str, user_id: str, _cmd: str = ""
+) -> None:
+    """``/my_payments`` — the user's own payment history."""
+    rows = card.history_for(user_id, handler.platform_name, limit=10)
+    if not rows:
+        handler.send_message(chat_id, "📄 هنوز پرداختی ثبت نشده است.\nبرای خرید: /subscribe")
+        return
+    icons = {
+        PaymentRequestStatus.PENDING: "⏳",
+        PaymentRequestStatus.APPROVED: "✅",
+        PaymentRequestStatus.REJECTED: "❌",
+    }
+    lines = ["📄 پرداخت‌های من:", ""]
+    for row in rows:
+        lines.append(
+            f"{icons.get(row.status, '•')} #{row.pk} — {row.plan.title} — " f"{row.amount:,} ریال"
+        )
+        lines.append(f"   {row.get_status_display()}")
+    handler.send_message(chat_id, "\n".join(lines))
+
+
+# --- admin side ------------------------------------------------------------
+
+
+def handle_admin_payments(
+    handler: "CommandHandler", chat_id: str, user_id: str, _cmd: str = ""
+) -> None:
+    """``/admin_payments`` — pending requests with approve/reject buttons."""
+    if not _require_admin(handler, chat_id, user_id):
+        return
+    rows = card.pending_requests(limit=10)
+    if not rows:
+        handler.send_message(chat_id, "✅ هیچ درخواست پرداختی در انتظار نیست.")
+        return
+    lines = ["💳 درخواست‌های در انتظار تایید:", ""]
+    for row in rows:
+        lines.append(
+            f"#{row.pk} — {row.plan.title} — {row.amount:,} ریال — @{row.username or row.user_id}"
+        )
+    handler.send_message(chat_id, "\n".join(lines))
+    for row in rows:
+        try:
+            _connector(handler.platform_name).send_inline_keyboard(
+                str(chat_id),
+                f"💳 رسید پرداخت — #{row.pk}",
+                card.decision_buttons(row.pk),
+            )
+        except Exception:
+            logger.exception("Could not send decision buttons for %s", row.pk)
+
+
+def handle_admin_setcard(handler: "CommandHandler", chat_id: str, user_id: str, cmd: str) -> None:
+    """``/admin_setcard <number> <holder> <bank>`` — rotate the card."""
+    if not _require_admin(handler, chat_id, user_id):
+        return
+    parts = cmd.split()
+    if len(parts) < 3:
+        handler.send_message(
+            chat_id,
+            "ℹ️ نحوه استفاده:\n/admin_setcard <شماره کارت> <نام صاحب حساب> [بانک]\n\n"
+            "مثال: /admin_setcard 6037991234567890 علی رضایی ملل",
+        )
+        return
+    number, holder = parts[1], parts[2]
+    bank = " ".join(parts[3:]) if len(parts) > 3 else ""
+    try:
+        saved = card.set_card(
+            card_number=number, card_holder=holder, bank_name=bank, updated_by=user_id
+        )
+    except card.CardPaymentError as exc:
+        handler.send_message(chat_id, f"❌ {exc}")
+        return
+    handler.send_message(
+        chat_id,
+        f"✅ کارت جدید ثبت شد.\nشماره کارت: {saved.card_number}\nبه نام: {saved.card_holder}",
+    )
+
+
+def handle_admin_payment_info(
+    handler: "CommandHandler", chat_id: str, user_id: str, cmd: str
+) -> None:
+    """``/admin_payment_info <id>`` — details of one request."""
+    if not _require_admin(handler, chat_id, user_id):
+        return
+    parts = cmd.split()
+    if len(parts) < 2:
+        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_payment_info <شناسه>")
+        return
+    row = PaymentRequest.objects.filter(pk=parts[1]).select_related("plan").first()
+    if row is None:
+        handler.send_message(chat_id, "❌ درخواست پیدا نشد.")
+        return
+    lines = [
+        f"💳 درخواست #{row.pk}",
+        "",
+        f"کاربر: @{row.username or '—'} ({row.user_id})",
+        f"پلن: {row.plan.title}",
+        f"مبلغ: {row.amount:,} ریال",
+        f"وضعیت: {row.get_status_display()}",
+        f"تاریخ: {row.created_at:%Y-%m-%d %H:%M}",
+    ]
+    if row.receipt_image:
+        lines.append("رسید: ثبت شده ✅")
+    if row.admin_note:
+        lines.append(f"یادداشت: {row.admin_note}")
+    handler.send_message(chat_id, "\n".join(lines))
+
+
+def handle_admin_payment_history(
+    handler: "CommandHandler", chat_id: str, user_id: str, _cmd: str = ""
+) -> None:
+    """``/admin_payment_history`` — every request, decided or not."""
+    if not _require_admin(handler, chat_id, user_id):
+        return
+    rows = list(PaymentRequest.objects.select_related("plan").order_by("-created_at")[:20])
+    if not rows:
+        handler.send_message(chat_id, "📄 هیچ پرداختی ثبت نشده است.")
+        return
+    icons = {
+        PaymentRequestStatus.PENDING: "⏳",
+        PaymentRequestStatus.APPROVED: "✅",
+        PaymentRequestStatus.REJECTED: "❌",
+    }
+    lines = ["📄 تاریخچه پرداخت‌ها:", ""]
+    for row in rows:
+        lines.append(
+            f"{icons.get(row.status, '•')} #{row.pk} — {row.user_id} — "
+            f"{row.plan.title} — {row.amount:,} ریال"
+        )
+    handler.send_message(chat_id, "\n".join(lines))
+
+
+# --- inline decision buttons ----------------------------------------------
+
+
+def handle_decision_callback(
+    *,
+    platform: str,
+    callback_data: str,
+    callback_query_id: str,
+    user_id: str,
+    chat_id: str,
+) -> None:
+    """Approve or reject a payment from an inline button press.
+
+    Args:
+        platform: Platform name.
+        callback_data: ``pay:ok:<id>`` or ``pay:no:<id>``.
+        callback_query_id: Id used to acknowledge the press.
+        user_id: Id of the admin who pressed.
+        chat_id: Chat the button belongs to.
+    """
+    if not is_main_admin(user_id, platform):
+        try:
+            _connector(platform).answer_callback_query(callback_query_id, "فقط مدیر اصلی")
+        except Exception:  # pragma: no cover
+            logger.debug("Could not answer callback")
+        return
+
+    approved = callback_data.startswith(card.APPROVE_PREFIX)
+    try:
+        request_id = int(callback_data.rsplit(":", 1)[-1])
+    except (TypeError, ValueError):
+        return
+
+    if approved:
+        obj, message = card.approve(request_id, reviewer=user_id)
+    else:
+        obj, message = card.reject(request_id, reviewer=user_id, reason="توسط مدیر رد شد")
+
+    try:
+        _connector(platform).answer_callback_query(callback_query_id, "ثبت شد")
+    except Exception:  # pragma: no cover
+        logger.debug("Could not answer callback")
+
+    if obj is not None:
+        try:
+            _connector(platform).send_message(obj.user_id, card.user_notice(obj))
+        except Exception:  # pragma: no cover
+            logger.exception("Could not notify the payer")
+
+
+class PendingPlan:
+    """Remembers the plan a user is about to pay for (per process)."""
+
+    _store: dict[tuple[str, str], str] = {}
+
+    @classmethod
+    def set(cls, platform: str, user_id: str, plan_code: str) -> None:
+        """Remember the plan the user is paying for."""
+        cls._store[(platform, str(user_id))] = plan_code
+
+    @classmethod
+    def pop(cls, platform: str, user_id: str) -> str | None:
+        """Return and forget the pending plan."""
+        return cls._store.pop((platform, str(user_id)), None)
+
+    @classmethod
+    def get(cls, platform: str, user_id: str) -> str | None:
+        """Return the pending plan without forgetting it."""
+        return cls._store.get((platform, str(user_id)))

@@ -87,3 +87,101 @@ class PaymentLog(models.Model):
 
     def __str__(self) -> str:
         return f"{self.event} ({self.payment_id})"
+
+
+class CardInfo(models.Model):
+    """The card number users should transfer to.
+
+    There is only ever one active card; the admin can rotate it at any time
+    without touching the code.
+    """
+
+    card_number = models.CharField(max_length=32)
+    card_holder = models.CharField(max_length=128)
+    bank_name = models.CharField(max_length=64, blank=True)
+    is_active = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.CharField(max_length=191, blank=True)
+
+    class Meta:
+        db_table = "card_infos"
+        ordering = ("-is_active", "-updated_at")
+
+    def __str__(self) -> str:
+        return f"{self.bank_name} {self.card_number}"
+
+    @classmethod
+    def active(cls) -> "CardInfo | None":
+        """Return the card users are told to pay into, if configured."""
+        return cls.objects.filter(is_active=True).order_by("-updated_at").first()
+
+
+class PaymentRequestStatus(models.TextChoices):
+    """Lifecycle of a manual card payment."""
+
+    PENDING = "pending", "در انتظار تایید"
+    APPROVED = "approved", "تایید شده"
+    REJECTED = "rejected", "رد شده"
+
+
+class PaymentRequest(models.Model):
+    """A user's card-to-card payment waiting for admin approval."""
+
+    user_id = models.CharField(max_length=191, db_index=True)
+    platform = models.CharField(max_length=50, default="telegram", db_index=True)
+    username = models.CharField(max_length=128, blank=True)
+    plan = models.ForeignKey(
+        "subscriptions.Plan", on_delete=models.PROTECT, related_name="payment_requests"
+    )
+    amount = models.BigIntegerField(default=0)
+    currency = models.CharField(max_length=10, default="IRR")
+    receipt_image = models.ImageField(upload_to="receipts/", blank=True, null=True)
+    status = models.CharField(
+        max_length=20,
+        choices=PaymentRequestStatus.choices,
+        default=PaymentRequestStatus.PENDING,
+        db_index=True,
+    )
+    admin_note = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.CharField(max_length=191, blank=True)
+
+    class Meta:
+        db_table = "payment_requests"
+        ordering = ("-created_at",)
+        indexes = [models.Index(fields=["status", "-created_at"])]
+
+    def __str__(self) -> str:
+        return f"#{self.pk} {self.user_id} {self.amount} {self.status}"
+
+    @property
+    def is_pending(self) -> bool:
+        """Whether the request still waits for a decision."""
+        return self.status == PaymentRequestStatus.PENDING
+
+    def approve(self, *, reviewer: str = "", note: str = "") -> None:
+        """Mark the request as approved.
+
+        Args:
+            reviewer: Id of the approving admin.
+            note: Optional note stored with the decision.
+        """
+        self.status = PaymentRequestStatus.APPROVED
+        self.reviewed_by = str(reviewer)
+        self.admin_note = note[:500]
+        self.reviewed_at = timezone.now()
+        self.save(update_fields=["status", "reviewed_by", "admin_note", "reviewed_at"])
+
+    def reject(self, *, reviewer: str = "", reason: str = "") -> None:
+        """Mark the request as rejected.
+
+        Args:
+            reviewer: Id of the rejecting admin.
+            reason: Why it was rejected (shown to the user).
+        """
+        self.status = PaymentRequestStatus.REJECTED
+        self.reviewed_by = str(reviewer)
+        self.admin_note = reason[:500]
+        self.reviewed_at = timezone.now()
+        self.save(update_fields=["status", "reviewed_by", "admin_note", "reviewed_at"])

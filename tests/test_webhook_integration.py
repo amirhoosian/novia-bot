@@ -248,6 +248,7 @@ def test_ai_command_graceful_without_key(monkeypatch, outbox) -> None:
 
 def test_subscribe_graceful_without_token(monkeypatch, outbox) -> None:
     """/subscribe never crashes when BALE_PROVIDER_TOKEN is missing."""
+    monkeypatch.setenv("PAYMENT_MODE", "bale")
     monkeypatch.delenv("BALE_PROVIDER_TOKEN", raising=False)
     post(text_update("/subscribe pro"))
     assert "در حال راه‌اندازی" in outbox.messages[0][1]
@@ -291,7 +292,8 @@ def test_free_plan_activation_flow(monkeypatch, outbox) -> None:
 
 
 def test_paid_plan_sends_invoice(monkeypatch, outbox) -> None:
-    """/subscribe pro creates a pending invoice and sends it."""
+    """/subscribe pro creates a pending invoice in the legacy wallet mode."""
+    monkeypatch.setenv("PAYMENT_MODE", "bale")
     monkeypatch.setenv("BALE_PROVIDER_TOKEN", "tok")
     monkeypatch.setenv("TELEGRAM_PROVIDER_TOKEN", "tok")
     Plan.objects.create(code="pro", title="حرفه‌ای", price=50000, duration_days=30)

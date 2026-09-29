@@ -193,6 +193,23 @@ class CommandHandler(ABC):
                 handlers[name] = lambda chat_id, user_id, cmd, _fn=admin_handler: _fn(
                     self, chat_id, user_id, cmd
                 )
+        if FEATURE_FLAGS["SUBSCRIPTION"]:
+            from apps.payments.commands import (
+                handle_admin_payment_history,
+                handle_admin_payment_info,
+                handle_admin_payments,
+                handle_admin_setcard,
+                handle_my_payments,
+            )
+
+            for name, fn in (
+                ("/my_payments", handle_my_payments),
+                ("/admin_payments", handle_admin_payments),
+                ("/admin_setcard", handle_admin_setcard),
+                ("/admin_payment_info", handle_admin_payment_info),
+                ("/admin_payment_history", handle_admin_payment_history),
+            ):
+                handlers[name] = lambda c, u, cmd, _fn=fn: _fn(self, c, u, cmd)
         if FEATURE_FLAGS["FILES"]:
             from apps.files.commands import handle_file_action, handle_files_help
             from apps.files.models import FileAction
@@ -669,9 +686,49 @@ class BaleCommandHandler(CommandHandler):
         about_msg = self.get_about_message()
         self.send_screen(chat_id, about_msg, kb.ABOUT)
 
-    @feature_ready(["BALE_PROVIDER_TOKEN"], "سیستم پرداخت")
     def handle_subscribe(self, chat_id: str, user_id: str, command: str = "") -> None:
-        """Handle /subscribe [plan_code] [discount_code] — buy a plan via Bale Wallet."""
+        """Handle /subscribe [plan_code] [discount_code].
+
+        With ``PAYMENT_MODE=card`` (the default) the user gets the card number and
+        sends a receipt; with ``PAYMENT_MODE=bale`` the old wallet flow is used.
+        """
+        from apps.payments.card import payment_mode
+
+        if payment_mode() == "card":
+            self._subscribe_card(chat_id, user_id, command)
+            return
+        self._subscribe_wallet(chat_id, user_id, command)
+
+    def _subscribe_card(self, chat_id: str, user_id: str, command: str) -> None:
+        """Start a manual card-to-card payment for a plan."""
+        from apps.payments.commands import start_card_payment
+        from apps.subscriptions.services import SubscriptionService
+
+        parts = command.split()
+        if len(parts) < 2:
+            self.handle_plans(chat_id, user_id)
+            self.send_message(
+                chat_id, "برای خرید بنویسید: /subscribe <کد پلن>\nمثال: /subscribe pro"
+            )
+            return
+        plan = SubscriptionService.get_plan(parts[1])
+        if plan is None or not plan.is_active:
+            self.send_message(chat_id, "❌ چنین پلنی پیدا نشد. /plans را ببینید.")
+            return
+        if plan.is_free:
+            SubscriptionService.activate(
+                user_id=user_id, plan=plan, platform=self.platform_name, source="free"
+            )
+            self.send_message(
+                chat_id,
+                f"✅ اشتراک «{plan.title}» فعال شد (پلن رایگان).\n" "برای مشاهده: /my_subscription",
+            )
+            return
+        start_card_payment(self, chat_id, user_id, plan)
+
+    @feature_ready(["BALE_PROVIDER_TOKEN"], "سیستم پرداخت")
+    def _subscribe_wallet(self, chat_id: str, user_id: str, command: str = "") -> None:
+        """Handle /subscribe via the (disabled by default) Bale Wallet flow."""
         from apps.payments.models import InvoiceStatus
         from apps.payments.services import BalePaymentService
         from apps.subscriptions.services import SubscriptionService
