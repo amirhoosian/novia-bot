@@ -275,3 +275,36 @@
   `python manage.py register_webhook <new-tunnel-url> --drop-pending`.
   Verification: manage.py check 0 issues · ruff/black/isort clean · mypy 114
   pre-existing errors, 0 new · 354 passed.
+
+- 2026-09-29 | File tools + OCR completion
+
+  Three improvements, each committed separately after its own verification:
+
+  1. **Live in-place progress** (b512b2b). File ops took 3–15s behind one static
+     "⏳ در حال پردازش" line. Added `apps/files/progress.py`: a status message is
+     sent once via the new `BaleConnector.send_message_with_id` and then edited in
+     place with `editMessageText` at each stage (download → process → cached/done).
+     `Progress.fail()` falls back to a real message when editing is impossible, so
+     a failure is never silent. Caught a self-inflicted bug while wiring it
+     (`real_name` used before assignment) and a test-isolation hole: the reporter
+     bypassed the injected handler and hit the live Bale API from unit tests.
+
+  2. **Result cache** (d33fadc). Byte-identical re-processing now skips the slow
+     job. `apps/files/cache.py` keys on `(user, sha256(file), command)` with a 1h
+     TTL (model `ProcessedFile`); text results live in the DB, binaries under
+     `MEDIA_ROOT/file_cache/`. A missing file on disk is treated as a miss and the
+     row is dropped. Verified end-to-end: second identical upload reports ⚡ with
+     the heavy job executed exactly once.
+
+  3. **OCR preprocessing** (81a7f88). Blackboard photos failed because the raw
+     image went straight to Tesseract. Now: EXIF orientation fix, upscale to a
+     1000px minimum (Tesseract needs ~300 DPI), `autocontrast`, then OCR over two
+     variants (enhanced + binarized) keeping the best-scoring text. Verified on a
+     synthetic 420×160 dim photo: prepared to 1000×380 and the binarized variant
+     correctly won over the junk result.
+
+  Regression guard: `apps/adminpanel/` is byte-for-byte unchanged (0 diff lines vs
+  839de96) — the admin reply keyboard was explicitly out of scope.
+  Verification: `manage.py check` 0 issues · makemigrations --check clean ·
+  ruff/black/isort clean · **389 tests, all green** (was 354).
+  Docs: docs/FILE_TOOLS.md documents progress, cache and OCR behaviour.
