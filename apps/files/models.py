@@ -44,3 +44,33 @@ class UploadedFile(models.Model):
 
     def __str__(self) -> str:
         return f"{self.filename} ({self.action or 'pending'})"
+
+
+class ProcessedFile(models.Model):
+    """Cache of processed file results (1-hour TTL).
+
+    Attributes:
+        user_id: Owner id.
+        platform: Platform name.
+        file_hash: SHA-256 hash of the original file bytes.
+        command: The file action that was run (``extract``, ``compress``, ...).
+        result_path: Path to the processed file on disk.
+        result_summary: Short Persian summary of the result.
+        created_at: When the result was cached.
+    """
+
+    user_id = models.CharField(max_length=191, db_index=True)
+    platform = models.CharField(max_length=50, default="bale")
+    file_hash = models.CharField(max_length=64, db_index=True)
+    command = models.CharField(max_length=20)
+    result_path = models.CharField(max_length=500, blank=True)
+    result_summary = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = "processed_files"
+        ordering = ("-created_at",)
+        indexes = [models.Index(fields=["user_id", "file_hash", "command"])]
+
+    def __str__(self) -> str:
+        return f"{self.command}:{self.file_hash[:12]}"

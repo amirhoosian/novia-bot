@@ -10,6 +10,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from .models import FileAction
+from .progress import STAGES, Progress
 from .tools import FileToolError, help_text, run_file_action, run_text_action, save_result
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -257,12 +258,18 @@ def handle_document(handler: CommandHandler, chat_id: str, user_id: str, documen
     filename = str(document.get("file_name") or "file")
     if not file_ref:
         return False
-    handler.send_message(chat_id, "⏳ در حال پردازش فایل...")
+    progress = Progress(
+        platform=handler.platform_name,
+        chat_id=str(chat_id),
+        title=f"پردازش {filename}",
+    )
+    progress.start(STAGES["download"])
     try:
         data, real_name, mime_type = _download(handler, file_ref)
     except FileToolError as exc:
-        handler.send_message(chat_id, f"❌ {exc}")
+        progress.fail(str(exc))
         return True
+    progress.update(STAGES["process"])
 
     # ``/merge`` keeps its pending action until the batch is finalised.
     merging = PendingActionStore.merge_count(handler.platform_name, user_id) > 0
@@ -272,6 +279,7 @@ def handle_document(handler: CommandHandler, chat_id: str, user_id: str, documen
         else PendingActionStore.pop(handler.platform_name, user_id)
     )
     if pending is None:
+        progress.done("فایل دریافت شد — یک دستور را انتخاب کنید")
         handler.send_message(
             chat_id,
             f"📥 فایل «{real_name or filename}» دریافت شد.\n"
@@ -291,18 +299,20 @@ def handle_document(handler: CommandHandler, chat_id: str, user_id: str, documen
 
     action, argument = pending
     if action == FileAction.MERGE:
+        progress.done("فایل برای ادغام ثبت شد")
         _handle_merge(handler, chat_id, user_id, real_name or filename, data)
         return True
 
     try:
         result = run_file_action(action, data, real_name or filename, argument)
     except FileToolError as exc:
-        handler.send_message(chat_id, f"❌ {exc}")
+        progress.fail(str(exc))
         return True
     except Exception as exc:  # pragma: no cover
         logger.exception("File action %s failed", action)
-        handler.send_message(chat_id, f"⚠️ خطا در پردازش فایل: {exc}")
+        progress.fail(f"خطا در پردازش فایل: {exc}")
         return True
+    progress.done(result.summary or "پردازش انجام شد")
 
     try:
         save_result(

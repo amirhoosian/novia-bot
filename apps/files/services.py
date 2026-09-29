@@ -360,7 +360,9 @@ def split_pdf(data: bytes, every: int = 1) -> FileResult:
     )
 
 
-def compress_pdf(data: bytes, max_image_dimension: int = 1200, jpeg_quality: int = 70) -> FileResult:
+def compress_pdf(
+    data: bytes, max_image_dimension: int = 1200, jpeg_quality: int = 70
+) -> FileResult:
     """Compress a PDF with ``pikepdf`` — downsamples images and re-encodes streams.
 
     Images stored as ASCII85+JPEG (the common reportlab output) are decoded,

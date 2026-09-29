@@ -39,12 +39,85 @@ def make_pdf(text: str = "Hello PDF") -> bytes:
     return text_to_pdf(text)
 
 
+#: Every message the bot sends, whatever channel it uses (plain text,
+#: glass keyboard, or an in-place progress edit).
+OUTBOX: list[str] = []
+
+
+class _StubConnector:
+    """Connector that records everything instead of calling Bale."""
+
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+        self.edits: list[str] = []
+
+    def send_message(self, chat_id: str, text: str) -> dict:
+        self.messages.append(text)
+        OUTBOX.append(text)
+        return {"message_id": len(self.messages)}
+
+    def send_message_with_id(self, chat_id: str, text: str) -> str:
+        self.messages.append(text)
+        OUTBOX.append(text)
+        return str(len(self.messages))
+
+    def send_message_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
+        self.messages.append(text)
+        OUTBOX.append(text)
+        return {"message_id": len(self.messages)}
+
+    def send_inline_keyboard(self, chat_id: str, text: str, buttons) -> dict:
+        self.messages.append(text)
+        OUTBOX.append(text)
+        return {"message_id": len(self.messages)}
+
+    def edit_message_text(self, chat_id: str, message_id: int, text: str, markup=None):
+        self.edits.append(text)
+        OUTBOX.append(text)
+        return {"message_id": message_id}
+
+    def upload_file(self, file, target_chat_ref: str, caption: str = "") -> dict:
+        OUTBOX.append(f"[file] {file.filename}")
+        return {"message_id": len(self.messages)}
+
+    def download_file(self, file_ref: str):
+        from apps.platforms.base import PlatformFile
+
+        return PlatformFile(content=b"hi", filename="a.txt", mime_type="text/plain")
+
+
+def progress_says(stub, needle: str) -> bool:
+    """Return whether a text was delivered on any progress channel.
+
+    The reporter edits the status message when possible and falls back to a
+    normal message otherwise, so both are checked.
+
+    Args:
+        stub: The stub connector.
+        needle: Substring to look for.
+
+    Returns:
+        ``True`` when the text was delivered.
+    """
+    return any(needle in text for text in stub.messages + stub.edits)
+
+
+@pytest.fixture(autouse=True)
+def stub_connector():
+    """Never touch the real Bale API from the file-tool tests."""
+    from unittest.mock import patch
+
+    OUTBOX.clear()
+    stub = _StubConnector()
+    with patch("apps.platforms.registry.get_connector", return_value=stub):
+        yield stub
+
+
 def make_handler() -> tuple[BaleCommandHandler, list[str]]:
-    """Bale handler that records outgoing messages."""
+    """Bale handler whose replies land in the shared :data:`OUTBOX`."""
     handler = BaleCommandHandler.__new__(BaleCommandHandler)
-    sent: list[str] = []
-    handler.send_message = lambda chat_id, text: sent.append(text)  # type: ignore[method-assign]
-    return handler, sent
+    handler.send_message = lambda chat_id, text: OUTBOX.append(text)  # type: ignore[method-assign]
+    return handler, OUTBOX
 
 
 class TestTextTools:
@@ -258,8 +331,8 @@ class TestFileCommands:
 
         with patch("apps.files.commands._download", return_value=(b"hi", "a.txt", "text/plain")):
             assert handle_document(handler, "1", "2", {"file_id": "f1"}) is True
-        assert "در حال پردازش" in sent[0]
-        assert "دریافت شد" in sent[1]
+        assert "در حال دریافت فایل" in sent[0]
+        assert "دریافت شد" in " ".join(sent)
         assert UploadedFile.objects.filter(user_id="2").count() == 1
 
     def test_document_runs_pending_action(self) -> None:
@@ -281,16 +354,16 @@ class TestFileCommands:
 
         assert handle_document(handler, "1", "2", {}) is False
 
-    def test_download_failure_is_graceful(self) -> None:
+    def test_download_failure_is_graceful(self, stub_connector) -> None:
         handler, sent = make_handler()
         from apps.files.commands import handle_document
 
         handler.handle_command("1", "2", "/extract")
         with patch("apps.files.commands._download", side_effect=FileToolError("خطا")):
             handle_document(handler, "1", "2", {"file_id": "f1"})
-        assert any("خطا" in m for m in sent)
+        assert progress_says(stub_connector, "خطا")
 
-    def test_unsupported_file_is_graceful(self) -> None:
+    def test_unsupported_file_is_graceful(self, stub_connector) -> None:
         handler, sent = make_handler()
         from apps.files.commands import handle_document
 
@@ -300,7 +373,7 @@ class TestFileCommands:
             return_value=(b"\x00\x01", "a.exe", "application/octet-stream"),
         ):
             handle_document(handler, "1", "2", {"file_id": "f1"})
-        assert any("پشتیبانی نمی‌شود" in m for m in sent)
+        assert progress_says(stub_connector, "پشتیبانی نمی‌شود")
 
     def test_binary_result_is_uploaded(self) -> None:
         handler, sent = make_handler()
@@ -351,3 +424,99 @@ class TestFileCommands:
         )
         assert row.user_id == "9"
         assert row.result_summary
+
+
+class TestProgress:
+    """The live, in-place progress message."""
+
+    def test_start_sends_a_status_message(self, stub_connector) -> None:
+        from apps.files.progress import Progress
+
+        progress = Progress(platform="bale", chat_id="1", title="پردازش x.pdf")
+        progress.start("در حال دریافت فایل")
+        assert stub_connector.messages
+        assert "در حال دریافت فایل" in stub_connector.messages[0]
+        assert "پردازش x.pdf" in stub_connector.messages[0]
+
+    def test_update_edits_the_same_message(self, stub_connector) -> None:
+        from apps.files.progress import Progress
+
+        progress = Progress(platform="bale", chat_id="1", title="t")
+        progress.start()
+        progress.update("در حال پردازش")
+        assert stub_connector.edits
+        assert "در حال پردازش" in stub_connector.edits[-1]
+
+    def test_done_marks_success(self, stub_connector) -> None:
+        from apps.files.progress import Progress
+
+        progress = Progress(platform="bale", chat_id="1", title="t")
+        progress.start()
+        progress.done("انجام شد")
+        assert "✅" in stub_connector.edits[-1]
+
+    def test_fail_marks_error(self, stub_connector) -> None:
+        from apps.files.progress import Progress
+
+        progress = Progress(platform="bale", chat_id="1", title="t")
+        progress.start()
+        progress.fail("خطای نمونه")
+        assert "❌" in stub_connector.edits[-1]
+
+    def test_error_is_never_lost_when_editing_fails(self, stub_connector) -> None:
+        """If the client cannot edit, the error is sent as a real message."""
+        from apps.files.progress import Progress
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("cannot edit")
+
+        stub_connector.edit_message_text = boom
+        progress = Progress(platform="bale", chat_id="1", title="t")
+        progress.start()
+        progress.fail("خطای مهم")
+        assert any("خطای مهم" in m for m in stub_connector.messages)
+
+    def test_missing_message_id_does_not_crash(self, stub_connector) -> None:
+        """No message id (old clients) must not raise."""
+        from apps.files.progress import Progress
+
+        stub_connector.send_message_with_id = lambda chat_id, text: ""
+        progress = Progress(platform="bale", chat_id="1", title="t")
+        progress.start()
+        progress.update("مرحله")
+        progress.done("پایان")
+
+    def test_no_connector_is_silent(self) -> None:
+        """A missing connector must not raise."""
+        from unittest.mock import patch
+
+        from apps.files.progress import Progress
+
+        progress = Progress(platform="nope", chat_id="1", title="t")
+        with patch("apps.platforms.registry.get_connector", side_effect=RuntimeError):
+            progress.start()
+            progress.update("x")
+            progress.done("y")
+            progress.fail("z")
+
+    def test_progress_stages_are_persian(self) -> None:
+        from apps.files.progress import STAGES
+
+        assert set(STAGES) >= {"download", "process", "upload", "cached"}
+        for value in STAGES.values():
+            assert any("؀" <= ch <= "ۿ" for ch in value)
+
+    def test_handle_document_reports_progress(self, stub_connector) -> None:
+        """End-to-end: the status message is sent, edited and finished."""
+        from apps.files.commands import PendingActionStore, handle_document
+
+        handler, sent = make_handler()
+        handler.handle_command("1", "2", "/extract")
+        with patch(
+            "apps.files.commands._download",
+            return_value=("سلام دنیا".encode(), "a.txt", "text/plain"),
+        ):
+            handle_document(handler, "1", "2", {"file_id": "f1"})
+        assert stub_connector.messages, "no status message was sent"
+        assert stub_connector.edits, "the status message was never updated"
+        PendingActionStore._store.clear()

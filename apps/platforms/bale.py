@@ -124,6 +124,19 @@ class BaleConnector(PlatformConnector):
 
         return payload.get("result", {})
 
+    def send_message_with_id(self, chat_id: str, text: str) -> str:
+        """Send a message and return its ``message_id`` (for progress updates).
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+
+        Returns:
+            The sent message id as a string.
+        """
+        result = self.send_message(chat_id, text)
+        return str(result.get("message_id", ""))
+
     def _send_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
         """POST ``sendMessage`` with a reply/inline keyboard markup.
 
@@ -188,9 +201,7 @@ class BaleConnector(PlatformConnector):
         """
         return self._send_with_markup(chat_id, text, build_inline_markup(buttons))
 
-    def send_webapp_button(
-        self, chat_id: str, text: str, label: str, webapp_url: str
-    ) -> dict:
+    def send_webapp_button(self, chat_id: str, text: str, label: str, webapp_url: str) -> dict:
         """Send a message with a Bale Mini App (WebApp) button.
 
         Bale supports ``web_app`` inside ``InlineKeyboardButton``, similar to
@@ -209,11 +220,7 @@ class BaleConnector(PlatformConnector):
         return self._send_with_markup(
             chat_id,
             text,
-            {
-                "inline_keyboard": [
-                    [{"text": label, "web_app": {"url": webapp_url}}]
-                ]
-            },
+            {"inline_keyboard": [[{"text": label, "web_app": {"url": webapp_url}}]]},
         )
 
     def send_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
