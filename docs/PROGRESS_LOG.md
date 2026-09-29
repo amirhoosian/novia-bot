@@ -308,3 +308,44 @@
   Verification: `manage.py check` 0 issues · makemigrations --check clean ·
   ruff/black/isort clean · **389 tests, all green** (was 354).
   Docs: docs/FILE_TOOLS.md documents progress, cache and OCR behaviour.
+
+- 2026-09-29 | File tools — remaining tasks (no redo of finished work)
+
+  STEP 0 confirmed progress/cache/OCR-preprocessing/compression were already
+  committed, and the five remaining gaps were genuinely missing (no asyncio, no
+  size guard, no vision fallback, no /ocr options, no HEIF, single test file).
+
+  1. **Size guard** (6a8f06f). The docs claimed a file limit that nothing
+     enforced. Added `MAX_FILE_SIZE` (20 MB) + `check_size` + `human_size`; a
+     declared `file_size` is refused *before* the download and the real byte
+     count is re-checked after, so a 50 MB file is never pulled into memory.
+
+  2. **HEIC/HEIF + /ocr languages** (f979bfa). iPhone photos are very common on
+     Bale and Pillow cannot read them, so `open_image()` registers the
+     `pillow-heif` decoder and reports a targeted Persian error if it is
+     missing. Added `/ocr fa|en|both` (Persian words accepted too) via
+     `resolve_ocr_language`; an unknown language falls back silently to the
+     default rather than erroring.
+
+  3. **AI vision fallback** (affc284). `apps/files/vision.py` asks a
+     vision-capable model to transcribe an image when OCR quality is poor
+     (handwriting, diagrams, blur). Entirely optional: requires both
+     `AI_API_KEY` and the new `AI_VISION_MODEL`; any failure silently keeps the
+     OCR text. Tested that a vision error never loses the OCR result.
+
+  4. **Concurrent OCR** (1fb5a51). The variants ran serially, doubling latency.
+     Moved to a `ThreadPoolExecutor` (Tesseract is a slow C call, so threads
+     are the right tool). Measured 0.38s vs 0.60s for two 0.3s variants.
+
+  5. **Test split** (010bfec). The 112-test `tests/test_files.py` monolith became
+     a `tests/files/` package (9 focused modules + helpers + conftest). Verified
+     lossless: 11+14+16+14+15+9+7+16+10 = 112 before and after.
+
+  Notes on my own mistakes this session: I first left a placeholder line that
+  would have called `pytesseract.image_to_string(None)`, replaced a working
+  patch target with a non-intercepting one, and wrote a test using a bare PNG
+  signature instead of a real image. All three were caught by running the suite
+  and fixed before committing.
+
+  Verification: `manage.py check` 0 issues · makemigrations --check clean ·
+  ruff/black/isort clean · **425 tests, all green** (was 354 at session start).

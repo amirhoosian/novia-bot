@@ -12,6 +12,8 @@
 | `/split` | `pypdf` | ❌ خیر | تقسیم PDF به بخش‌های کوچک |
 | `/compress` | `pikepdf` + `Pillow` | ❌ خیر (پیش‌فرض) | فشرده‌سازی PDF با کاهش کیفیت تصاویر |
 | `/compress` (بهترین) | `pikepdf` + `Ghostscript` | ✅ اختیاری | فشرده‌سازی قوی‌تر با Ghostscript |
+| `/ocr` تصاویر iPhone | `pillow-heif` | ❌ خیر | خواندن فایل‌های HEIC/HEIF |
+| `/ocr` (رفع خطا) | مدل بینایی AI | ❌ اختیاری | فقط وقتی متن OCR ضعیف باشد |
 | `/ocr` | `pytesseract` + `Pillow` | ✅ Tesseract + زبان | تایپ نوری تصاویر |
 | `/wordcount` | — | ❌ خیر | شمارش کلمات و کاراکترها |
 | `/upper` `/lower` `/trim` | — | ❌ خیر | ابزارهای متنی خالص |
@@ -25,6 +27,9 @@ uv add pypdf python-docx reportlab pillow pikepdf pytesseract
 
 # باینری‌های اختیاری (برای OCR و فشرده‌سازی بهتر)
 sudo pacman -S tesseract tesseract-data-fas tesseract-data-eng ghostscript
+
+# HEIC/HEIF (عکس آیفون) — یا از طریق uv:
+uv add pillow-heif
 ```
 
 ## رفتار وقتی باینری وجود ندارد
@@ -37,7 +42,9 @@ sudo pacman -S tesseract tesseract-data-fas tesseract-data-eng ghostscript
 
 ## نکات فنی
 
-- **محدودیت حجم فایل**: ۵۰ مگابایت (محدودیت وب‌هوک بله)
+- **محدودیت حجم فایل**: ۲۰ مگابایت. اگر بله حجم فایل را اعلام کند بزرگ‌تر باشد،
+  فایل اصلاً دانلود نمی‌شود؛ پس از دانلود هم یک‌بار دیگر بررسی می‌شود
+  (`MAX_FILE_SIZE` و `check_size` در `apps/files/services.py`)
 - **فرمت‌های پشتیبانی‌شده**: PDF, DOCX, TXT, MD, CSV, JSON, تصاویر (PNG, JPG, BMP)
 - **گزارش‌ها**: هر عملیات در مدل `UploadedFile` ثبت می‌شود
 
@@ -88,3 +95,49 @@ sudo pacman -S tesseract tesseract-data-fas tesseract-data-eng ghostscript
 
 نتیجهٔ نهایی نام روش استفاده‌شده را هم گزارش می‌کند:
 `🔍 متن تصویر استخراج شد — ۱۲ کلمه (روش: binarized)`
+
+## زبان و بازگشت (fallback) در `/ocr`
+
+```bash
+/ocr        →  fas+eng  (پیش‌فرض)
+/ocr fa     →  fas      (فارسی، سریع‌تر و دقیق‌تر برای متن فارسی)
+/ocr en     →  eng      (انگلیسی)
+/ocr both   →  fas+eng
+```
+
+نام‌های فارسی (`فارسی`، `انگلیسی`، `هر دو`) هم پذیرفته می‌شوند. اگر زبان ناشناخته
+باشد، پیش‌فرض استفاده می‌شود و خطایی داده نمی‌شود.
+
+**بازگشت به مدل بینایی:** دست‌نویسی، نمودار و عکس‌های تاریک معمولاً برای
+Tesseract بیش از حد ضعیف‌اند. اگر نتیجهٔ OCR ضعیف باشد و `AI_VISION_MODEL` تنظیم
+شده باشد، تصویر به‌صورت base64 برای مدل بینایی فرستاده می‌شود. این قابلیت کاملاً
+اختیاری است:
+
+- بدون `AI_API_KEY` یا بدون `AI_VISION_MODEL` هیچ اتفاقی نمی‌افتد؛
+- هر خطایی → بازگشت خودکار به متن OCR (هیچ‌وقت متن از دست نمی‌رود)؛
+- روش نهایی در پیام گزارش می‌شود: `(روش: vision)` یا `(روش: binarized)`.
+
+## سرعت پردازش
+
+نسخه‌های مختلف پیش‌پردازش تصویر (enhanced و binarized) به‌جای اجرای پشت‌سرهم، در یک
+`ThreadPoolExecutor` به‌صورت موازی اجرا می‌شوند؛ چون Tesseract یک فراخوانی C
+سنگین است، این کار زمان انتظار را از «مجموع» به «کندترین نسخه» کاهش می‌دهد
+(اندازه‌گیری: ۰٫۳۸ ثانیه در برابر ۰٫۶۰ ثانیه).
+
+## ساختار تست‌ها
+
+۱۱۲ تست فایل در `tests/files/` تفکیک شده‌اند:
+
+| فایل | موضوع |
+|------|-------|
+| `helpers.py` | ابزارها و `StubConnector` مشترک |
+| `conftest.py` | فیکسچر `stub_connector` (بدون دسترسی به شبکه) |
+| `test_text_tools.py` | ابزارهای متنی |
+| `test_file_actions.py` | extract / convert / merge / split / compress |
+| `test_file_commands.py` | دستورهای ربات |
+| `test_progress.py` | پیام پیشرفت زنده |
+| `test_cache.py` | حافظه موقت نتایج |
+| `test_ocr.py` | پیش‌پردازش و اجرای موازی OCR |
+| `test_ocr_options.py` | HEIC/HEIF و زبان‌ها |
+| `test_size_guard.py` | محدودیت حجم |
+| `test_vision.py` | بازگشت به مدل بینایی |
