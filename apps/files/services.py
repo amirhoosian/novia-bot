@@ -534,6 +534,65 @@ OCR_MIN_SIDE = 1000
 OCR_MAX_SIDE = 3000
 
 
+def open_image(data: bytes):
+    """Open an image, transparently supporting HEIC/HEIF (iPhone) files.
+
+    Pillow cannot read HEIC by default; ``pillow-heif`` registers an extra
+    decoder. If it is not installed we still try Pillow, and only then report a
+    helpful error.
+
+    Args:
+        data: Raw image bytes.
+
+    Returns:
+        A ``PIL.Image``.
+
+    Raises:
+        FileToolError: When the format is unsupported or the library is missing.
+    """
+    from PIL import Image
+
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+    except Exception:  # pragma: no cover - optional dependency
+        pass
+
+    try:
+        return Image.open(io.BytesIO(data))
+    except FileToolError:
+        raise
+    except Exception as exc:
+        if _is_heif(data):
+            raise FileToolError(
+                "خواندن فایل HEIC/HEIF ممکن نشد. "
+                "بسته pillow-heif را نصب کنید: pip install pillow-heif"
+            ) from exc
+        raise FileToolError(f"خواندن تصویر ممکن نشد: {exc}") from exc
+
+
+def _is_heif(data: bytes) -> bool:
+    """Return whether the bytes look like a HEIF/HEIC container.
+
+    Args:
+        data: Raw file bytes.
+
+    Returns:
+        ``True`` when the HEIF brand marker is present.
+    """
+    if len(data) < 12:
+        return False
+    return data[4:8] == b"ftyp" and data[8:12] in {
+        b"heic",
+        b"heix",
+        b"hevc",
+        b"hevx",
+        b"mif1",
+        b"msf1",
+    }
+
+
 def _prepare_base_image(data: bytes):
     """Load an image and apply orientation, size and contrast fixes.
 
@@ -552,7 +611,7 @@ def _prepare_base_image(data: bytes):
     from PIL import Image, ImageOps
 
     try:
-        image = Image.open(io.BytesIO(data))
+        image = open_image(data)
         image = ImageOps.exif_transpose(image)
     except Exception as exc:
         raise FileToolError(f"خواندن تصویر ممکن نشد: {exc}") from exc
@@ -635,6 +694,37 @@ def _score_ocr(text: str) -> float:
     digits = sum(1 for ch in stripped if ch.isdigit())
     # Word count dominates; the ratio rewards text over speckle.
     return len(words) + (letters + digits) / max(1, len(stripped)) * 2
+
+
+#: Language shortcuts accepted by ``/ocr``.
+OCR_LANGUAGES: dict[str, str] = {
+    "fa": "fas",
+    "fas": "fas",
+    "فارسی": "fas",
+    "en": "eng",
+    "eng": "eng",
+    "english": "eng",
+    "انگلیسی": "eng",
+    "both": "fas+eng",
+    "all": "fas+eng",
+    "هر دو": "fas+eng",
+}
+
+
+def resolve_ocr_language(argument: str = "", default: str = "fas+eng") -> str:
+    """Turn a user's language argument into a Tesseract language string.
+
+    Args:
+        argument: Raw text typed after ``/ocr`` (e.g. ``fa`` or ``انگلیسی``).
+        default: Language used when the argument is empty or unknown.
+
+    Returns:
+        A Tesseract language string such as ``fas`` or ``fas+eng``.
+    """
+    key = (argument or "").strip().lower()
+    if not key:
+        return default
+    return OCR_LANGUAGES.get(key, default)
 
 
 def ocr_image(data: bytes, language: str = "fas+eng") -> FileResult:

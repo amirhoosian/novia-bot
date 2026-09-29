@@ -12,6 +12,7 @@ from .models import FileAction, UploadedFile
 from .services import (
     CONVERT_TARGETS,
     MAX_FILE_SIZE,
+    OCR_LANGUAGES,
     FileResult,
     FileToolError,
     check_size,
@@ -24,6 +25,7 @@ from .services import (
     human_size,
     merge_pdfs,
     ocr_image,
+    resolve_ocr_language,
     split_pdf,
     to_lower,
     to_upper,
@@ -45,7 +47,7 @@ ACTION_HELP: dict[str, str] = {
     FileAction.EXTRACT: "استخراج متن از PDF یا Word",
     FileAction.WORDCOUNT: "شمارش کلمات و کاراکترها",
     FileAction.CONVERT: "تبدیل فایل به txt/pdf/docx/md/csv",
-    FileAction.OCR: "تایپ نوری تصویر (نیازمند Tesseract)",
+    FileAction.OCR: "تایپ نوری تصویر — /ocr fa یا /ocr en (نیازمند Tesseract)",
     FileAction.MERGE: "ادغام چند فایل PDF",
     FileAction.SPLIT: "تقسیم PDF به چند بخش",
     FileAction.COMPRESS: "فشرده‌سازی فایل PDF",
@@ -134,7 +136,7 @@ def run_file_action(action: str, data: bytes, filename: str = "", argument: str 
         FileToolError: When the action fails or a dependency is missing.
     """
     if action == FileAction.OCR:
-        return ocr_image(data)
+        return ocr_image(data, language=resolve_ocr_language(argument))
     if action == FileAction.COMPRESS:
         return compress_pdf(data)
     if action == FileAction.SPLIT:
@@ -224,6 +226,7 @@ def help_text() -> str:
 
 __all__ = [
     "ACTION_HELP",
+    "OCR_LANGUAGES",
     "CONVERT_TARGETS",
     "MAX_FILE_SIZE",
     "check_size",
