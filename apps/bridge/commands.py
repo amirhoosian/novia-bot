@@ -268,6 +268,27 @@ class CommandHandler(ABC):
 
         self.send_screen(chat_id, "\n".join(status_lines()), kb.STATUS)
 
+    def handle_mini(self, chat_id: str, user_id: str, _command: str = "") -> None:
+        """Handle /mini — open the Telegram Mini App in an in-app browser."""
+        import os
+
+        from apps.platforms.registry import get_connector
+
+        url = os.getenv("MINIAPP_URL", "").strip()
+        if not url:
+            self.send_message(
+                chat_id,
+                "🚧 اپلیکیشن کوچک هنوز راه‌اندازی نشده است.\n" "برای دیدن پلن‌ها: /plans",
+            )
+            return
+        try:
+            get_connector(self.platform_name).send_webapp_button(
+                str(chat_id), "📦 پلن‌های اشتراک", "🚀 باز کردن", url
+            )
+        except Exception as exc:
+            logger.exception("Could not send the mini app button")
+            self.send_message(chat_id, f"⚠️ ارسال دکمه اپلیکیشن ممکن نشد: {exc}")
+
     def handle_plans(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /plans — list available subscription plans."""
         from apps.subscriptions.services import SubscriptionService

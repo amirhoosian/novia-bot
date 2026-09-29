@@ -498,6 +498,46 @@ class BaleWebhookAPIView(BasePlatformWebhookAPIView):
         return self._post(request, *args, **kwargs)
 
 
+class MiniAppView(APIView):
+    """Serves the Telegram Mini App page (plans)."""
+
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, *args, **kwargs):
+        """Render the Mini App.
+
+        ``?initData=`` is validated when present so the page only trusts
+        Telegram-signed user data.
+        """
+        import os
+
+        from apps.bridge.miniapp import MiniAppError, mini_app_html, verify_init_data
+        from apps.subscriptions.services import SubscriptionService
+
+        token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+        init_data = request.GET.get("initData", "")
+        user_id = ""
+        if init_data:
+            try:
+                user = verify_init_data(init_data, token)
+                user_id = str(user.get("id", ""))
+            except MiniAppError:
+                # Never trust an unsigned payload; the page still renders.
+                user_id = ""
+
+        plans = [
+            {"title": p.title, "price": p.price, "code": p.code}
+            for p in SubscriptionService.active_plans()
+        ]
+        html = mini_app_html(plans)
+        return Response(
+            html,
+            status=200,
+            content_type="text/html; charset=utf-8",
+            headers={"X-Telegram-User-Id": user_id} if user_id else None,
+        )
+
+
 class RubikaWebhookAPIView(BasePlatformWebhookAPIView):
     source_platform = "rubika"
     secret_env_name = "RUBIKA_WEBHOOK_SECRET"

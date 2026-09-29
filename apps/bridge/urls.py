@@ -7,6 +7,7 @@ from .views import (
     BridgeTransferListAPIView,
     GenericRelayAPIView,
     HealthCheckAPIView,
+    MiniAppView,
     RubikaWebhookAPIView,
     TelegramHealthCheckAPIView,
     TelegramWebhookAPIView,
@@ -29,6 +30,7 @@ urlpatterns = [
     # Telegram is the primary platform from 2026-09.
     path("webhooks/telegram/", TelegramWebhookAPIView.as_view(), name="bridge-webhook-telegram"),
     path("telegram_healthz/", TelegramHealthCheckAPIView.as_view(), name="telegram-healthz"),
+    path("mini/", MiniAppView.as_view(), name="mini-app"),
     # [DISABLED:TELEGRAM_RUBIKA] Webhooks for the disabled platforms.
     # Re-enable: FEATURE_TELEGRAM_RUBIKA=true
     *(
