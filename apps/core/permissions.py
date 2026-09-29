@@ -7,6 +7,7 @@ that views/handlers never touch admin models directly.
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING
 
@@ -15,6 +16,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 #: Fallback main admin when the adminpanel app is not migrated yet.
 MAIN_ADMIN_FALLBACK = "259162804"
+
+logger = logging.getLogger(__name__)
 
 #: Platforms we know how to read an admin id for.
 PLATFORMS = ("telegram", "bale")
@@ -33,21 +36,63 @@ ALL_PERMISSIONS: tuple[str, ...] = (
 )
 
 
-def platform_enabled(platform: str) -> bool:
-    """Return whether a platform is switched on.
+#: Values that explicitly switch a platform ON. Anything else — including a
+#: typo such as ``maybe`` — leaves it OFF, so a kill switch fails *closed*.
+TRUTHY = {"1", "true", "yes", "on", "enable", "enabled"}
 
-    Bale is disabled by setting ``BALE_ENABLED=false`` (the code stays in the
-    tree so it can be switched back on at any time).
+#: Values that explicitly switch a platform OFF (accepted for readability).
+FALSY = {"0", "false", "no", "off", "disable", "disabled", ""}
+
+#: Used when ``<PLATFORM>_ENABLED`` is not set at all. Platforms are on by
+#: default so a fresh install works; disable one explicitly to turn it off.
+DEFAULT_ENABLED = True
+
+
+def platform_enabled(platform: str) -> bool:
+    """Return whether a platform may serve traffic.
+
+    The switch is deliberately strict: only the values in :data:`TRUTHY` enable a
+    platform. An unrecognised value (``maybe``, ``ture``, a stray space) is
+    treated as OFF and logged, because silently re-enabling a platform somebody
+    deliberately disabled is the dangerous failure mode.
 
     Args:
-        platform: Platform name.
+        platform: Platform name, e.g. ``bale``.
 
     Returns:
-        ``True`` when the platform may serve traffic.
+        ``True`` when the platform is on.
     """
     name = (platform or "").strip().lower()
-    raw = os.getenv(f"{name.upper()}_ENABLED", "true")
-    return raw.strip().lower() not in {"0", "false", "no", "off"}
+    var = f"{name.upper()}_ENABLED"
+    raw = os.getenv(var)
+
+    if raw is None:
+        return DEFAULT_ENABLED
+
+    value = raw.strip().lower()
+    if value in TRUTHY:
+        return True
+    if value in FALSY:
+        return False
+
+    logger.warning(
+        "%s=%r is not a recognised boolean; treating %s as DISABLED. "
+        "Use one of %s to enable it.",
+        var,
+        raw,
+        name.upper(),
+        "/".join(sorted(TRUTHY)),
+    )
+    return False
+
+
+def platform_switch_report() -> dict[str, bool]:
+    """Return the on/off state of every known platform.
+
+    Returns:
+        Mapping of platform name to its enabled state.
+    """
+    return {name: platform_enabled(name) for name in sorted(PLATFORMS)}
 
 
 def default_platform() -> str:

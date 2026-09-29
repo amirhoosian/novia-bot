@@ -207,3 +207,52 @@ TELEGRAM_ENABLED=false
 
 > توجه: پرچم `FEATURE_TELEGRAM_RUBIKA` فقط مربوط به **روبیکا** است و روی بله
 > اثری ندارد. بله از طریق `BALE_ENABLED` کنترل می‌شود.
+
+---
+
+## سخت‌سازی کلید خاموش/روشن پلتفرم
+
+کلید هر پلتفرم (`<PLATFORM>_ENABLED`) **ایمن** تنظیم شده است:
+
+| مقدار | نتیجه |
+|-------|--------|
+| `1` `true` `yes` `on` (با هر حروف بزرگ/کوچک و فاصله) | روشن |
+| `0` `false` `no` `off` یا خالی | خاموش |
+| هر مقدار ناشناخته مثل `maybe` یا `ture` | **خاموش** + لاگ هشدار |
+
+یعنی اگر اشتباه تایپی رخ دهد، پلتفرمی که عمداً خاموش کرده‌اید **به‌طور
+ناخواسته روشن نمی‌شود** (fail-closed). برای خاموش کردن هر پلتفرمی
+(از جمله تلگرام) کافی است:
+
+```bash
+BALE_ENABLED=false
+TELEGRAM_ENABLED=false
+```
+
+اگر متغیر اصلاً تنظیم نشده باشد، پلتفرم **روشن** در نظر گرفته می‌شود تا نصب
+تازه بدون تنظیم اضافی کار کند.
+
+### بررسی هنگام راه‌اندازی
+
+```bash
+python manage.py check
+```
+
+اگر پلتفرم فعال خاموش باشد، توکن تلگرام تنظیم نشده باشد، یا پلتفرمی خاموش
+باشد، هشدار می‌دهد (اخطار، نه خطا — استقرار را متوقف نمی‌کند):
+
+```
+WARNINGS
+?: (nodia.W001.active-platform-disabled) ACTIVE_PLATFORM is 'bale' but BALE_ENABLED is off…
+```
+
+### وضعیت زنده
+
+```bash
+curl https://<your-domain>/api/v1/bridge/telegram_healthz/
+```
+
+```json
+{"status": "ok", "platform": "telegram", "enabled": true,
+ "platforms": {"bale": false, "telegram": true}, ...}
+```

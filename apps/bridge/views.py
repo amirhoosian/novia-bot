@@ -451,13 +451,15 @@ class TelegramHealthCheckAPIView(APIView):
         import os
 
         token = bool(os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
-        from apps.core.permissions import main_admin_id
+        from apps.core.permissions import main_admin_id, platform_enabled, platform_switch_report
 
         return Response(
             {
                 "status": "ok",
                 "service": "nodia-bot",
                 "platform": "telegram",
+                "enabled": platform_enabled("telegram"),
+                "platforms": platform_switch_report(),
                 "bot_token_configured": token,
                 "admin_user_id": main_admin_id("telegram"),
             },
@@ -475,6 +477,17 @@ class TelegramWebhookAPIView(BasePlatformWebhookAPIView):
     source_platform = "telegram"
     secret_env_name = "TELEGRAM_WEBHOOK_SECRET"
     secret_header = "HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN"
+
+    def post(self, request, *args, **kwargs):
+        """Honour ``TELEGRAM_ENABLED`` before doing anything else."""
+        from apps.core.permissions import platform_enabled
+
+        if not platform_enabled("telegram"):
+            return Response(
+                {"ok": True, "note": "Telegram disabled — set TELEGRAM_ENABLED=true"},
+                status=200,
+            )
+        return self._post(request, *args, **kwargs)
 
 
 class BaleWebhookAPIView(BasePlatformWebhookAPIView):
