@@ -17,6 +17,8 @@ from typing import Any
 from django.db.models import Sum
 from django.utils import timezone
 
+from apps.core.permissions import default_platform
+
 from .models import InvoiceStatus, Payment, PaymentLog
 
 logger = logging.getLogger(__name__)
@@ -112,7 +114,7 @@ class BalePaymentService:
         title: str,
         description: str,
         amount: int,
-        platform: str = "bale",
+        platform: str | None = None,
         discount_amount: int = 0,
     ) -> Payment:
         """Create a pending :class:`Payment` row (no API call yet).
@@ -129,6 +131,7 @@ class BalePaymentService:
         Returns:
             The created :class:`Payment`.
         """
+        platform = platform or default_platform()
         return Payment.objects.create(
             platform=platform,
             user_id=str(user_id),
@@ -311,8 +314,9 @@ class BalePaymentService:
         return data
 
     @staticmethod
-    def pending_for(user_id: str, platform: str = "bale") -> Payment | None:
+    def pending_for(user_id: str, platform: str | None = None) -> Payment | None:
         """Return the user's latest pending invoice (if any)."""
+        platform = platform or default_platform()
         return (
             Payment.objects.filter(
                 user_id=str(user_id), platform=platform, status=InvoiceStatus.PENDING
@@ -322,8 +326,9 @@ class BalePaymentService:
         )
 
     @staticmethod
-    def history(user_id: str, platform: str = "bale", limit: int = 10) -> list[Payment]:
+    def history(user_id: str, platform: str | None = None, limit: int = 10) -> list[Payment]:
         """Return the user's most recent payments (newest first)."""
+        platform = platform or default_platform()
         return list(
             Payment.objects.filter(user_id=str(user_id), platform=platform).order_by("-created_at")[
                 :limit

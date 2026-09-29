@@ -9,6 +9,8 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 
+from apps.core.permissions import default_platform
+
 from .models import Discount, Exemption, Plan, Subscription
 
 logger = logging.getLogger(__name__)
@@ -166,7 +168,7 @@ class SubscriptionService:
         return discount
 
     @staticmethod
-    def is_exempt(*, user_id: str, plan_code: str = "", platform: str = "bale") -> bool:
+    def is_exempt(*, user_id: str, plan_code: str = "", platform: str | None = None) -> bool:
         """Return whether a user is exempt from paying for a plan.
 
         Args:
@@ -174,6 +176,7 @@ class SubscriptionService:
             plan_code: Plan code (empty = any plan).
             platform: Platform name.
         """
+        platform = platform or default_platform()
         qs = Exemption.objects.filter(user_id=str(user_id), platform=platform, is_active=True)
         return qs.filter(plan_code__in=["", plan_code]).exists()
 
@@ -217,7 +220,7 @@ class SubscriptionService:
         *,
         user_id: str,
         plan: Plan,
-        platform: str = "bale",
+        platform: str | None = None,
         source: str = "manual",
         payment=None,
         extend: bool = True,
@@ -236,6 +239,7 @@ class SubscriptionService:
         Returns:
             The created/updated :class:`Subscription`.
         """
+        platform = platform or default_platform()
         subscription, _ = Subscription.objects.get_or_create(
             platform=platform,
             user_id=str(user_id),
@@ -289,25 +293,28 @@ class SubscriptionService:
         )
 
     @staticmethod
-    def get(*, user_id: str, platform: str = "bale") -> Subscription | None:
+    def get(*, user_id: str, platform: str | None = None) -> Subscription | None:
         """Return a user's subscription row (or ``None``)."""
+        platform = platform or default_platform()
         return Subscription.objects.filter(platform=platform, user_id=str(user_id)).first()
 
     @staticmethod
-    def current(*, user_id: str, platform: str = "bale") -> Subscription | None:
+    def current(*, user_id: str, platform: str | None = None) -> Subscription | None:
         """Return the user's subscription only when it is currently valid."""
+        platform = platform or default_platform()
         subscription = SubscriptionService.get(user_id=user_id, platform=platform)
         if subscription is not None and subscription.is_valid:
             return subscription
         return None
 
     @staticmethod
-    def cancel(*, user_id: str, platform: str = "bale") -> bool:
+    def cancel(*, user_id: str, platform: str | None = None) -> bool:
         """Cancel a user's subscription.
 
         Returns:
             ``True`` when a subscription was cancelled.
         """
+        platform = platform or default_platform()
         subscription = SubscriptionService.get(user_id=user_id, platform=platform)
         if subscription is None:
             return False
@@ -315,12 +322,13 @@ class SubscriptionService:
         return True
 
     @staticmethod
-    def toggle(*, user_id: str, platform: str = "bale") -> bool | None:
+    def toggle(*, user_id: str, platform: str | None = None) -> bool | None:
         """Flip a subscription between active and inactive (admin action).
 
         Returns:
             The new active state, or ``None`` when the user has no subscription.
         """
+        platform = platform or default_platform()
         subscription = SubscriptionService.get(user_id=user_id, platform=platform)
         if subscription is None:
             return None
@@ -329,7 +337,7 @@ class SubscriptionService:
         return subscription.is_active
 
     @staticmethod
-    def grant_free(*, user_id: str, platform: str = "bale", days: int = 30) -> Subscription:
+    def grant_free(*, user_id: str, platform: str | None = None, days: int = 30) -> Subscription:
         """Grant the free plan to a user (used by admins).
 
         Args:
@@ -343,6 +351,7 @@ class SubscriptionService:
         Raises:
             SubscriptionError: If the free plan is not seeded.
         """
+        platform = platform or default_platform()
         plan = (
             Plan.objects.filter(code="free").first() or Plan.objects.filter(is_default=True).first()
         )

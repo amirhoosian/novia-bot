@@ -151,3 +151,59 @@ if something creates them (nothing in v1 does — `ChatMessage` stores `platform
 .venv/bin/ruff check .               # All checks passed
 .venv/bin/pytest                     # 19 passed (includes flag/routing tests)
 ```
+
+---
+
+## [DISABLED:BALE] پلتفرم بله (موقتاً غیرفعال)
+
+**وضعیت:** غیرفعال از ۱۴۰۵/۰۶/۰۷ — تلگرام پلتفرم اصلی شد.
+
+### چه چیزی غیرفعال است
+
+بله با یک پرچم محیطی خاموش شده است. **هیچ کدی حذف نشده** — کلاس
+`BaleConnector`، سرویس پرداخت `BalePaymentService`، مدل‌های `Payment` و
+`Wallet` و وب‌هوک بله همگی در پروژه هستند و کار می‌کنند.
+
+در این حالت:
+
+| رفتار | نتیجه |
+|--------|-------|
+| `POST /api/v1/bridge/webhooks/bale/` | `{"ok": true, "note": "Bale disabled — use Telegram"}` |
+| `get_connector("bale")` | خطای `PlatformConnectorError` |
+| `/start` روی بله | هیچ پاسخی داده نمی‌شود (هندلر ثبت نمی‌شود) |
+| وب‌هوک تلگرام | بدون تغییر، کار می‌کند |
+
+### چطور بله را دوباره فعال کنیم
+
+در فایل `.env` این دو خط را برگردانید:
+
+```bash
+BALE_ENABLED=true          # پیش‌فرض false است
+BALE_BOT_TOKEN=...         # توکن ربات از @BotFather
+```
+
+سپس وب‌هوک را دوباره ثبت کنید:
+
+```bash
+python manage.py register_webhook https://your-domain.com
+```
+
+اگر پرچم پیش‌فرض پلتفرم را هم لازم دارید:
+
+```bash
+ACTIVE_PLATFORM=bale
+```
+
+و اگر می‌خواهید ربات فقط روی بله کار کند، تلگرام را هم خاموش کنید:
+
+```bash
+TELEGRAM_ENABLED=false
+```
+
+### چرا غیرفعال شد؟
+
+- پرداخت کیف پول بله برای کاربران ایرانی در دسترس نبود؛
+- پرداخت دستی کارت‌به‌کارت جایگزین شد (`PaymentRequest` + تأیید مدیر).
+
+> توجه: پرچم `FEATURE_TELEGRAM_RUBIKA` فقط مربوط به **روبیکا** است و روی بله
+> اثری ندارد. بله از طریق `BALE_ENABLED` کنترل می‌شود.

@@ -18,6 +18,12 @@ from apps.subscriptions.services import SubscriptionError, SubscriptionService
 pytestmark = pytest.mark.django_db
 
 
+@pytest.fixture(autouse=True)
+def bale_as_active_platform(monkeypatch):
+    """These tests drive the Bale handler, so the active platform must be bale."""
+    monkeypatch.setenv("ACTIVE_PLATFORM", "bale")
+
+
 @pytest.fixture
 def connector() -> MagicMock:
     """A fake Bale connector that records calls instead of hitting the network."""

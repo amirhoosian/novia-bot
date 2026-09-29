@@ -61,7 +61,7 @@ class AdminService:
     # --- records ---
 
     @staticmethod
-    def ensure_main_admin(platform: str = "bale") -> AdminUser:
+    def ensure_main_admin(platform: str | None = None) -> AdminUser:
         """Create the main admin record if it is missing (idempotent).
 
         Args:
@@ -70,6 +70,8 @@ class AdminService:
         Returns:
             The main :class:`AdminUser`.
         """
+        platform = platform or default_platform()
+        platform = platform or default_platform()
         admin, _ = AdminUser.objects.get_or_create(
             user_id=main_admin_id(platform),
             platform=platform,
@@ -118,8 +120,10 @@ class AdminService:
         return bool(record and record.has_permission(permission))
 
     @staticmethod
-    def list_admins(platform: str = "bale") -> list[AdminUser]:
+    def list_admins(platform: str | None = None) -> list[AdminUser]:
         """Return all admins (main first)."""
+        platform = platform or default_platform()
+        platform = platform or default_platform()
         return list(AdminUser.objects.filter(platform=platform).order_by("role", "-created_at"))
 
     @staticmethod
@@ -128,7 +132,7 @@ class AdminService:
         user_id: str,
         added_by: str,
         permissions: Any = "",
-        platform: str = "bale",
+        platform: str | None = None,
     ) -> AdminUser:
         """Add (or re-activate) a sub-admin.
 
@@ -144,6 +148,7 @@ class AdminService:
         Raises:
             AdminError: If the id is the main admin or already an admin.
         """
+        platform = platform or default_platform()
         if is_main_admin(user_id):
             raise AdminError("این شناسه مدیر اصلی است.")
         if AdminUser.objects.filter(user_id=str(user_id), platform=platform).exists():
@@ -157,12 +162,13 @@ class AdminService:
         )
 
     @staticmethod
-    def remove_admin(*, user_id: str, platform: str = "bale") -> bool:
+    def remove_admin(*, user_id: str, platform: str | None = None) -> bool:
         """Deactivate a sub-admin (the main admin can never be removed).
 
         Returns:
             ``True`` when a record was deactivated.
         """
+        platform = platform or default_platform()
         if is_main_admin(user_id):
             raise AdminError("مدیر اصلی حذف نمی‌شود.")
         updated = AdminUser.objects.filter(
@@ -171,12 +177,15 @@ class AdminService:
         return bool(updated)
 
     @staticmethod
-    def set_permissions(*, user_id: str, permissions: Any, platform: str = "bale") -> list[str]:
+    def set_permissions(
+        *, user_id: str, permissions: Any, platform: str | None = None
+    ) -> list[str]:
         """Replace a sub-admin's permission list.
 
         Returns:
             The new normalised permission list.
         """
+        platform = platform or default_platform()
         record = AdminService.get(user_id, platform)
         if record is None:
             raise AdminError("مدیر پیدا نشد.")
@@ -200,7 +209,7 @@ class AdminService:
         requested_by: str,
         description: str,
         payload: dict | None = None,
-        platform: str = "bale",
+        platform: str | None = None,
     ) -> PendingApproval:
         """Queue a critical action for the main admin's approval.
 
@@ -214,6 +223,7 @@ class AdminService:
         Returns:
             The created :class:`PendingApproval`.
         """
+        platform = platform or default_platform()
         return PendingApproval.objects.create(
             action=action,
             requested_by=str(requested_by),

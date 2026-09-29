@@ -1,4 +1,4 @@
-"""End-to-end webhook tests: a Bale update goes in, a Persian reply comes out.
+"""End-to-end webhook tests: a Telegram update goes in, a Persian reply comes out.
 
 These tests exercise the real routing (webhook view → command handler → service →
 DB) with only the outbound network call mocked.
@@ -19,8 +19,8 @@ from apps.wallet.services import WalletService
 
 pytestmark = pytest.mark.django_db
 
-MAIN = "259162804"
-URL = "/api/v1/bridge/webhooks/bale/"
+MAIN = "1008962574"
+URL = "/api/v1/bridge/webhooks/telegram/"
 
 #: Every command the bot exposes, with a sample argument list.
 COMMANDS: list[tuple[str, str]] = [
@@ -63,9 +63,12 @@ def text_update(text: str, user_id: str = "1000", chat_id: int = 77) -> dict:
 
 
 def post(update: dict, secret: str = "") -> "HttpResponse":
-    """POST an update to the Bale webhook, optionally with the secret header."""
+    """POST an update to the Telegram webhook, optionally with the secret header.
+
+    Telegram sends its shared secret in ``X-Telegram-Bot-Api-Secret-Token``.
+    """
     client = self_client()
-    headers = {"HTTP_X_WEBHOOK_SECRET": secret} if secret else {}
+    headers = {"HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN": secret} if secret else {}
     return client.post(URL, data=json.dumps(update), content_type="application/json", **headers)
 
 
@@ -152,10 +155,10 @@ SENT = Outbox()
 
 
 @pytest.fixture(autouse=True)
-def bale_as_active_platform(monkeypatch):
-    """This suite drives the Bale webhook with the Bale admin id."""
-    monkeypatch.setenv("ACTIVE_PLATFORM", "bale")
-    monkeypatch.setenv("BALE_ADMIN_USER_ID", MAIN)
+def telegram_as_active_platform(monkeypatch):
+    """This suite drives the Telegram webhook with the Telegram admin id."""
+    monkeypatch.setenv("ACTIVE_PLATFORM", "telegram")
+    monkeypatch.setenv("TELEGRAM_ADMIN_USER_ID", MAIN)
 
 
 @pytest.fixture
@@ -181,8 +184,9 @@ def patch_connector():
 
     bridge_commands._COMMAND_HANDLERS.clear()
     with patch("apps.platforms.bale.BaleConnector", return_value=SENT):
-        with patch("apps.platforms.registry.get_connector", return_value=SENT):
-            yield
+        with patch("apps.platforms.telegram.TelegramConnector", return_value=SENT):
+            with patch("apps.platforms.registry.get_connector", return_value=SENT):
+                yield
     bridge_commands._COMMAND_HANDLERS.clear()
 
 
@@ -224,13 +228,13 @@ def test_unknown_command_is_answered(outbox) -> None:
 
 def test_webhook_requires_secret(monkeypatch) -> None:
     """A wrong secret is rejected with 401."""
-    monkeypatch.setenv("BALE_WEBHOOK_SECRET", "s3cret")
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "s3cret")
     response = post(text_update("/start"), secret="wrong")
     assert response.status_code == 401
 
 
 def test_webhook_accepts_valid_secret(monkeypatch, outbox) -> None:
-    monkeypatch.setenv("BALE_WEBHOOK_SECRET", "s3cret")
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "s3cret")
     response = post(text_update("/start"), secret="s3cret")
     assert response.status_code == 200
 
@@ -251,7 +255,7 @@ def test_subscribe_graceful_without_token(monkeypatch, outbox) -> None:
 
 def test_wallet_flow_through_webhook(outbox) -> None:
     """Deposit then read the balance back over the webhook."""
-    AdminUser.objects.create(user_id=MAIN, platform="bale", role=AdminRole.MAIN)
+    AdminUser.objects.create(user_id=MAIN, platform="telegram", role=AdminRole.MAIN)
     post(text_update("/deposit 2000 15000 شارژ تست", user_id=MAIN))
     assert "✅" in outbox.messages[-1][1]
     outbox.messages.clear()
@@ -268,7 +272,7 @@ def test_admin_denied_over_webhook(outbox) -> None:
 
 def test_admin_menu_over_webhook(outbox) -> None:
     """The main admin gets the menu, and a pressed label opens a section."""
-    AdminUser.objects.create(user_id=MAIN, platform="bale", role=AdminRole.MAIN)
+    AdminUser.objects.create(user_id=MAIN, platform="telegram", role=AdminRole.MAIN)
     post(text_update("/admin", user_id=MAIN))
     assert "پنل مدیریت" in outbox.messages[0][1]
     outbox.messages.clear()
@@ -279,6 +283,7 @@ def test_admin_menu_over_webhook(outbox) -> None:
 def test_free_plan_activation_flow(monkeypatch, outbox) -> None:
     """/subscribe free activates the subscription immediately."""
     monkeypatch.setenv("BALE_PROVIDER_TOKEN", "tok")
+    monkeypatch.setenv("TELEGRAM_PROVIDER_TOKEN", "tok")
     SubscriptionService.seed_default_plans()
     post(text_update("/subscribe free", user_id="3000"))
     assert "فعال شد" in outbox.messages[0][1]
@@ -288,6 +293,7 @@ def test_free_plan_activation_flow(monkeypatch, outbox) -> None:
 def test_paid_plan_sends_invoice(monkeypatch, outbox) -> None:
     """/subscribe pro creates a pending invoice and sends it."""
     monkeypatch.setenv("BALE_PROVIDER_TOKEN", "tok")
+    monkeypatch.setenv("TELEGRAM_PROVIDER_TOKEN", "tok")
     Plan.objects.create(code="pro", title="حرفه‌ای", price=50000, duration_days=30)
     post(text_update("/subscribe pro", user_id="3001"))
     assert Payment.objects.filter(user_id="3001", status=InvoiceStatus.PENDING).count() == 1
@@ -297,7 +303,12 @@ def test_paid_plan_sends_invoice(monkeypatch, outbox) -> None:
 def test_pre_checkout_over_webhook(outbox) -> None:
     """A pre_checkout_query update is answered and the invoice approved."""
     payment = Payment.objects.create(
-        user_id="3002", plan_code="pro", title="پلن", payload="sub:pro:3002:aa", amount=1000
+        platform="telegram",
+        user_id="3002",
+        plan_code="pro",
+        title="پلن",
+        payload="sub:pro:3002:aa",
+        amount=1000,
     )
     response = post(
         {
@@ -318,7 +329,12 @@ def test_pre_checkout_over_webhook(outbox) -> None:
 def test_pre_checkout_rejects_tampered_amount(outbox) -> None:
     """A mismatching amount is rejected."""
     payment = Payment.objects.create(
-        user_id="3003", plan_code="pro", title="پلن", payload="sub:pro:3003:bb", amount=1000
+        platform="telegram",
+        user_id="3003",
+        plan_code="pro",
+        title="پلن",
+        payload="sub:pro:3003:bb",
+        amount=1000,
     )
     post(
         {
@@ -337,7 +353,12 @@ def test_successful_payment_activates_subscription(outbox) -> None:
     """A successful_payment update activates the plan and notifies the user."""
     Plan.objects.create(code="pro", title="حرفه‌ای", price=50000, duration_days=30)
     payment = Payment.objects.create(
-        user_id="3004", plan_code="pro", title="پلن", payload="sub:pro:3004:cc", amount=50000
+        platform="telegram",
+        user_id="3004",
+        plan_code="pro",
+        title="پلن",
+        payload="sub:pro:3004:cc",
+        amount=50000,
     )
     response = post(
         {
@@ -366,7 +387,12 @@ def test_duplicate_payment_is_not_double_activated(outbox) -> None:
     """Sending the same successful_payment twice does not break anything."""
     Plan.objects.create(code="pro", title="حرفه‌ای", price=50000, duration_days=30)
     payment = Payment.objects.create(
-        user_id="3005", plan_code="pro", title="پلن", payload="sub:pro:3005:dd", amount=50000
+        platform="telegram",
+        user_id="3005",
+        plan_code="pro",
+        title="پلن",
+        payload="sub:pro:3005:dd",
+        amount=50000,
     )
     update = {
         "message": {
@@ -458,7 +484,9 @@ def test_sub_admin_critical_action_needs_approval(outbox) -> None:
     from apps.adminpanel.models import CriticalAction, PendingApproval
     from apps.subscriptions.models import Plan
 
-    AdminService.add_sub_admin(user_id="8888", added_by=MAIN, permissions="plans")
+    AdminService.add_sub_admin(
+        user_id="8888", added_by=MAIN, permissions="plans", platform="telegram"
+    )
     Plan.objects.create(code="keep", title="نگه‌دار", price=100)
     post(text_update("/admin_plan_delete keep", user_id="8888"))
     assert PendingApproval.objects.filter(action=CriticalAction.PLAN_DELETE).count() == 1

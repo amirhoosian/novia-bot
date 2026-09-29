@@ -458,10 +458,24 @@ class TelegramWebhookAPIView(BasePlatformWebhookAPIView):
 
 
 class BaleWebhookAPIView(BasePlatformWebhookAPIView):
-    """Bale-specific webhook handler with command support."""
+    """Bale webhook handler.
+
+    Bale is **temporarily disabled** (``BALE_ENABLED=false``): the endpoint stays
+    registered and the handler below is untouched, it just answers with a short
+    notice instead of processing updates. Set ``BALE_ENABLED=true`` to bring the
+    platform back — no code change required.
+    """
 
     source_platform = "bale"
     secret_env_name = "BALE_WEBHOOK_SECRET"
+
+    def post(self, request, *args, **kwargs):
+        """Refuse politely while Bale is disabled, otherwise handle normally."""
+        from apps.core.permissions import platform_enabled
+
+        if not platform_enabled("bale"):
+            return Response({"ok": True, "note": "Bale disabled — use Telegram"}, status=200)
+        return self._post(request, *args, **kwargs)
 
 
 class RubikaWebhookAPIView(BasePlatformWebhookAPIView):

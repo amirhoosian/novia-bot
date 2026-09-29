@@ -61,7 +61,7 @@ def patch_connector():
     from apps.bridge import commands as bridge_commands
 
     bridge_commands._COMMAND_HANDLERS.clear()
-    with patch("apps.platforms.bale.BaleConnector", return_value=SENT):
+    with patch("apps.platforms.telegram.TelegramConnector", return_value=SENT):
         with patch("apps.platforms.registry.get_connector", return_value=SENT):
             yield
     bridge_commands._COMMAND_HANDLERS.clear()
@@ -122,7 +122,7 @@ def test_action_button_runs_the_matching_command(outbox) -> None:
     from apps.files.commands import PendingActionStore
 
     post(callback_update("act:f:upper"))
-    assert PendingActionStore.get("bale", "1000") is not None
+    assert PendingActionStore.get("telegram", "1000") is not None
     assert any("متن خود را بفرستید" in text for _, text in outbox.messages)
     PendingActionStore._store.clear()
 
@@ -157,7 +157,7 @@ def test_admin_reply_keyboard_is_untouched(outbox) -> None:
     """/admin still answers with the plain reply-keyboard menu text."""
     from apps.adminpanel.models import AdminRole, AdminUser
 
-    AdminUser.objects.create(user_id="259162804", platform="bale", role=AdminRole.MAIN)
-    post(text_update("/admin", user_id="259162804", chat_id=259162804))
+    AdminUser.objects.create(user_id="1008962574", platform="telegram", role=AdminRole.MAIN)
+    post(text_update("/admin", user_id="1008962574", chat_id=1008962574))
     assert any("پنل مدیریت" in text for _, text in outbox.messages)
     assert not outbox.markups, "the admin menu must not use an inline keyboard"

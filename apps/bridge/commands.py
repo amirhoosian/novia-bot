@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 
 from apps.core.decorators import feature_ready
+from apps.core.permissions import platform_enabled
 from config.feature_flags import FEATURE_FLAGS
 
 from . import keyboards as kb
@@ -805,7 +806,9 @@ def get_command_handler(platform: str) -> CommandHandler | None:
     """Get command handler for a platform."""
     if not _COMMAND_HANDLERS:
         # Initialize handlers on first use
-        register_command_handler(BaleCommandHandler())
+        # [DISABLED:BALE] Re-enable: BALE_ENABLED=true
+        if platform_enabled("bale"):
+            register_command_handler(BaleCommandHandler())
         # Telegram is the primary platform and has its own flag, so enabling it
         # never drags the (still stubbed) Rubika handler in with it.
         if FEATURE_FLAGS.get("TELEGRAM", False):

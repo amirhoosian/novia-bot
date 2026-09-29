@@ -33,6 +33,23 @@ ALL_PERMISSIONS: tuple[str, ...] = (
 )
 
 
+def platform_enabled(platform: str) -> bool:
+    """Return whether a platform is switched on.
+
+    Bale is disabled by setting ``BALE_ENABLED=false`` (the code stays in the
+    tree so it can be switched back on at any time).
+
+    Args:
+        platform: Platform name.
+
+    Returns:
+        ``True`` when the platform may serve traffic.
+    """
+    name = (platform or "").strip().lower()
+    raw = os.getenv(f"{name.upper()}_ENABLED", "true")
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
 def default_platform() -> str:
     """Return the platform the bot is currently running on.
 

@@ -12,6 +12,8 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
+from apps.core.permissions import default_platform
+
 from .models import TransactionType, Wallet, WalletTransaction
 
 
@@ -23,7 +25,7 @@ class WalletService:
     """Stateless service for wallet operations."""
 
     @staticmethod
-    def get_wallet(*, user_id: str, platform: str = "bale") -> Wallet:
+    def get_wallet(*, user_id: str, platform: str | None = None) -> Wallet:
         """Return (creating if needed) the wallet of a user.
 
         Args:
@@ -33,14 +35,16 @@ class WalletService:
         Returns:
             The user's :class:`Wallet`.
         """
+        platform = platform or default_platform()
         wallet, _ = Wallet.objects.get_or_create(
             user_id=str(user_id), platform=platform, defaults={"currency": "IRR"}
         )
         return wallet
 
     @staticmethod
-    def balance_of(*, user_id: str, platform: str = "bale") -> int:
+    def balance_of(*, user_id: str, platform: str | None = None) -> int:
         """Return the current balance, creating an empty wallet if needed."""
+        platform = platform or default_platform()
         return WalletService.get_wallet(user_id=user_id, platform=platform).balance
 
     @staticmethod
@@ -89,7 +93,7 @@ class WalletService:
         *,
         user_id: str,
         amount: int | str,
-        platform: str = "bale",
+        platform: str | None = None,
         description: str = "واریز",
         performed_by: str = "system",
     ) -> WalletTransaction:
@@ -108,6 +112,7 @@ class WalletService:
         Raises:
             WalletError: If ``amount`` is not a positive number.
         """
+        platform = platform or default_platform()
         value = WalletService._to_amount(amount, allow_negative=False)
         wallet = WalletService.get_wallet(user_id=user_id, platform=platform)
         return WalletService._apply(
@@ -123,7 +128,7 @@ class WalletService:
         *,
         user_id: str,
         amount: int | str,
-        platform: str = "bale",
+        platform: str | None = None,
         description: str = "برداشت",
         performed_by: str = "system",
     ) -> WalletTransaction:
@@ -142,6 +147,7 @@ class WalletService:
         Raises:
             WalletError: If the amount is invalid or the balance is insufficient.
         """
+        platform = platform or default_platform()
         value = -WalletService._to_amount(amount, allow_negative=False)
         wallet = WalletService.get_wallet(user_id=user_id, platform=platform)
         return WalletService._apply(
@@ -157,7 +163,7 @@ class WalletService:
         *,
         user_id: str,
         amount: int | str,
-        platform: str = "bale",
+        platform: str | None = None,
         description: str = "اصلاح دستی توسط مدیر",
         performed_by: str = "system",
     ) -> WalletTransaction:
@@ -173,6 +179,7 @@ class WalletService:
         Returns:
             The created :class:`WalletTransaction`.
         """
+        platform = platform or default_platform()
         value = WalletService._to_amount(amount, allow_negative=True, allow_zero=True)
         wallet = WalletService.get_wallet(user_id=user_id, platform=platform)
         return WalletService._apply(
@@ -212,7 +219,7 @@ class WalletService:
 
     @staticmethod
     def history(
-        *, user_id: str, platform: str = "bale", limit: int = 10
+        *, user_id: str, platform: str | None = None, limit: int = 10
     ) -> list[WalletTransaction]:
         """Return the most recent wallet transactions (newest first).
 
@@ -224,6 +231,7 @@ class WalletService:
         Returns:
             A list of :class:`WalletTransaction` (empty when the user has no wallet).
         """
+        platform = platform or default_platform()
         wallet = Wallet.objects.filter(user_id=str(user_id), platform=platform).first()
         if wallet is None:
             return []

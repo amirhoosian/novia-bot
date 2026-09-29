@@ -134,7 +134,9 @@ def run(platform: str, box: Outbox, text: str, user: str = ""):
 
 @pytest.fixture(autouse=True)
 def platform_env(monkeypatch):
-    """Both admin ids configured so either platform can be exercised."""
+    """Enable both platforms: parity is meaningless if one is switched off."""
+    monkeypatch.setenv("BALE_ENABLED", "true")
+    monkeypatch.setenv("TELEGRAM_ENABLED", "true")
     monkeypatch.setenv("BALE_ADMIN_USER_ID", ADMIN[BALE])
     monkeypatch.setenv("TELEGRAM_ADMIN_USER_ID", ADMIN[TELEGRAM])
     monkeypatch.setenv("AI_API_KEY", "")

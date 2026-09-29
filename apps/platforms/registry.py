@@ -1,3 +1,4 @@
+from apps.core.permissions import platform_enabled
 from config.feature_flags import FEATURE_FLAGS
 
 from .bale import BaleConnector
@@ -19,6 +20,15 @@ def get_connector(platform: str) -> PlatformConnector:
         PlatformConnectorError: If the platform is unknown or currently disabled.
     """
     normalized = platform.strip().lower()
+
+    # [DISABLED:BALE] A platform can be switched off without touching its code.
+    # Re-enable: BALE_ENABLED=true
+    if not platform_enabled(normalized):
+        raise PlatformConnectorError(
+            f"Platform '{normalized}' is currently disabled (set "
+            f"{normalized.upper()}_ENABLED=true to enable it)."
+        )
+
     mapping: dict[str, type[PlatformConnector]] = {"bale": BaleConnector}
     # [DISABLED:TELEGRAM_RUBIKA] Connector classes stay in the codebase but are not
     # reachable while the flag is off. Re-enable: FEATURE_TELEGRAM_RUBIKA=true
