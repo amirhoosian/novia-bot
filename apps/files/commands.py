@@ -257,6 +257,7 @@ def handle_document(handler: CommandHandler, chat_id: str, user_id: str, documen
     filename = str(document.get("file_name") or "file")
     if not file_ref:
         return False
+    handler.send_message(chat_id, "⏳ در حال پردازش فایل...")
     try:
         data, real_name, mime_type = _download(handler, file_ref)
     except FileToolError as exc:
@@ -303,16 +304,19 @@ def handle_document(handler: CommandHandler, chat_id: str, user_id: str, documen
         handler.send_message(chat_id, f"⚠️ خطا در پردازش فایل: {exc}")
         return True
 
-    save_result(
-        user_id=user_id,
-        platform=handler.platform_name,
-        file_ref=file_ref,
-        filename=real_name or filename,
-        mime_type=mime_type,
-        size=len(data),
-        action=action,
-        result=result,
-    )
+    try:
+        save_result(
+            user_id=user_id,
+            platform=handler.platform_name,
+            file_ref=file_ref,
+            filename=real_name or filename,
+            mime_type=mime_type,
+            size=len(data),
+            action=action,
+            result=result,
+        )
+    except Exception:  # pragma: no cover - DB write must not lose the result
+        logger.exception("Could not save UploadedFile row")
     if result.data:
         _send_binary(handler, chat_id, result, real_name or filename)
     elif result.text:

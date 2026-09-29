@@ -258,7 +258,8 @@ class TestFileCommands:
 
         with patch("apps.files.commands._download", return_value=(b"hi", "a.txt", "text/plain")):
             assert handle_document(handler, "1", "2", {"file_id": "f1"}) is True
-        assert "دریافت شد" in sent[0]
+        assert "در حال پردازش" in sent[0]
+        assert "دریافت شد" in sent[1]
         assert UploadedFile.objects.filter(user_id="2").count() == 1
 
     def test_document_runs_pending_action(self) -> None:

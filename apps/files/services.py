@@ -12,6 +12,8 @@ import re
 import zlib
 from dataclasses import dataclass, field
 
+from PIL import Image
+
 
 class FileToolError(Exception):
     """Raised when a file operation fails (bad input or missing dependency)."""
@@ -358,8 +360,23 @@ def split_pdf(data: bytes, every: int = 1) -> FileResult:
     )
 
 
-def compress_pdf(data: bytes) -> FileResult:
-    """Compress a PDF with ``pikepdf`` (object streams + image downsampling)."""
+def compress_pdf(data: bytes, max_image_dimension: int = 1200, jpeg_quality: int = 70) -> FileResult:
+    """Compress a PDF with ``pikepdf`` — downsamples images and re-encodes streams.
+
+    Images stored as ASCII85+JPEG (the common reportlab output) are decoded,
+    downscaled with Pillow, re-encoded as JPEG, and written back into the PDF.
+
+    Args:
+        data: Raw PDF bytes.
+        max_image_dimension: Maximum width/height for images (larger ones are scaled down).
+        jpeg_quality: JPEG quality for re-encoded images (1–100).
+
+    Returns:
+        A :class:`FileResult` with the compressed PDF bytes.
+
+    Raises:
+        FileToolError: If ``pikepdf`` is missing or the PDF cannot be processed.
+    """
     try:
         import pikepdf
     except ImportError as exc:  # pragma: no cover - dependency missing
@@ -367,6 +384,21 @@ def compress_pdf(data: bytes) -> FileResult:
     buffer = io.BytesIO()
     try:
         with pikepdf.open(io.BytesIO(data)) as pdf:
+            for page in pdf.pages:
+                for image_name in page.get_images():
+                    xobj = page["/Resources"]["/XObject"][image_name]
+                    try:
+                        raw = xobj.read_raw_bytes()
+                        jpeg_bytes = _decode_ascii85_jpeg(raw)
+                        if jpeg_bytes is None:
+                            continue
+                        pil_image = Image.open(io.BytesIO(jpeg_bytes))
+                        pil_image = _downscale(pil_image, max_image_dimension)
+                        new_bytes = _to_jpeg_bytes(pil_image, jpeg_quality)
+                        if new_bytes:
+                            xobj.write(new_bytes)
+                    except Exception:  # noqa: BLE001 - skip unprocessable images
+                        continue
             pdf.save(
                 buffer,
                 compress_streams=True,
@@ -380,9 +412,64 @@ def compress_pdf(data: bytes) -> FileResult:
         data=out,
         filename="compressed.pdf",
         mime_type="application/pdf",
-        summary=f"🗜 فایل فشرده شد: {len(data):,} → {len(out):,} بایه ({saving}٪ کاهش).",
+        summary=f"🗜 فایل فشرده شد: {len(data):,} → {len(out):,} بایت ({saving}٪ کاهش).",
         stats={"before": len(data), "after": len(out)},
     )
+
+
+def _decode_ascii85_jpeg(raw: bytes) -> bytes | None:
+    """Decode ASCII85-encoded JPEG bytes from a pikepdf stream.
+
+    Args:
+        raw: Raw stream bytes (ASCII85 + DCTDecode).
+
+    Returns:
+        Decoded JPEG bytes, or ``None`` when the format is not ASCII85.
+    """
+    import base64
+
+    try:
+        return base64.a85decode(raw, adobe=True)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _downscale(image: object, max_dimension: int) -> object:
+    """Scale an image down so neither side exceeds ``max_dimension``.
+
+    Args:
+        image: Pillow image.
+        max_dimension: Maximum width/height.
+
+    Returns:
+        The (possibly resized) image.
+    """
+    width, height = image.size  # type: ignore[attr-defined]
+    if width <= max_dimension and height <= max_dimension:
+        return image
+    ratio = min(max_dimension / width, max_dimension / height)
+    new_size = (int(width * ratio), int(height * ratio))
+    return image.resize(new_size)  # type: ignore[attr-defined]
+
+
+def _to_jpeg_bytes(image: object, quality: int) -> bytes | None:
+    """Re-encode a Pillow image as JPEG bytes.
+
+    Args:
+        image: Pillow image.
+        quality: JPEG quality (1–100).
+
+    Returns:
+        JPEG bytes, or ``None`` on failure.
+    """
+    try:
+        if image.mode not in {"RGB", "L"}:  # type: ignore[attr-defined]
+            image = image.convert("RGB")  # type: ignore[attr-defined]
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=quality)  # type: ignore[attr-defined]
+        return buffer.getvalue()
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def ocr_image(data: bytes, language: str = "fas+eng") -> FileResult:

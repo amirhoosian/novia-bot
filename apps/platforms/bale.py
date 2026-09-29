@@ -188,6 +188,34 @@ class BaleConnector(PlatformConnector):
         """
         return self._send_with_markup(chat_id, text, build_inline_markup(buttons))
 
+    def send_webapp_button(
+        self, chat_id: str, text: str, label: str, webapp_url: str
+    ) -> dict:
+        """Send a message with a Bale Mini App (WebApp) button.
+
+        Bale supports ``web_app`` inside ``InlineKeyboardButton``, similar to
+        Telegram. When the user taps the button, Bale opens the given URL in an
+        in-app browser and can pass user data back via a custom protocol.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text shown above the button.
+            label: Button label (e.g. "🚀 باز کردن مینی اپ").
+            webapp_url: HTTPS URL of the Mini App.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._send_with_markup(
+            chat_id,
+            text,
+            {
+                "inline_keyboard": [
+                    [{"text": label, "web_app": {"url": webapp_url}}]
+                ]
+            },
+        )
+
     def send_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
         """Send a text message with a ready-made ``reply_markup``.
 
