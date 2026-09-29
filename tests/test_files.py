@@ -86,6 +86,21 @@ class _StubConnector:
         return PlatformFile(content=b"hi", filename="a.txt", mime_type="text/plain")
 
 
+def dim_photo(size: tuple[int, int] = (420, 160)) -> bytes:
+    """A low-resolution, low-contrast image (worst case in the wild)."""
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+
+    image = Image.new("L", size, 70)
+    draw = ImageDraw.Draw(image)
+    for index in range(3):
+        draw.text((15, 20 + index * 40), "text", fill=120)
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def progress_says(stub, needle: str) -> bool:
     """Return whether a text was delivered on any progress channel.
 
@@ -709,25 +724,10 @@ class TestResultCache:
 class TestOcrPreprocessing:
     """Photos of blackboards/pages need preparing before Tesseract."""
 
-    @staticmethod
-    def _dim_photo(size: tuple[int, int] = (420, 160)) -> bytes:
-        """A low-resolution, low-contrast image (worst case in the wild)."""
-        from io import BytesIO
-
-        from PIL import Image, ImageDraw
-
-        image = Image.new("L", size, 70)
-        draw = ImageDraw.Draw(image)
-        for index in range(3):
-            draw.text((15, 20 + index * 40), "text", fill=120)
-        buffer = BytesIO()
-        image.save(buffer, format="PNG")
-        return buffer.getvalue()
-
     def test_small_images_are_upscaled(self) -> None:
         from apps.files.services import _prepare_base_image
 
-        prepared = _prepare_base_image(self._dim_photo())
+        prepared = _prepare_base_image(dim_photo())
         assert max(prepared.size) >= 1000
 
     def test_large_images_are_not_upscaled(self) -> None:
@@ -745,7 +745,7 @@ class TestOcrPreprocessing:
     def test_contrast_is_stretched(self) -> None:
         from apps.files.services import _prepare_base_image
 
-        prepared = _prepare_base_image(self._dim_photo())
+        prepared = _prepare_base_image(dim_photo())
         extrema = prepared.getextrema()
         # autocontrast pushes the range out instead of keeping 70..120.
         assert extrema[1] - extrema[0] > 20
@@ -753,7 +753,7 @@ class TestOcrPreprocessing:
     def test_variants_are_produced(self) -> None:
         from apps.files.services import _ocr_variants, _prepare_base_image
 
-        variants = _ocr_variants(_prepare_base_image(self._dim_photo()))
+        variants = _ocr_variants(_prepare_base_image(dim_photo()))
         names = [name for name, _ in variants]
         assert "enhanced" in names
         assert len(variants) >= 2
@@ -785,7 +785,7 @@ class TestOcrPreprocessing:
             return "سلام دنیا\nپایتون خوب است"
 
         with patch("pytesseract.image_to_string", side_effect=fake_to_string):
-            result = services.ocr_image(self._dim_photo())
+            result = services.ocr_image(dim_photo())
         assert "پایتون" in result.text
         assert result.stats["variant"] == "binarized"
 
@@ -800,7 +800,7 @@ class TestOcrPreprocessing:
             return "ok"
 
         with patch("pytesseract.image_to_string", side_effect=fake_to_string):
-            services.ocr_image(self._dim_photo())
+            services.ocr_image(dim_photo())
         assert captured, "tesseract was never called"
         assert all(max(size) >= 1000 for size in captured)
 
@@ -809,14 +809,14 @@ class TestOcrPreprocessing:
 
         with patch("pytesseract.image_to_string", side_effect=OSError("no tesseract")):
             with pytest.raises(FileToolError) as exc:
-                services.ocr_image(self._dim_photo())
+                services.ocr_image(dim_photo())
         assert "Tesseract" in str(exc.value)
 
     def test_ocr_result_reports_variant(self) -> None:
         from apps.files import services
 
         with patch("pytesseract.image_to_string", return_value="متن"):
-            result = services.ocr_image(self._dim_photo())
+            result = services.ocr_image(dim_photo())
         assert "روش" in result.summary
         assert result.stats["variant"] in {"enhanced", "binarized"}
 
@@ -973,3 +973,111 @@ class TestHeifAndOcrOptions:
         from apps.files.tools import help_text
 
         assert "/ocr fa" in help_text()
+
+
+class TestVisionFallback:
+    """Poor OCR can be rescued by a vision model — always optionally."""
+
+    def test_disabled_without_env(self, monkeypatch) -> None:
+        from apps.files.vision import is_configured
+
+        monkeypatch.delenv("AI_API_KEY", raising=False)
+        monkeypatch.delenv("AI_VISION_MODEL", raising=False)
+        assert not is_configured()
+
+    def test_requires_both_key_and_model(self, monkeypatch) -> None:
+        from apps.files.vision import is_configured
+
+        monkeypatch.setenv("AI_API_KEY", "k")
+        monkeypatch.delenv("AI_VISION_MODEL", raising=False)
+        assert not is_configured()
+        monkeypatch.setenv("AI_VISION_MODEL", "gpt-4o")
+        assert is_configured()
+
+    def test_good_ocr_does_not_call_vision(self, monkeypatch) -> None:
+        from apps.files.vision import should_try
+
+        monkeypatch.setenv("AI_API_KEY", "k")
+        monkeypatch.setenv("AI_VISION_MODEL", "gpt-4o")
+        long_text = "این یک متن نسبتاً بلند و درست است که از تایپ نوری به دست آمده است."
+        assert not should_try(long_text, 6.0, "fas+eng")
+
+    def test_empty_ocr_asks_vision(self, monkeypatch) -> None:
+        from apps.files.vision import should_try
+
+        monkeypatch.setenv("AI_API_KEY", "k")
+        monkeypatch.setenv("AI_VISION_MODEL", "gpt-4o")
+        assert should_try("", 0.0, "fas")
+
+    def test_not_configured_means_no_call(self, monkeypatch) -> None:
+        from apps.files.vision import should_try
+
+        monkeypatch.delenv("AI_API_KEY", raising=False)
+        monkeypatch.delenv("AI_VISION_MODEL", raising=False)
+        assert not should_try("", 0.0, "fas")
+
+    def test_transcribe_without_config_is_safe(self, monkeypatch) -> None:
+        from apps.files.vision import transcribe_image
+
+        monkeypatch.delenv("AI_API_KEY", raising=False)
+        monkeypatch.delenv("AI_VISION_MODEL", raising=False)
+        result = transcribe_image(b"\x00" * 32)
+        assert not result.used
+        assert result.text == ""
+
+    def test_ocr_uses_vision_when_available(self, monkeypatch) -> None:
+        """Weak OCR + configured vision -> the vision text wins."""
+        from apps.files import services
+
+        monkeypatch.setenv("AI_API_KEY", "k")
+        monkeypatch.setenv("AI_VISION_MODEL", "gpt-4o")
+        with patch("pytesseract.image_to_string", return_value=".. .."):
+            with patch(
+                "apps.files.services.transcribe_image",
+                return_value=type("R", (), {"text": "متن دست‌نویس", "used": True})(),
+            ):
+                result = services.ocr_image(dim_photo())
+        assert result.text == "متن دست‌نویس"
+        assert result.stats["source"] == "vision"
+        assert "vision" in result.summary
+
+    def test_ocr_keeps_ocr_text_when_vision_fails(self, monkeypatch) -> None:
+        """A vision failure must never lose the OCR result."""
+        from apps.files import services
+
+        monkeypatch.setenv("AI_API_KEY", "k")
+        monkeypatch.setenv("AI_VISION_MODEL", "gpt-4o")
+        with patch("pytesseract.image_to_string", return_value="متن"):
+            with patch(
+                "apps.files.services.transcribe_image",
+                return_value=type("R", (), {"text": "", "used": False})(),
+            ):
+                result = services.ocr_image(dim_photo())
+        assert result.text == "متن"
+        assert result.stats["source"] == "ocr"
+
+    def test_ocr_without_vision_env_is_unchanged(self, monkeypatch) -> None:
+        from apps.files import services
+
+        monkeypatch.delenv("AI_API_KEY", raising=False)
+        monkeypatch.delenv("AI_VISION_MODEL", raising=False)
+        with patch("pytesseract.image_to_string", return_value="متن"):
+            result = services.ocr_image(dim_photo())
+        assert result.text == "متن"
+        assert result.stats["source"] == "ocr"
+
+    def test_transcribe_sends_base64_image(self, monkeypatch) -> None:
+        from apps.files import vision
+
+        monkeypatch.setenv("AI_API_KEY", "k")
+        monkeypatch.setenv("AI_VISION_MODEL", "gpt-4o")
+        captured: list[object] = []
+
+        def fake_chat(self, messages, **kwargs):
+            captured.extend(messages)
+            return type("R", (), {"content": "ok"})()
+
+        with patch("services.ai.AIService.chat", fake_chat):
+            result = vision.transcribe_image(b"\x89PNG\r\n\x1a\n" + b"x" * 8, "a.png")
+        assert result.used and result.text == "ok"
+        assert captured, "the model was never called"

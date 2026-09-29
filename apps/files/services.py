@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 
 from PIL import Image
 
+from .vision import should_try, transcribe_image
+
 
 class FileToolError(Exception):
     """Raised when a file operation fails (bad input or missing dependency)."""
@@ -727,7 +729,7 @@ def resolve_ocr_language(argument: str = "", default: str = "fas+eng") -> str:
     return OCR_LANGUAGES.get(key, default)
 
 
-def ocr_image(data: bytes, language: str = "fas+eng") -> FileResult:
+def ocr_image(data: bytes, language: str = "fas+eng", filename: str = "") -> FileResult:
     """Run OCR on an image, trying several preprocessing variants.
 
     Phone photos of whiteboards and printed pages usually need contrast
@@ -737,6 +739,7 @@ def ocr_image(data: bytes, language: str = "fas+eng") -> FileResult:
     Args:
         data: Image bytes.
         language: Tesseract language code.
+        filename: Original file name (used for the vision MIME type).
 
     Returns:
         A :class:`FileResult` with the recognised text.
@@ -773,10 +776,24 @@ def ocr_image(data: bytes, language: str = "fas+eng") -> FileResult:
             f"موتور Tesseract در دسترس نیست: {detail} (راهنما: docs/INSTALL_OCR.md)"
         )
 
+    # Handwriting, diagrams and blurry photos defeat Tesseract; ask a vision
+    # model instead when one is configured. Any failure keeps the OCR text.
+    source = "ocr"
+    if should_try(best_text, best_score, language):
+        vision = transcribe_image(data, filename)
+        if vision.used:
+            best_text = vision.text
+            best_score = _score_ocr(best_text)
+            source = "vision"
+
+    method = best_variant if source == "ocr" else "vision"
     return FileResult(
         text=best_text,
-        summary=(
-            f"🔍 متن تصویر استخراج شد — {len(best_text.split())} کلمه " f"(روش: {best_variant})"
-        ),
-        stats={"words": len(best_text.split()), "variant": best_variant, "score": best_score},
+        summary=(f"🔍 متن تصویر استخراج شد — {len(best_text.split())} کلمه (روش: {method})"),
+        stats={
+            "words": len(best_text.split()),
+            "variant": best_variant,
+            "score": best_score,
+            "source": source,
+        },
     )

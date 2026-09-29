@@ -136,7 +136,7 @@ def run_file_action(action: str, data: bytes, filename: str = "", argument: str 
         FileToolError: When the action fails or a dependency is missing.
     """
     if action == FileAction.OCR:
-        return ocr_image(data, language=resolve_ocr_language(argument))
+        return ocr_image(data, language=resolve_ocr_language(argument), filename=filename)
     if action == FileAction.COMPRESS:
         return compress_pdf(data)
     if action == FileAction.SPLIT:
