@@ -88,7 +88,8 @@ class TestStatusCommand:
         sent: list[str] = []
         handler.send_message = lambda chat_id, text: sent.append(text)  # type: ignore[method-assign]
         handler.handle_status("1", "2")
-        assert sent and "وضعیت سرویس‌ها" in sent[0]
+        assert sent and "وضعیت ربات" in sent[0]
+        assert "تلگرام" in sent[0]
 
 
 @pytest.mark.parametrize("command", ["/ask سلام", "/subscribe", "/status"])

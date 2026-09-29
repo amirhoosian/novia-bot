@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from apps.core.decorators import feature_ready
 from apps.core.permissions import platform_enabled
+from apps.core.status_report import build_status_report
 from config.feature_flags import FEATURE_FLAGS
 
 from . import keyboards as kb
@@ -263,10 +264,8 @@ class CommandHandler(ABC):
         return handle_admin_menu_text(self, chat_id, user_id, text)
 
     def handle_status(self, chat_id: str, user_id: str, _command: str = "") -> None:
-        """Handle /status — report active / under-development / disabled features."""
-        from apps.core.feature_status import status_lines
-
-        self.send_screen(chat_id, "\n".join(status_lines()), kb.STATUS)
+        """Handle /status — a compact report of platforms and services."""
+        self.send_screen(chat_id, build_status_report(), kb.STATUS)
 
     def handle_mini(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /mini — open the Telegram Mini App in an in-app browser."""
@@ -478,22 +477,34 @@ class BaleCommandHandler(CommandHandler):
         )
 
     def get_help_message(self) -> str:
+        """Persian help text covering every Telegram-facing command."""
         return (
-            "📖 راهنمای استفاده:\n\n"
+            "📖 راهنمای ربات نویدیا (تلگرام)\n\n"
+            "🏠 پایه\n"
             "• /start — پیام خوش‌آمدگویی\n"
-            "• /help — این راهنما\n"
+            "• /help — همین راهنما\n"
+            "• /about — درباره ربات\n"
+            "• /status — وضعیت سرویس‌ها\n"
+            "• /reset — پاک کردن تاریخچه چت\n"
+            "• /mini — باز کردن اپلیکیشن کوچک\n\n"
+            "🤖 هوش مصنوعی\n"
             "• /ask <سوال> — پرسش از هوش مصنوعی\n"
-            "• /summarize [متن] — خلاصه‌سازی متن\n"
-            "• /translate <زبان> <متن> — ترجمه متن\n"
-            "• /reset — پاک کردن تاریخچه چت شما\n"
-            "• /about — اطلاعات ربات\n"
-            "• /status — وضعیت سرویس‌ها (فعال / در حال توسعه / غیرفعال)\n"
-            "• /subscribe — اشتراک‌های پیشرفته\n\n"
-            "🧰 ابزارهای آفلاین فایل: /files\n"
-            "👛 کیف پول (بدون نیاز به اینترنت):\n"
-            "• /wallet — موجودی کیف پول\n"
-            "• /history — آخرین تراکنش‌ها\n\n"
-            "برای کمک بیشتر: /start"
+            "• /summarize <متن> — خلاصه‌سازی\n"
+            "• /translate <زبان> <متن> — ترجمه (en یا fa)\n\n"
+            "💳 اشتراک و پرداخت\n"
+            "• /plans — فهرست پلن‌ها\n"
+            "• /subscribe <کد پلن> — خرید با کارت به کارت\n"
+            "• /my_subscription — وضعیت اشتراک\n"
+            "• /cancel_subscription — لغو اشتراک\n"
+            "• /my_payments — پرداخت‌های من\n\n"
+            "👛 کیف پول\n"
+            "• /wallet — موجودی\n"
+            "• /history — تراکنش‌ها\n\n"
+            "🧰 ابزارهای آفلاین فایل (بدون نیاز به اینترنت)\n"
+            "• /extract /wordcount /convert /ocr\n"
+            "• /merge /split /compress\n"
+            "• /upper /lower /trim /count /dedupe\n\n"
+            "برای جزئیات بیشتر: /files"
         )
 
     def get_link_message(self, user_id: str) -> str:

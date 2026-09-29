@@ -26,7 +26,8 @@ class TestBaleCommandHandler:
         """Test /help sends help message."""
         handler.handle_help("chat123", "user456")
         mock_send.assert_called_once()
-        assert "راهنمای استفاده" in mock_send.call_args[0][1]
+        assert "راهنمای ربات" in mock_send.call_args[0][1]
+        assert "/subscribe" in mock_send.call_args[0][1]
 
     @patch.object(BaleCommandHandler, "send_message")
     def test_handle_about(self, mock_send, handler):
