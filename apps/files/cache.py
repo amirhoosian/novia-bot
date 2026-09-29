@@ -114,9 +114,8 @@ def _result_to_result(entry: ProcessedFile) -> CacheEntry | None:
         summary=entry.result_summary,
         text=entry.result_text,
         data=data,
-        filename=entry.result_filename or (
-            Path(entry.result_path).name if entry.result_path else ""
-        ),
+        filename=entry.result_filename
+        or (Path(entry.result_path).name if entry.result_path else ""),
     )
 
 
