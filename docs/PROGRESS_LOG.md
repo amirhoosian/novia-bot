@@ -349,3 +349,38 @@
 
   Verification: `manage.py check` 0 issues · makemigrations --check clean ·
   ruff/black/isort clean · **425 tests, all green** (was 354 at session start).
+
+- 2026-09-29 | Migration: Bale → Telegram + card payments
+
+  Telegram is now the primary platform; Bale is disabled but fully intact.
+
+  Key commits: Telegram connector with all 15 methods (bc9e7af) · webhook +
+  register command (cf101f7) · full parity (b0c2a51) · Bale disabled
+  (a26532a) · card payments (3c41ecf) · Mini App (aeb3242) · help/status
+  (24569b1) · tests (a25d899) · scripts (3b29812).
+
+  Real problems found and fixed (not worked around):
+  - `main_admin_id()` only read BALE_ADMIN_USER_ID, so enabling Telegram would
+    have left the bot with **no admin at all**; it is now per platform, and
+    `AdminService.has_permission` had a `platform` argument it never forwarded.
+  - 22 service methods defaulted to `platform="bale"`, so Telegram reads would
+    have queried the wrong platform's data.
+  - `TELEGRAM_API_BASE` in `.env` still pointed at `tapi.bale.ai`.
+  - The Telegram secret header is `X-Telegram-Bot-Api-Secret-Token`, not
+    `X-Webhook-Secret`; the old header must not authenticate a Telegram call.
+  - `_post` coerced a bare `True` result to `{}`, so setWebhook/deleteWebhook
+    always reported failure.
+  - TelegramCommandHandler was a stub that logged instead of replying; it now
+    reuses the whole Bale handler.
+  - Mini App initData was verified on decoded values; Telegram signs the raw
+    (still URL-encoded) ones.
+
+  **Security:** `.env` was found tracked in git with a **real bot token** in the
+  history. It is now untracked and ignored (commit "fix(security): stop tracking
+  .env"). The token must be revoked via @BotFather — history rewriting is
+  optional, revocation is not.
+
+  Verification: `manage.py check` 0 issues · ruff/black/isort clean · no pending
+  migrations · **572 tests green** (was 425) · simulation of 20 commands through
+  the real URLconf, all HTTP 200, Bale replying
+  `{"ok": true, "note": "Bale disabled — use Telegram"}`.
