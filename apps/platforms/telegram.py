@@ -1,7 +1,18 @@
+"""Telegram connector — the primary platform.
+
+Telegram's Bot API has the same wire format Bale copied, so the methods here
+mirror :mod:`apps.platforms.bale` one-for-one. The two extra Telegram pieces
+are the webhook introspection methods (``getWebhookInfo`` /
+``deleteWebhook``) and the dedicated document/photo senders.
+"""
+
+from __future__ import annotations
+
 import os
 
 import requests
 
+from .bale import build_inline_markup
 from .base import PlatformConnector, PlatformConnectorError, PlatformFile
 
 
@@ -14,49 +25,392 @@ class TelegramConnector(PlatformConnector):
         self.api_base = os.getenv("TELEGRAM_API_BASE", "https://api.telegram.org")
         if not self.bot_token:
             raise PlatformConnectorError("Missing TELEGRAM_BOT_TOKEN.")
+        self.api_base = self.api_base.rstrip("/")
         self.bot_api_url = f"{self.api_base}/bot{self.bot_token}"
         self.file_api_url = f"{self.api_base}/file/bot{self.bot_token}"
 
-    def download_file(self, file_ref: str) -> PlatformFile:
-        """Download file from Telegram."""
-        response = requests.get(
-            f"{self.bot_api_url}/getFile",
-            params={"file_id": file_ref},
-            timeout=self.timeout_seconds,
+    # --- low-level helpers -------------------------------------------------
+
+    def _post(self, method: str, payload: dict) -> dict:
+        """POST to a Bot API method and return the ``result``.
+
+        Args:
+            method: Bot API method name, e.g. ``sendMessage``.
+            payload: JSON body.
+
+        Returns:
+            The ``result`` value (a dict for most methods).
+
+        Raises:
+            PlatformConnectorError: If Telegram reports ``ok: false``.
+        """
+        response = requests.post(
+            f"{self.bot_api_url}/{method}", json=payload, timeout=self.timeout_seconds
         )
         response.raise_for_status()
-        payload = response.json()
+        body = response.json()
+        self._validate_json_response(body)
+        result = body.get("result", {})
+        return result if isinstance(result, (dict, list)) else {}
 
-        # Validate response
-        self._validate_json_response(payload)
+    def _post_raw(self, method: str, payload: dict):
+        """POST to a Bot API method and return the untouched ``result``.
 
-        if "result" not in payload:
-            raise PlatformConnectorError("Telegram getFile response missing result.")
+        Some methods (``setWebhook``, ``deleteWebhook``) return a bare boolean,
+        which must not be coerced to an empty dict.
 
-        file_path = payload["result"]["file_path"]
-        filename = self._extract_filename(file_ref, file_path=file_path)
+        Args:
+            method: Bot API method name.
+            payload: JSON body.
 
-        # Download actual file
-        file_response = requests.get(
-            f"{self.file_api_url}/{file_path}", timeout=self.timeout_seconds
+        Returns:
+            The raw ``result`` value.
+        """
+        response = requests.post(
+            f"{self.bot_api_url}/{method}", json=payload, timeout=self.timeout_seconds
         )
-        file_response.raise_for_status()
-        mime_type = self._get_mime_type_from_response(file_response)
+        response.raise_for_status()
+        body = response.json()
+        self._validate_json_response(body)
+        return body.get("result", False)
 
-        return PlatformFile(content=file_response.content, filename=filename, mime_type=mime_type)
+    def _get(self, method: str, params: dict | None = None) -> dict:
+        """GET a Bot API method and return the ``result``.
+
+        Args:
+            method: Bot API method name.
+            params: Query string parameters.
+
+        Returns:
+            The ``result`` value.
+        """
+        response = requests.get(
+            f"{self.bot_api_url}/{method}", params=params or {}, timeout=self.timeout_seconds
+        )
+        response.raise_for_status()
+        body = response.json()
+        self._validate_json_response(body)
+        result = body.get("result", {})
+        return result if isinstance(result, (dict, list)) else {}
+
+    # --- files -------------------------------------------------------------
+
+    def download_file(self, file_ref: str) -> PlatformFile:
+        """Download a file previously sent to the bot.
+
+        Args:
+            file_ref: Telegram ``file_id``.
+
+        Returns:
+            The downloaded :class:`PlatformFile`.
+
+        Raises:
+            PlatformConnectorError: If Telegram returns no ``file_path``.
+        """
+        result = self._get("getFile", {"file_id": file_ref})
+        file_path = result.get("file_path")
+        if not file_path:
+            raise PlatformConnectorError("Telegram getFile returned no file_path.")
+        response = requests.get(f"{self.file_api_url}/{file_path}", timeout=self.timeout_seconds)
+        response.raise_for_status()
+        filename = self._extract_filename(file_ref, file_path=file_path)
+        return PlatformFile(
+            content=response.content,
+            filename=filename,
+            mime_type=self._get_mime_type_from_response(response),
+        )
 
     def upload_file(self, file: PlatformFile, target_chat_ref: str, caption: str = "") -> dict:
-        """Upload file to Telegram."""
+        """Send a document to a chat.
+
+        Args:
+            file: The file to send.
+            target_chat_ref: Target chat id.
+            caption: Optional caption.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self.send_document(target_chat_ref, file.content, caption, file.filename)
+
+    def send_document(
+        self,
+        chat_id: str,
+        file_path: str,
+        caption: str = "",
+        filename: str = "document",
+    ) -> dict:
+        """Upload and send a document.
+
+        Args:
+            chat_id: Target chat id.
+            file_path: Raw bytes of the document.
+            caption: Optional caption.
+            filename: Name shown to the user.
+
+        Returns:
+            The API ``result`` payload.
+        """
         response = requests.post(
             f"{self.bot_api_url}/sendDocument",
-            data={"chat_id": target_chat_ref, "caption": caption},
-            files={"document": (file.filename, file.content, file.mime_type)},
+            data={"chat_id": chat_id, "caption": caption},
+            files={"document": (filename, file_path, "application/octet-stream")},
             timeout=self.timeout_seconds,
         )
         response.raise_for_status()
-        payload = response.json()
+        body = response.json()
+        self._validate_json_response(body)
+        return body.get("result", {})
 
-        # Validate response
-        self._validate_json_response(payload)
+    def send_photo(self, chat_id: str, file_path: str, caption: str = "") -> dict:
+        """Upload and send a photo (used for payment receipts).
 
-        return payload.get("result", {})
+        Args:
+            chat_id: Target chat id.
+            file_path: Raw image bytes.
+            caption: Optional caption.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        response = requests.post(
+            f"{self.bot_api_url}/sendPhoto",
+            data={"chat_id": chat_id, "caption": caption},
+            files={"photo": ("receipt.jpg", file_path, "image/jpeg")},
+            timeout=self.timeout_seconds,
+        )
+        response.raise_for_status()
+        body = response.json()
+        self._validate_json_response(body)
+        return body.get("result", {})
+
+    # --- messages ----------------------------------------------------------
+
+    def send_message(self, chat_id: str, text: str) -> dict:
+        """Send a text message.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+
+        Returns:
+            The API ``result`` payload (contains ``message_id``).
+        """
+        return self._post("sendMessage", {"chat_id": chat_id, "text": text})
+
+    def send_message_with_id(self, chat_id: str, text: str) -> str:
+        """Send a message and return its id (used by the progress bar).
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+
+        Returns:
+            The message id as a string.
+        """
+        return str(self.send_message(chat_id, text).get("message_id", ""))
+
+    def _send_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
+        """Send a message carrying a keyboard markup.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+            markup: Serialised keyboard.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._post(
+            "sendMessage",
+            {"chat_id": chat_id, "text": text, "reply_markup": markup},
+        )
+
+    def send_message_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
+        """Send a message with a ready-made keyboard.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+            markup: Serialised keyboard.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._send_with_markup(chat_id, text, markup)
+
+    def send_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
+        """Alias of :meth:`send_message_with_markup`.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+            markup: Serialised keyboard.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._send_with_markup(chat_id, text, markup)
+
+    def send_message_with_keyboard(
+        self, chat_id: str, text: str, keyboard: list[list[str]]
+    ) -> dict:
+        """Send a message with a hard (reply) keyboard.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+            keyboard: Rows of button labels (Persian is fine).
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._send_with_markup(
+            chat_id,
+            text,
+            {
+                "keyboard": [[str(label) for label in row] for row in keyboard],
+                "resize_keyboard": True,
+                "one_time_keyboard": False,
+            },
+        )
+
+    def send_inline_keyboard(
+        self,
+        chat_id: str,
+        text: str,
+        buttons: list[tuple[str, str]] | list[list[tuple[str, str]]],
+    ) -> dict:
+        """Send a message with inline ("glass") buttons.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+            buttons: Flat ``(label, callback_data)`` pairs or a list of rows.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._send_with_markup(chat_id, text, build_inline_markup(buttons))
+
+    def send_webapp_button(self, chat_id: str, text: str, label: str, webapp_url: str) -> dict:
+        """Send a message with a Telegram Mini App (WebApp) button.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message text.
+            label: Button label.
+            webapp_url: HTTPS URL of the mini app.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._send_with_markup(
+            chat_id,
+            text,
+            {"inline_keyboard": [[{"text": str(label), "web_app": {"url": webapp_url}}]]},
+        )
+
+    # --- editing -----------------------------------------------------------
+
+    def edit_message_text(
+        self, chat_id: str, message_id: int, text: str, markup: dict | None = None
+    ) -> dict:
+        """Edit a message in place (progress bar, submenu navigation).
+
+        Args:
+            chat_id: Chat the message lives in.
+            message_id: Id of the message to edit.
+            text: New text.
+            markup: Optional new keyboard; ``None`` keeps the current one.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        body: dict = {"chat_id": chat_id, "message_id": message_id, "text": text}
+        if markup is not None:
+            body["reply_markup"] = markup
+        return self._post("editMessageText", body)
+
+    def edit_message_reply_markup(self, chat_id: str, message_id: int, markup: dict) -> dict:
+        """Replace only the keyboard of an existing message.
+
+        Args:
+            chat_id: Chat the message lives in.
+            message_id: Id of the message.
+            markup: The new keyboard.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._post(
+            "editMessageReplyMarkup",
+            {"chat_id": chat_id, "message_id": message_id, "reply_markup": markup},
+        )
+
+    def answer_callback_query(self, callback_query_id: str, text: str = "") -> dict:
+        """Acknowledge an inline button press.
+
+        Args:
+            callback_query_id: Id from the callback update.
+            text: Optional toast text.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._post(
+            "answerCallbackQuery",
+            {"callback_query_id": callback_query_id, "text": text},
+        )
+
+    # --- webhook & updates -------------------------------------------------
+
+    def set_webhook(self, url: str, secret_token: str = "") -> bool:
+        """Register the webhook URL.
+
+        Args:
+            url: Public HTTPS URL that receives updates.
+            secret_token: Secret echoed in ``X-Telegram-Bot-Api-Secret-Token``.
+
+        Returns:
+            ``True`` when Telegram accepted the registration.
+        """
+        payload: dict = {"url": url}
+        if secret_token:
+            payload["secret_token"] = secret_token
+        return bool(self._post_raw("setWebhook", payload))
+
+    def get_webhook_info(self) -> dict:
+        """Return the current webhook status.
+
+        Returns:
+            The ``getWebhookInfo`` result (url, pending count, last error).
+        """
+        return self._get("getWebhookInfo")
+
+    def delete_webhook(self, drop_pending_updates: bool = False) -> bool:
+        """Remove the webhook and fall back to ``getUpdates``.
+
+        Args:
+            drop_pending_updates: Discard the updates queued so far.
+
+        Returns:
+            ``True`` when Telegram accepted the request.
+        """
+        return bool(self._post_raw("deleteWebhook", {"drop_pending_updates": drop_pending_updates}))
+
+    def get_updates(self, offset: int | None = None, limit: int = 10) -> list[dict]:
+        """Fetch pending updates (long-polling and local testing).
+
+        Args:
+            offset: Id of the first update to return.
+            limit: Maximum number of updates.
+
+        Returns:
+            The list of update dicts (empty when there is nothing pending).
+        """
+        params: dict = {"limit": limit}
+        if offset is not None:
+            params["offset"] = offset
+        result = self._get("getUpdates", params)
+        return result if isinstance(result, list) else []

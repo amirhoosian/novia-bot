@@ -1,0 +1,282 @@
+"""Tests for the Telegram connector (every method, fully mocked)."""
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from apps.platforms.base import PlatformConnectorError
+from apps.platforms.telegram import TelegramConnector
+
+
+@pytest.fixture(autouse=True)
+def tg_env(monkeypatch):
+    """Give every test a usable Telegram token."""
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:TEST")
+    monkeypatch.setenv("TELEGRAM_API_BASE", "https://api.telegram.org")
+
+
+@pytest.fixture
+def connector() -> TelegramConnector:
+    """A configured connector."""
+    return TelegramConnector()
+
+
+class Recorder:
+    """Records outbound calls and returns a canned Telegram response."""
+
+    def __init__(self, result=None) -> None:
+        self.calls: list[tuple[str, str, dict]] = []
+        self.result = result if result is not None else {"message_id": 11}
+
+    def post(self, url, **kwargs):
+        self.calls.append(("POST", url, kwargs.get("json") or kwargs.get("data") or {}))
+        r = MagicMock()
+        r.json.return_value = {"ok": True, "result": self.result}
+        return r
+
+    def get(self, url, **kwargs):
+        self.calls.append(("GET", url, kwargs.get("params") or {}))
+        r = MagicMock()
+        r.json.return_value = {"ok": True, "result": self.result}
+        return r
+
+    @property
+    def methods(self) -> list[str]:
+        return [c[1].rsplit("/", 1)[-1] for c in self.calls]
+
+
+class TestConstruction:
+    """Token handling and URL building."""
+
+    def test_missing_token_raises(self, monkeypatch) -> None:
+        monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+        with pytest.raises(PlatformConnectorError):
+            TelegramConnector()
+
+    def test_urls_point_at_telegram(self, connector) -> None:
+        assert connector.bot_api_url == "https://api.telegram.org/bot123:TEST"
+        assert connector.file_api_url == "https://api.telegram.org/file/bot123:TEST"
+
+    def test_trailing_slash_is_stripped(self, monkeypatch) -> None:
+        monkeypatch.setenv("TELEGRAM_API_BASE", "https://api.telegram.org/")
+        assert TelegramConnector().bot_api_url.endswith("bot123:TEST")
+
+    def test_platform_name(self, connector) -> None:
+        assert connector.platform_name == "telegram"
+
+
+class TestMessages:
+    """Sending text, with and without keyboards."""
+
+    def test_send_message(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            result = connector.send_message("42", "سلام")
+        assert result == {"message_id": 11}
+        assert rec.methods == ["sendMessage"]
+        assert rec.calls[0][2]["chat_id"] == "42"
+        assert rec.calls[0][2]["text"] == "سلام"
+
+    def test_send_message_with_id(self, connector) -> None:
+        rec = Recorder({"message_id": 99})
+        with patch("requests.post", rec.post):
+            assert connector.send_message_with_id("1", "hi") == "99"
+
+    def test_send_message_with_markup(self, connector) -> None:
+        rec = Recorder()
+        markup = {"inline_keyboard": [[{"text": "a", "callback_data": "b"}]]}
+        with patch("requests.post", rec.post):
+            connector.send_message_with_markup("1", "hi", markup)
+        assert rec.calls[0][2]["reply_markup"] == markup
+
+    def test_send_with_markup_alias(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_with_markup("1", "hi", {"inline_keyboard": []})
+        assert rec.methods == ["sendMessage"]
+
+    def test_send_message_with_keyboard(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_message_with_keyboard("1", "منو", [["آمار", "کاربران"]])
+        markup = rec.calls[0][2]["reply_markup"]
+        assert markup["keyboard"] == [["آمار", "کاربران"]]
+        assert markup["resize_keyboard"] is True
+
+    def test_send_inline_keyboard_flat(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_inline_keyboard("1", "hi", [("تایید", "ok:1"), ("رد", "no:1")])
+        buttons = rec.calls[0][2]["reply_markup"]["inline_keyboard"][0]
+        assert buttons[0] == {"text": "تایید", "callback_data": "ok:1"}
+
+    def test_send_inline_keyboard_rows(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_inline_keyboard("1", "hi", [[("a", "1")], [("b", "2")]])
+        rows = rec.calls[0][2]["reply_markup"]["inline_keyboard"]
+        assert len(rows) == 2
+
+    def test_send_webapp_button(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_webapp_button("1", "hi", "باز کن", "https://app.example")
+        button = rec.calls[0][2]["reply_markup"]["inline_keyboard"][0][0]
+        assert button["web_app"] == {"url": "https://app.example"}
+
+
+class TestEditing:
+    """In-place editing powers the progress bar and submenu navigation."""
+
+    def test_edit_message_text(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.edit_message_text("1", 55, "در حال پردازش")
+        body = rec.calls[0][2]
+        assert rec.methods == ["editMessageText"]
+        assert body["message_id"] == 55
+        assert body["text"] == "در حال پردازش"
+        assert "reply_markup" not in body
+
+    def test_edit_message_text_with_markup(self, connector) -> None:
+        rec = Recorder()
+        markup = {"inline_keyboard": []}
+        with patch("requests.post", rec.post):
+            connector.edit_message_text("1", 55, "t", markup)
+        assert rec.calls[0][2]["reply_markup"] == markup
+
+    def test_edit_message_reply_markup(self, connector) -> None:
+        rec = Recorder()
+        markup = {"inline_keyboard": [[{"text": "a", "callback_data": "b"}]]}
+        with patch("requests.post", rec.post):
+            connector.edit_message_reply_markup("1", 55, markup)
+        assert rec.methods == ["editMessageReplyMarkup"]
+        assert rec.calls[0][2]["reply_markup"] == markup
+
+    def test_answer_callback_query(self, connector) -> None:
+        rec = Recorder(result=True)
+        with patch("requests.post", rec.post):
+            connector.answer_callback_query("cb1", "ثبت شد")
+        body = rec.calls[0][2]
+        assert rec.methods == ["answerCallbackQuery"]
+        assert body["callback_query_id"] == "cb1"
+        assert body["text"] == "ثبت شد"
+
+
+class TestFiles:
+    """Upload and download of receipts and tool output."""
+
+    def test_download_file(self, connector) -> None:
+        """getFile and the actual download are two different calls."""
+        seen: list[str] = []
+
+        def fake_get(url, **kwargs):
+            seen.append(url)
+            r = MagicMock()
+            if url.endswith("/getFile"):
+                r.json.return_value = {"ok": True, "result": {"file_path": "docs/a.pdf"}}
+            else:
+                r.content = b"PDF-BYTES"
+                r.headers = {"Content-Type": "application/pdf"}
+            return r
+
+        with patch("requests.get", fake_get):
+            pf = connector.download_file("FILEID")
+        assert pf.content == b"PDF-BYTES"
+        assert "a.pdf" in pf.filename
+        assert seen[0].endswith("getFile")
+        assert seen[1].endswith("/file/bot123:TEST/docs/a.pdf")
+
+    def test_download_file_without_path_raises(self, connector) -> None:
+        rec = Recorder(result={})
+        with patch("requests.get", rec.get):
+            with pytest.raises(PlatformConnectorError):
+                connector.download_file("FILEID")
+
+    def test_send_document(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_document("1", b"data", "caption", "out.pdf")
+        assert rec.methods == ["sendDocument"]
+        assert rec.calls[0][2]["chat_id"] == "1"
+        assert rec.calls[0][2]["caption"] == "caption"
+
+    def test_send_photo(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_photo("1", b"img", "رسید")
+        assert rec.methods == ["sendPhoto"]
+        assert rec.calls[0][2]["chat_id"] == "1"
+
+    def test_upload_file_uses_send_document(self, connector) -> None:
+        from apps.platforms.base import PlatformFile
+
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.upload_file(
+                PlatformFile(content=b"x", filename="r.pdf", mime_type="application/pdf"),
+                "1",
+                "c",
+            )
+        assert rec.methods == ["sendDocument"]
+
+
+class TestWebhook:
+    """Webhook lifecycle."""
+
+    def test_set_webhook(self, connector) -> None:
+        rec = Recorder(result=True)
+        with patch("requests.post", rec.post):
+            assert connector.set_webhook("https://x/api/", "s3cret") is True
+        body = rec.calls[0][2]
+        assert body["url"] == "https://x/api/"
+        assert body["secret_token"] == "s3cret"
+
+    def test_set_webhook_without_secret(self, connector) -> None:
+        rec = Recorder(result=True)
+        with patch("requests.post", rec.post):
+            connector.set_webhook("https://x/api/")
+        assert "secret_token" not in rec.calls[0][2]
+
+    def test_get_webhook_info(self, connector) -> None:
+        rec = Recorder(result={"url": "https://x/", "pending_update_count": 0})
+        with patch("requests.get", rec.get):
+            info = connector.get_webhook_info()
+        assert rec.methods == ["getWebhookInfo"]
+        assert info["pending_update_count"] == 0
+
+    def test_delete_webhook(self, connector) -> None:
+        rec = Recorder(result=True)
+        with patch("requests.post", rec.post):
+            assert connector.delete_webhook(drop_pending_updates=True) is True
+        assert rec.calls[0][2]["drop_pending_updates"] is True
+
+    def test_get_updates(self, connector) -> None:
+        rec = Recorder(result=[{"update_id": 1}])
+        with patch("requests.get", rec.get):
+            updates = connector.get_updates(offset=5)
+        assert updates == [{"update_id": 1}]
+        assert rec.calls[0][2]["offset"] == 5
+
+    def test_get_updates_without_offset(self, connector) -> None:
+        rec = Recorder(result=[])
+        with patch("requests.get", rec.get):
+            assert connector.get_updates() == []
+        assert "offset" not in rec.calls[0][2]
+
+
+class TestErrorHandling:
+    """A failing API call must surface as a clear error."""
+
+    def test_api_error_raises(self, connector) -> None:
+        bad = MagicMock()
+        bad.json.return_value = {"ok": False, "description": "Bad Request: chat not found"}
+        with patch("requests.post", lambda *a, **k: bad):
+            with pytest.raises(PlatformConnectorError):
+                connector.send_message("1", "hi")
+
+    def test_non_dict_result_is_normalised(self, connector) -> None:
+        r = MagicMock()
+        r.json.return_value = {"ok": True, "result": True}
+        with patch("requests.post", lambda *a, **k: r):
+            assert connector.send_message("1", "hi") == {}
