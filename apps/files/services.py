@@ -19,6 +19,58 @@ class FileToolError(Exception):
     """Raised when a file operation fails (bad input or missing dependency)."""
 
 
+#: Largest file we accept, in bytes. Bale's own webhook limit is 50 MB, but
+#: processing anything near that in-process is a memory hazard, so we refuse
+#: early with a friendly message instead of dying mid-request.
+MAX_FILE_SIZE = 20 * 1024 * 1024
+
+#: Friendly Persian labels for file sizes.
+_UNITS = ("بایت", "کیلوبایت", "مگابایت", "گیگابایت")
+
+
+def human_size(num_bytes: int) -> str:
+    """Render a byte count with a Persian unit.
+
+    Args:
+        num_bytes: The size in bytes.
+
+    Returns:
+        A short human-readable string, e.g. ``۲۰ مگابایت``.
+    """
+    value = float(num_bytes)
+    for unit in _UNITS:
+        if value < 1024 or unit == _UNITS[-1]:
+            rendered = f"{value:.0f}" if value >= 10 or value.is_integer() else f"{value:.1f}"
+            return f"{rendered} {unit}"
+        value /= 1024
+    return f"{num_bytes} بایت"  # pragma: no cover - unreachable
+
+
+def check_size(data: bytes, max_size: int = MAX_FILE_SIZE) -> int:
+    """Validate a file's size before any processing happens.
+
+    Args:
+        data: Raw file bytes.
+        max_size: Maximum accepted size in bytes.
+
+    Returns:
+        The file size in bytes.
+
+    Raises:
+        FileToolError: When the file is empty or larger than ``max_size``.
+    """
+    size = len(data)
+    if size == 0:
+        raise FileToolError("فایل خالی است.")
+    if size > max_size:
+        raise FileToolError(
+            f"حجم فایل بیش از حد مجاز است "
+            f"({human_size(size)} > {human_size(max_size)}).\n"
+            "لطفاً فایل کوچک‌تری بفرستید یا آن را چند بخش کنید."
+        )
+    return size
+
+
 @dataclass
 class FileResult:
     """Outcome of one offline file operation.

@@ -11,14 +11,17 @@ import logging
 from .models import FileAction, UploadedFile
 from .services import (
     CONVERT_TARGETS,
+    MAX_FILE_SIZE,
     FileResult,
     FileToolError,
+    check_size,
     compress_pdf,
     compress_text,
     convert_text,
     count_chars,
     dedupe_lines,
     extract_text,
+    human_size,
     merge_pdfs,
     ocr_image,
     split_pdf,
@@ -222,6 +225,9 @@ def help_text() -> str:
 __all__ = [
     "ACTION_HELP",
     "CONVERT_TARGETS",
+    "MAX_FILE_SIZE",
+    "check_size",
+    "human_size",
     "FileAction",
     "FileResult",
     "FileToolError",

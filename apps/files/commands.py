@@ -14,6 +14,7 @@ from .cache import get as cache_get
 from .cache import store as cache_store
 from .models import FileAction
 from .progress import STAGES, Progress
+from .services import MAX_FILE_SIZE, check_size, human_size
 from .tools import FileToolError, help_text, run_file_action, run_text_action, save_result
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -261,6 +262,17 @@ def handle_document(handler: CommandHandler, chat_id: str, user_id: str, documen
     filename = str(document.get("file_name") or "file")
     if not file_ref:
         return False
+    # Bale reports the size up front: refuse huge files before downloading.
+    declared = document.get("file_size") or 0
+    if declared and int(declared) > MAX_FILE_SIZE:
+        handler.send_message(
+            chat_id,
+            f"❌ حجم فایل بیش از حد مجاز است "
+            f"({human_size(int(declared))} > {human_size(MAX_FILE_SIZE)}).\n"
+            "لطفاً فایل کوچک‌تری بفرستید یا آن را چند بخش کنید.",
+        )
+        return True
+
     progress = Progress(
         platform=handler.platform_name,
         chat_id=str(chat_id),
@@ -326,6 +338,7 @@ def handle_document(handler: CommandHandler, chat_id: str, user_id: str, documen
 
     progress.update(STAGES["process"])
     try:
+        check_size(data)
         result = run_file_action(action, data, real_name or filename, argument)
     except FileToolError as exc:
         progress.fail(str(exc))

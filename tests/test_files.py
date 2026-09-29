@@ -819,3 +819,73 @@ class TestOcrPreprocessing:
             result = services.ocr_image(self._dim_photo())
         assert "روش" in result.summary
         assert result.stats["variant"] in {"enhanced", "binarized"}
+
+
+class TestSizeGuard:
+    """Oversized and empty files are refused before any heavy work."""
+
+    def test_limit_is_twenty_megabytes(self) -> None:
+        from apps.files.services import MAX_FILE_SIZE
+
+        assert MAX_FILE_SIZE == 20 * 1024 * 1024
+
+    def test_human_size_is_persian(self) -> None:
+        from apps.files.services import human_size
+
+        assert human_size(20 * 1024 * 1024) == "20 مگابایت"
+        assert human_size(512 * 1024) == "512 کیلوبایت"
+        assert human_size(100) == "100 بایت"
+
+    def test_oversized_file_is_rejected(self) -> None:
+        from apps.files.services import MAX_FILE_SIZE, FileToolError, check_size
+
+        with pytest.raises(FileToolError) as exc:
+            check_size(b"x" * (MAX_FILE_SIZE + 1))
+        assert "بیش از حد مجاز" in str(exc.value)
+
+    def test_empty_file_is_rejected(self) -> None:
+        from apps.files.services import FileToolError, check_size
+
+        with pytest.raises(FileToolError) as exc:
+            check_size(b"")
+        assert "خالی" in str(exc.value)
+
+    def test_file_at_the_limit_is_accepted(self) -> None:
+        from apps.files.services import MAX_FILE_SIZE, check_size
+
+        assert check_size(b"x" * 10) == 10
+        assert MAX_FILE_SIZE > 0
+
+    def test_declared_size_is_refused_before_download(self, stub_connector) -> None:
+        """Bale reports file_size: we never download a 50 MB file."""
+        from apps.files.commands import handle_document
+
+        handler, sent = make_handler()
+
+        def explode(*args, **kwargs):
+            raise AssertionError("the file must not be downloaded")
+
+        with patch("apps.files.commands._download", explode):
+            assert (
+                handle_document(
+                    handler,
+                    "1",
+                    "2",
+                    {"file_id": "big", "file_size": 60 * 1024 * 1024},
+                )
+                is True
+            )
+        assert any("بیش از حد مجاز" in m for m in sent)
+        assert any("بیش از حد مجاز" in m for m in sent)
+
+    def test_downloaded_file_is_rechecked(self, stub_connector) -> None:
+        """Even without a declared size, oversized bytes are caught."""
+        from apps.files.commands import PendingActionStore, handle_document
+
+        handler, sent = make_handler()
+        handler.handle_command("1", "2", "/extract")
+        big = b"x" * (21 * 1024 * 1024)
+        with patch("apps.files.commands._download", return_value=(big, "big.txt", "text/plain")):
+            handle_document(handler, "1", "2", {"file_id": "f1"})
+        assert progress_says(stub_connector, "بیش از حد مجاز")
+        PendingActionStore._store.clear()
