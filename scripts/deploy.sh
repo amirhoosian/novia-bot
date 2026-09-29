@@ -36,7 +36,7 @@ info "نصب gunicorn …"
 # --- 2) env -----------------------------------------------------------------
 if [ ! -f .env ]; then
   cp .env.example .env
-  ok ".env ساخته شد — حتماً BALE_BOT_TOKEN را وارد کنید."
+  ok ".env ساخته شد — حتماً TELEGRAM_BOT_TOKEN را وارد کنید."
 fi
 info "تولید کلیدهای امنیتی …"
 "$VPY" manage.py bootstrap_env
@@ -99,7 +99,7 @@ server {
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_set_header X-Webhook-Secret "\$http_x_webhook_secret";
+        proxy_set_header X-Telegram-Bot-Api-Secret-Token "\$http_x_telegram_bot_api_secret_token";
         proxy_read_timeout 120s;
         proxy_pass http://127.0.0.1:8000;
     }
@@ -122,22 +122,17 @@ fi
 ok "HTTPS تنظیم شد (در صورت وجود certbot)."
 
 # --- 7) webhook registration -----------------------------------------------
-WEBHOOK_URL="https://${DOMAIN}/api/v1/bridge/webhooks/bale/"
-info "ثبت وب‌هوک در بله …"
-if [ -n "${BALE_BOT_TOKEN:-}" ]; then
-  "$VPY" - "$DOMAIN" <<'PY' || warn "ثبت وب‌هوک ناموفق بود؛ دستی انجام دهید."
-import os, sys, requests
-domain = sys.argv[1]
-token = os.environ.get("BALE_BOT_TOKEN", "")
-if not token:
-    raise SystemExit(0)
-url = f"https://tapi.bale.ai/bot{token}/setWebhook"
-resp = requests.post(url, json={"url": f"https://{domain}/api/v1/bridge/webhooks/bale/"}, timeout=30)
-print(resp.text[:200])
-PY
+info "ثبت وب‌هوک تلگرام …"
+if grep -q "^TELEGRAM_BOT_TOKEN=.." "${APP_DIR}/.env" 2>/dev/null; then
+  "$VPY" manage.py register_telegram_webhook "https://${DOMAIN}" \
+    || warn "ثبت وب‌هوک ناموفق بود؛ با --status بررسی کنید."
 else
-  warn "BALE_BOT_TOKEN تنظیم نشده — وب‌هوک را دستی ثبت کنید: $WEBHOOK_URL"
+  warn "TELEGRAM_BOT_TOKEN تنظیم نشده — پس از افزودن آن دوباره اجرا کنید."
 fi
+
+# --- 8) sanity checks ------------------------------------------------------
+info "بررسی نهایی …"
+curl -fsS "https://${DOMAIN}/api/v1/bridge/telegram_healthz/" && echo || warn "health check ناموفق بود"
 
 echo
 ok "════════════════════════════════════════════════════════"

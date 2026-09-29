@@ -14,7 +14,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 VENV_DIR="${VENV_DIR:-.venv}"
-MAIN_ADMIN_ID="${BALE_ADMIN_USER_ID:-259162804}"
+MAIN_ADMIN_ID="${TELEGRAM_ADMIN_USER_ID:-1008962574}"
 MIN_MAJOR=3
 MIN_MINOR=11
 
@@ -76,7 +76,7 @@ ok "وابستگی‌ها نصب شدند."
 info "ساخت/به‌روزرسانی .env و تولید خودکار کلیدها …"
 [ -f .env ] || { cp .env.example .env 2>/dev/null || touch .env; ok ".env از روی .env.example ساخته شد."; }
 "$VPY" manage.py bootstrap_env || fail "bootstrap_env ناموفق بود."
-ok "DJANGO_SECRET_KEY و BALE_WEBHOOK_SECRET آماده‌اند."
+ok "DJANGO_SECRET_KEY و WEBHOOK_SECRET آماده‌اند."
 
 # --- 5) migrations ----------------------------------------------------------
 info "اجرای مهاجرت‌های پایگاه داده …"
@@ -88,8 +88,9 @@ info "ساخت پلن‌های پیش‌فرض (رایگان / حرفه‌ای /
 "$VPY" manage.py seed_plans || warn "ساخت پلن‌ها ناموفق بود (بعداً دوباره تلاش کنید)."
 
 # --- 7) main admin ----------------------------------------------------------
-info "ساخت رکورد مدیر اصلی ($MAIN_ADMIN_ID) …"
-BALE_ADMIN_USER_ID="$MAIN_ADMIN_ID" "$VPY" manage.py create_admin --user-id "$MAIN_ADMIN_ID" \
+info "ساخت رکورد مدیر اصلی تلگرام ($MAIN_ADMIN_ID) …"
+TELEGRAM_ADMIN_USER_ID="$MAIN_ADMIN_ID" ACTIVE_PLATFORM=telegram \
+  "$VPY" manage.py create_admin --user-id "$MAIN_ADMIN_ID" --platform telegram \
   || warn "ساخت مدیر اصلی ناموفق بود (بعداً دوباره تلاش کنید)."
 
 # --- 8) final check ---------------------------------------------------------
@@ -102,12 +103,12 @@ ok " راه‌اندازی کامل شد."
 echo
 echo "  گام بعدی:"
 echo "    1) کلیدها را در .env وارد کنید:"
-echo "         BALE_BOT_TOKEN=…        (توکن ربات از @BotFather)"
-echo "         BALE_PROVIDER_TOKEN=…   (توکن کیف پول بله)"
+echo "         TELEGRAM_BOT_TOKEN=…    (توکن ربات از @BotFather)"
+echo "         TELEGRAM_ADMIN_USER_ID=…  (شناسه عددی شما در تلگرام)"
 echo "         AI_API_KEY=…            (اختیاری — برای /ask)"
 echo "    2) سرور را اجرا کنید:"
 echo "         $VPY manage.py runserver 0.0.0.0:8000"
-echo "    3) آدرس وب‌هوک را در بله ثبت کنید:"
-echo "         https://<your-domain>/api/v1/bridge/webhooks/bale/"
+echo "    3) وب‌هوک تلگرام را ثبت کنید:"
+echo "         $VPY manage.py register_telegram_webhook https://<your-domain>"
 echo
 ok "════════════════════════════════════════════════════════"
