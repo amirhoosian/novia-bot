@@ -1,7 +1,7 @@
 """Create the main admin record for a platform (idempotent).
 
-    python manage.py create_admin --platform telegram
-    python manage.py create_admin --platform telegram --user-id 1008962574
+python manage.py create_admin --platform telegram
+python manage.py create_admin --platform telegram --user-id 1008962574
 """
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ import os
 
 from django.core.management.base import BaseCommand
 
-from apps.core.permissions import default_platform
 from apps.adminpanel.services import AdminService
+from apps.core.permissions import default_platform
 
 
 class Command(BaseCommand):
@@ -49,6 +49,4 @@ class Command(BaseCommand):
                 f"{platform.upper()}_ADMIN_USER_ID."
             )
         admin = AdminService.ensure_main_admin(platform=platform)
-        self.stdout.write(
-            self.style.SUCCESS(f"Main admin ready: {admin.platform}:{admin.user_id}")
-        )
+        self.stdout.write(self.style.SUCCESS(f"Main admin ready: {admin.platform}:{admin.user_id}"))
