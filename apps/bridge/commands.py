@@ -747,8 +747,13 @@ class BaleCommandHandler(CommandHandler):
         )
 
 
-class TelegramCommandHandler(CommandHandler):
-    """English messages for Telegram platform."""
+class TelegramCommandHandler(BaleCommandHandler):
+    """Telegram handler.
+
+    Telegram's Bot API is wire-compatible with Bale, so the entire Bale handler
+    (Persian copy, file tools, AI commands, admin panel, keyboards) is reused
+    as-is; only the connector and the platform name differ.
+    """
 
     platform_name = "telegram"
 
@@ -756,24 +761,6 @@ class TelegramCommandHandler(CommandHandler):
         from apps.platforms.telegram import TelegramConnector
 
         self.connector = TelegramConnector()
-
-    def send_message(self, chat_id: str, text: str) -> None:
-        """Send message via Telegram."""
-        # Telegram doesn't have direct send_message in our connector yet
-        # This would require extending TelegramConnector
-        logger.warning("send_message not yet implemented for Telegram")
-
-    def handle_ask(self, chat_id: str, user_id: str, question: str) -> None:
-        logger.warning("handle_ask not implemented for Telegram")
-
-    def handle_reset(self, chat_id: str, user_id: str, _command: str = "") -> None:
-        logger.warning("handle_reset not implemented for Telegram")
-
-    def handle_about(self, chat_id: str, user_id: str, _command: str = "") -> None:
-        logger.warning("handle_about not implemented for Telegram")
-
-    def handle_subscribe(self, chat_id: str, user_id: str, _command: str = "") -> None:
-        logger.warning("handle_subscribe not implemented for Telegram")
 
 
 class RubikaCommandHandler(CommandHandler):
@@ -819,11 +806,14 @@ def get_command_handler(platform: str) -> CommandHandler | None:
     if not _COMMAND_HANDLERS:
         # Initialize handlers on first use
         register_command_handler(BaleCommandHandler())
-        # [DISABLED:TELEGRAM_RUBIKA] Telegram/Rubika handlers are not registered while
-        # their platforms are disabled (avoids requiring their bot tokens at boot).
+        # Telegram is the primary platform and has its own flag, so enabling it
+        # never drags the (still stubbed) Rubika handler in with it.
+        if FEATURE_FLAGS.get("TELEGRAM", False):
+            register_command_handler(TelegramCommandHandler())
+        # [DISABLED:TELEGRAM_RUBIKA] Rubika is not registered while its platform is
+        # disabled (avoids requiring its bot token at boot).
         # Re-enable: FEATURE_TELEGRAM_RUBIKA=true
         if FEATURE_FLAGS["TELEGRAM_RUBIKA"]:
-            register_command_handler(TelegramCommandHandler())
             register_command_handler(RubikaCommandHandler())
 
     return _COMMAND_HANDLERS.get(platform)

@@ -8,6 +8,7 @@ from .views import (
     GenericRelayAPIView,
     HealthCheckAPIView,
     RubikaWebhookAPIView,
+    TelegramHealthCheckAPIView,
     TelegramWebhookAPIView,
 )
 
@@ -23,17 +24,15 @@ urlpatterns = [
         if FEATURE_FLAGS["FILE_TRANSFER"]
         else []
     ),
-    # Always on: the v1 target platform.
+    # Always on: the original target platform.
     path("webhooks/bale/", BaleWebhookAPIView.as_view(), name="bridge-webhook-bale"),
+    # Telegram is the primary platform from 2026-09.
+    path("webhooks/telegram/", TelegramWebhookAPIView.as_view(), name="bridge-webhook-telegram"),
+    path("telegram_healthz/", TelegramHealthCheckAPIView.as_view(), name="telegram-healthz"),
     # [DISABLED:TELEGRAM_RUBIKA] Webhooks for the disabled platforms.
     # Re-enable: FEATURE_TELEGRAM_RUBIKA=true
     *(
         [
-            path(
-                "webhooks/telegram/",
-                TelegramWebhookAPIView.as_view(),
-                name="bridge-webhook-telegram",
-            ),
             path(
                 "webhooks/rubika/",
                 RubikaWebhookAPIView.as_view(),

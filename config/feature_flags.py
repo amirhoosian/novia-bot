@@ -37,6 +37,8 @@ DEFAULT_FLAGS: dict[str, bool] = {
     "ASYNC_TASKS": False,
     # [DISABLED:TELEGRAM_RUBIKA] Telegram + Rubika connectors/webhooks
     "TELEGRAM_RUBIKA": False,
+    # Telegram is the primary platform; enabled independently of Rubika.
+    "TELEGRAM": True,
     # [DISABLED:FILE_LOG] file-transfer logging model/API surface
     "FILE_LOG": False,
     # [DISABLED:CUSTOM_USER] complex custom user model & account flows (kept for schema)

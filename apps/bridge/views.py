@@ -103,13 +103,15 @@ class BasePlatformWebhookAPIView(APIView):
     permission_classes = [permissions.AllowAny]
     source_platform = ""
     secret_env_name = ""
+    #: WSGI-style header name carrying the shared secret.
+    secret_header = "HTTP_X_WEBHOOK_SECRET"
 
     def _is_authorized(self, request) -> bool:
         """Verify webhook secret."""
         expected = os.getenv(self.secret_env_name, "").strip()
         if not expected:
             return True
-        incoming = request.headers.get("X-Webhook-Secret", "").strip()
+        incoming = request.META.get(self.secret_header, "").strip()
         return incoming == expected
 
     def _handle_webhook_text(self, request, chat_id: str, user_id: str, text: str):
@@ -419,9 +421,40 @@ class BasePlatformWebhookAPIView(APIView):
         )
 
 
+class TelegramHealthCheckAPIView(APIView):
+    """Readiness probe for the Telegram deployment."""
+
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, *args, **kwargs):
+        """Report whether the bot is configured well enough to answer on Telegram."""
+        import os
+
+        token = bool(os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
+        from apps.core.permissions import main_admin_id
+
+        return Response(
+            {
+                "status": "ok",
+                "service": "nodia-bot",
+                "platform": "telegram",
+                "bot_token_configured": token,
+                "admin_user_id": main_admin_id("telegram"),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
 class TelegramWebhookAPIView(BasePlatformWebhookAPIView):
+    """Telegram webhook handler.
+
+    Telegram sends its shared secret in ``X-Telegram-Bot-Api-Secret-Token``
+    rather than Bale's ``X-Webhook-Secret``.
+    """
+
     source_platform = "telegram"
     secret_env_name = "TELEGRAM_WEBHOOK_SECRET"
+    secret_header = "HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN"
 
 
 class BaleWebhookAPIView(BasePlatformWebhookAPIView):

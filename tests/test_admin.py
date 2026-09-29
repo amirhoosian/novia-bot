@@ -23,6 +23,19 @@ from apps.bridge.commands import BaleCommandHandler
 
 pytestmark = pytest.mark.django_db
 
+
+@pytest.fixture(autouse=True)
+def bale_as_active_platform(monkeypatch):
+    """This suite exercises the admin logic on the Bale identity.
+
+    The main admin id is per platform, and the active platform is now Telegram,
+    so the platform is pinned here to keep ``MAIN`` meaningful. The Telegram
+    identity is covered by ``tests/test_telegram_webhook.py``.
+    """
+    monkeypatch.setenv("ACTIVE_PLATFORM", "bale")
+    monkeypatch.setenv("BALE_ADMIN_USER_ID", "259162804")
+
+
 MAIN = "259162804"
 SUB = "111111"
 

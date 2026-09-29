@@ -16,6 +16,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: Fallback main admin when the adminpanel app is not migrated yet.
 MAIN_ADMIN_FALLBACK = "259162804"
 
+#: Platforms we know how to read an admin id for.
+PLATFORMS = ("telegram", "bale")
+
 #: Every permission the bot knows about.
 ALL_PERMISSIONS: tuple[str, ...] = (
     "stats",
@@ -30,26 +33,55 @@ ALL_PERMISSIONS: tuple[str, ...] = (
 )
 
 
-def main_admin_id() -> str:
-    """Return the numeric id of the main admin.
+def default_platform() -> str:
+    """Return the platform the bot is currently running on.
 
     Returns:
-        The id from ``BALE_ADMIN_USER_ID`` (falls back to the documented default).
+        ``ACTIVE_PLATFORM`` from the environment, defaulting to ``telegram``.
     """
-    return os.getenv("BALE_ADMIN_USER_ID", MAIN_ADMIN_FALLBACK).strip() or MAIN_ADMIN_FALLBACK
+    return os.getenv("ACTIVE_PLATFORM", "telegram").strip().lower() or "telegram"
 
 
-def is_main_admin(user_id: str) -> bool:
-    """Return whether ``user_id`` is the main admin."""
-    return str(user_id).strip() == main_admin_id()
+def main_admin_id(platform: str | None = None) -> str:
+    """Return the numeric id of the main admin for a platform.
+
+    Each platform has its own admin id (``TELEGRAM_ADMIN_USER_ID`` and
+    ``BALE_ADMIN_USER_ID``); a Telegram id and a Bale id are unrelated, so
+    reading the wrong one would leave the bot with no admin at all.
+
+    Args:
+        platform: Platform name; defaults to :func:`default_platform`.
+
+    Returns:
+        The configured admin id, falling back to the documented default.
+    """
+    name = (platform or default_platform()).strip().lower()
+    if name not in PLATFORMS:
+        name = default_platform()
+    value = os.getenv(f"{name.upper()}_ADMIN_USER_ID", "").strip()
+    return value or MAIN_ADMIN_FALLBACK
 
 
-def has_permission(user_id: str, permission: str) -> bool:
+def is_main_admin(user_id: str, platform: str | None = None) -> bool:
+    """Return whether ``user_id`` is the main admin on a platform.
+
+    Args:
+        user_id: Caller id.
+        platform: Platform name; defaults to :func:`default_platform`.
+
+    Returns:
+        ``True`` when the id matches that platform's configured admin.
+    """
+    return str(user_id).strip() == main_admin_id(platform)
+
+
+def has_permission(user_id: str, permission: str, platform: str | None = None) -> bool:
     """Check whether a user may perform ``permission``.
 
     Args:
         user_id: Platform user id of the caller.
         permission: Permission key, e.g. ``wallet`` (see :data:`ALL_PERMISSIONS`).
+        platform: Platform name; defaults to :func:`default_platform`.
 
     Returns:
         ``True`` when the user is the main admin or a sub-admin holding the
@@ -58,9 +90,11 @@ def has_permission(user_id: str, permission: str) -> bool:
     try:
         from apps.adminpanel.services import AdminService
 
-        return AdminService.has_permission(user_id=user_id, permission=permission)
+        return AdminService.has_permission(
+            user_id=user_id, permission=permission, platform=platform
+        )
     except Exception:  # pragma: no cover - adminpanel not ready/migrated
-        return is_main_admin(user_id)
+        return is_main_admin(user_id, platform)
 
 
 def is_admin(user_id: str) -> bool:

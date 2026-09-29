@@ -15,7 +15,12 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from apps.core.permissions import ALL_PERMISSIONS, is_main_admin, main_admin_id
+from apps.core.permissions import (
+    ALL_PERMISSIONS,
+    default_platform,
+    is_main_admin,
+    main_admin_id,
+)
 
 from .models import AdminRole, AdminUser, ApprovalStatus, CriticalAction, PendingApproval
 
@@ -66,41 +71,50 @@ class AdminService:
             The main :class:`AdminUser`.
         """
         admin, _ = AdminUser.objects.get_or_create(
-            user_id=main_admin_id(),
+            user_id=main_admin_id(platform),
             platform=platform,
             defaults={"role": AdminRole.MAIN, "permissions": list(ALL_PERMISSIONS)},
         )
         return admin
 
     @staticmethod
-    def get(user_id: str, platform: str = "bale") -> AdminUser | None:
+    def get(user_id: str, platform: str | None = None) -> AdminUser | None:
         """Return the admin record for a user, or ``None``."""
-        return AdminUser.objects.filter(
-            user_id=str(user_id), platform=platform, is_active=True
-        ).first()
+        name = (platform or default_platform()).strip().lower()
+        return AdminUser.objects.filter(user_id=str(user_id), platform=name, is_active=True).first()
 
     @staticmethod
-    def is_admin(user_id: str, platform: str = "bale") -> bool:
-        """Return whether the user is an active admin (main or sub)."""
-        if is_main_admin(user_id):
+    def is_admin(user_id: str, platform: str | None = None) -> bool:
+        """Return whether the user is an active admin (main or sub).
+
+        Args:
+            user_id: Caller id.
+            platform: Platform name; defaults to the active platform.
+
+        Returns:
+            ``True`` for the main admin of that platform or a sub-admin record.
+        """
+        name = (platform or default_platform()).strip().lower()
+        if is_main_admin(user_id, name):
             return True
-        return AdminService.get(user_id, platform) is not None
+        return AdminService.get(user_id, name) is not None
 
     @staticmethod
-    def has_permission(user_id: str, permission: str, platform: str = "bale") -> bool:
+    def has_permission(user_id: str, permission: str, platform: str | None = None) -> bool:
         """Return whether a user may perform ``permission``.
 
         Args:
             user_id: Caller id.
             permission: Permission key.
-            platform: Platform name.
+            platform: Platform name; defaults to the active platform.
 
         Returns:
             ``True`` when allowed.
         """
-        if is_main_admin(user_id):
+        name = (platform or default_platform()).strip().lower()
+        if is_main_admin(user_id, name):
             return True
-        record = AdminService.get(user_id, platform)
+        record = AdminService.get(user_id, name)
         return bool(record and record.has_permission(permission))
 
     @staticmethod

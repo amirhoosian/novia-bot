@@ -151,6 +151,13 @@ class Outbox:
 SENT = Outbox()
 
 
+@pytest.fixture(autouse=True)
+def bale_as_active_platform(monkeypatch):
+    """This suite drives the Bale webhook with the Bale admin id."""
+    monkeypatch.setenv("ACTIVE_PLATFORM", "bale")
+    monkeypatch.setenv("BALE_ADMIN_USER_ID", MAIN)
+
+
 @pytest.fixture
 def outbox() -> Outbox:
     """Fresh outbound collector for each test."""

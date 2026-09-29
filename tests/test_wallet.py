@@ -163,18 +163,34 @@ class TestWalletCommands:
 
 
 class TestPermissions:
-    """Only the main admin has full power by default."""
+    """The main admin id is per platform."""
 
-    def test_main_admin_id_default(self) -> None:
+    def test_main_admin_id_is_per_platform(self, monkeypatch) -> None:
         from apps.core.permissions import main_admin_id
 
+        monkeypatch.setenv("TELEGRAM_ADMIN_USER_ID", "1008962574")
+        monkeypatch.setenv("BALE_ADMIN_USER_ID", "259162804")
+        assert main_admin_id("telegram") == "1008962574"
+        assert main_admin_id("bale") == "259162804"
+
+    def test_active_platform_is_honoured(self, monkeypatch) -> None:
+        from apps.core.permissions import main_admin_id
+
+        monkeypatch.setenv("ACTIVE_PLATFORM", "bale")
+        monkeypatch.setenv("BALE_ADMIN_USER_ID", "259162804")
+        monkeypatch.setenv("TELEGRAM_ADMIN_USER_ID", "1008962574")
         assert main_admin_id() == "259162804"
 
-    def test_is_main_admin(self) -> None:
+    def test_is_main_admin(self, monkeypatch) -> None:
         from apps.core.permissions import is_main_admin
 
-        assert is_main_admin("259162804")
-        assert not is_main_admin("1")
+        monkeypatch.setenv("TELEGRAM_ADMIN_USER_ID", "1008962574")
+        monkeypatch.setenv("BALE_ADMIN_USER_ID", "259162804")
+        assert is_main_admin("1008962574", "telegram")
+        assert is_main_admin("259162804", "bale")
+        assert not is_main_admin("1", "telegram")
+        # A Bale id must not grant power on Telegram.
+        assert not is_main_admin("259162804", "telegram")
 
     def test_all_permissions_defined(self) -> None:
         from apps.core.permissions import ALL_PERMISSIONS

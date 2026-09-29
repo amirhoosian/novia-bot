@@ -52,15 +52,20 @@ def test_disabled_file_transfer_endpoints_are_not_wired() -> None:
             resolve("/api/v1/bridge/transfers/")
 
 
+def test_telegram_webhook_is_always_wired() -> None:
+    """Telegram is the primary platform, so its route is unconditional."""
+    resolved = resolve("/api/v1/bridge/webhooks/telegram/")
+    assert resolved.view_name == "bridge-webhook-telegram"
+    assert reverse("bridge-webhook-telegram") == "/api/v1/bridge/webhooks/telegram/"
+
+
 def test_disabled_platform_webhooks_are_not_wired() -> None:
-    """[DISABLED:TELEGRAM_RUBIKA] Telegram/Rubika webhooks must be absent while off."""
+    """[DISABLED:TELEGRAM_RUBIKA] The Rubika webhook must be absent while off."""
     from config.feature_flags import FEATURE_FLAGS
 
     if FEATURE_FLAGS["TELEGRAM_RUBIKA"]:
-        assert reverse("bridge-webhook-telegram")
+        assert reverse("bridge-webhook-rubika")
     else:
-        with pytest.raises(Resolver404):
-            resolve("/api/v1/bridge/webhooks/telegram/")
         with pytest.raises(Resolver404):
             resolve("/api/v1/bridge/webhooks/rubika/")
 
