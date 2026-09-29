@@ -6,6 +6,9 @@ __pycache__/
 venv/
 
 # Environment / secrets
+# NOTE: plain `.env` was previously tracked, which leaked a real bot token
+# into history. It must never be tracked again.
+.env
 .env.*
 !.env.example
 
