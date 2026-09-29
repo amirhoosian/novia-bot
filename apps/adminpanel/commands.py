@@ -157,9 +157,10 @@ def _section_discounts(_chat_id: str, _user_id: str, _key: str) -> str:
 
 
 def _section_wallet(_chat_id: str, user_id: str, _key: str) -> str:
+    from apps.core.permissions import default_platform
     from apps.wallet.services import WalletService
 
-    balance = WalletService.balance_of(user_id=user_id, platform="bale")
+    balance = WalletService.balance_of(user_id=user_id, platform=default_platform())
     return (
         "👛 بخش کیف پول\n\n"
         f"موجودی شما: {balance:,} ریال\n"
