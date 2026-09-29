@@ -474,8 +474,123 @@ def _to_jpeg_bytes(image: object, quality: int) -> bytes | None:
         return None
 
 
+#: Minimum width/height an image is upscaled to before OCR. Tesseract needs
+#: roughly 300 DPI; phone photos of a page are often well below that.
+OCR_MIN_SIDE = 1000
+
+#: Hard cap so a huge photo cannot blow up memory.
+OCR_MAX_SIDE = 3000
+
+
+def _prepare_base_image(data: bytes):
+    """Load an image and apply orientation, size and contrast fixes.
+
+    Handles the three problems that ruin phone photos: wrong EXIF rotation,
+    text that is too small, and uneven lighting.
+
+    Args:
+        data: Raw image bytes.
+
+    Returns:
+        A greyscale ``PIL.Image``.
+
+    Raises:
+        FileToolError: If the image cannot be decoded.
+    """
+    from PIL import Image, ImageOps
+
+    try:
+        image = Image.open(io.BytesIO(data))
+        image = ImageOps.exif_transpose(image)
+    except Exception as exc:
+        raise FileToolError(f"خواندن تصویر ممکن نشد: {exc}") from exc
+
+    grey = image.convert("L")
+
+    # Upscale small photos; Tesseract does much better on bigger glyphs.
+    width, height = grey.size
+    longest = max(width, height)
+    shortest = min(width, height)
+    if 0 < longest < OCR_MAX_SIDE and (shortest < OCR_MIN_SIDE or longest < OCR_MIN_SIDE * 2):
+        factor = min(4.0, OCR_MIN_SIDE / max(1, longest))
+        if factor > 1.05:
+            grey = grey.resize(
+                (int(width * factor), int(height * factor)),
+                Image.LANCZOS,  # type: ignore[attr-defined]
+            )
+
+    # Stretch the contrast: blackboard photos are often dim or washed out.
+    try:
+        from PIL import ImageOps as _Ops
+
+        grey = _Ops.autocontrast(grey, cutoff=1)
+    except Exception:  # pragma: no cover - very old Pillow
+        pass
+    return grey
+
+
+def _binarize(image, threshold: int = 128):
+    """Binarise an image with a fixed threshold.
+
+    Args:
+        image: Greyscale ``PIL.Image``.
+        threshold: Cut-off value (0–255).
+
+    Returns:
+        A black/white ``PIL.Image``.
+    """
+    return image.point(lambda px: 255 if px > threshold else 0, mode="1")
+
+
+def _ocr_variants(image) -> list:
+    """Build the preprocessing variants tried for one image.
+
+    Tesseract behaves very differently on clean, high-contrast text versus
+    dim photos, so several cheap variants are generated and the best result
+    wins.
+
+    Args:
+        image: Prepared greyscale image.
+
+    Returns:
+        A list of ``(name, image)`` pairs.
+    """
+    variants = [("enhanced", image)]
+    try:
+        variants.append(("binarized", _binarize(image, 140)))
+    except Exception:  # pragma: no cover
+        pass
+    return variants
+
+
+def _score_ocr(text: str) -> float:
+    """Score a candidate OCR result so the best variant can be chosen.
+
+    Prefers more recognised words and penalises text that is mostly noise
+    (few letters per character).
+
+    Args:
+        text: Candidate text.
+
+    Returns:
+        A quality score (higher is better).
+    """
+    stripped = (text or "").strip()
+    if not stripped:
+        return 0.0
+    words = stripped.split()
+    letters = sum(1 for ch in stripped if ch.isalpha())
+    digits = sum(1 for ch in stripped if ch.isdigit())
+    # Word count dominates; the ratio rewards text over speckle.
+    return len(words) + (letters + digits) / max(1, len(stripped)) * 2
+
+
 def ocr_image(data: bytes, language: str = "fas+eng") -> FileResult:
-    """Run OCR on an image with ``pytesseract`` (offline, needs tesseract binary).
+    """Run OCR on an image, trying several preprocessing variants.
+
+    Phone photos of whiteboards and printed pages usually need contrast
+    stretching and upscaling before Tesseract can read them, so each variant
+    is tried and the best-scoring text is kept.
 
     Args:
         data: Image bytes.
@@ -489,24 +604,37 @@ def ocr_image(data: bytes, language: str = "fas+eng") -> FileResult:
     """
     try:
         import pytesseract
-        from PIL import Image
     except ImportError as exc:  # pragma: no cover - dependency missing
         raise FileToolError(
             "برای OCR باید pytesseract و Pillow نصب باشند (راهنما: docs/INSTALL_OCR.md)."
         ) from exc
-    try:
-        image = Image.open(io.BytesIO(data))
-    except Exception as exc:
-        raise FileToolError(f"خواندن تصویر ممکن نشد: {exc}") from exc
-    try:
-        text = pytesseract.image_to_string(image, lang=language)
-    except Exception as exc:  # tesseract binary missing / language data missing
+
+    base = _prepare_base_image(data)
+
+    best_text = ""
+    best_score = -1.0
+    best_variant = "enhanced"
+    errors: list[str] = []
+    for name, variant in _ocr_variants(base):
+        try:
+            text = pytesseract.image_to_string(variant, lang=language)
+        except Exception as exc:  # tesseract binary / language data missing
+            errors.append(str(exc))
+            continue
+        score = _score_ocr(text)
+        if score > best_score:
+            best_score, best_text, best_variant = score, (text or "").strip(), name
+
+    if best_score < 0:
+        detail = errors[0] if errors else "خطای نامشخص"
         raise FileToolError(
-            f"موتور Tesseract در دسترس نیست: {exc} (راهنما: docs/INSTALL_OCR.md)"
-        ) from exc
-    text = text.strip()
+            f"موتور Tesseract در دسترس نیست: {detail} (راهنما: docs/INSTALL_OCR.md)"
+        )
+
     return FileResult(
-        text=text,
-        summary=f"🔍 متن تصویر استخراج شد — {len(text.split())} کلمه",
-        stats={"words": len(text.split())},
+        text=best_text,
+        summary=(
+            f"🔍 متن تصویر استخراج شد — {len(best_text.split())} کلمه " f"(روش: {best_variant})"
+        ),
+        stats={"words": len(best_text.split()), "variant": best_variant, "score": best_score},
     )
