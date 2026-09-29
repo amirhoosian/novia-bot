@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import re
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from PIL import Image
@@ -756,19 +757,34 @@ def ocr_image(data: bytes, language: str = "fas+eng", filename: str = "") -> Fil
 
     base = _prepare_base_image(data)
 
+    variants = _ocr_variants(base)
+    # Tesseract is a slow C call, so the variants are run in a thread pool
+    # instead of one after the other: the wall-clock cost is the slowest
+    # variant rather than the sum of all of them.
+    errors: list[str] = []
+
+    def _run(item: tuple[str, object]) -> tuple[str, str, str]:
+        """OCR one variant, capturing the error instead of raising."""
+        name, variant = item
+        try:
+            return name, pytesseract.image_to_string(variant, lang=language), ""
+        except Exception as exc:  # tesseract binary / language data missing
+            return name, "", str(exc)
+
+    with ThreadPoolExecutor(max_workers=min(4, len(variants) or 1)) as pool:
+        results = list(pool.map(_run, variants))
+
     best_text = ""
     best_score = -1.0
     best_variant = "enhanced"
-    errors: list[str] = []
-    for name, variant in _ocr_variants(base):
-        try:
-            text = pytesseract.image_to_string(variant, lang=language)
-        except Exception as exc:  # tesseract binary / language data missing
-            errors.append(str(exc))
+    for name, raw, error in results:
+        if error:
+            errors.append(error)
             continue
+        text = (raw or "").strip()
         score = _score_ocr(text)
         if score > best_score:
-            best_score, best_text, best_variant = score, (text or "").strip(), name
+            best_score, best_text, best_variant = score, text, name
 
     if best_score < 0:
         detail = errors[0] if errors else "خطای نامشخص"

@@ -1081,3 +1081,57 @@ class TestVisionFallback:
             result = vision.transcribe_image(b"\x89PNG\r\n\x1a\n" + b"x" * 8, "a.png")
         assert result.used and result.text == "ok"
         assert captured, "the model was never called"
+
+
+class TestConcurrentOcr:
+    """The OCR variants run in parallel instead of one after another."""
+
+    def test_variants_run_concurrently(self) -> None:
+        import time
+
+        from apps.files import services
+
+        def slow(image, lang="fas+eng"):
+            time.sleep(0.25)
+            return "متن"
+
+        with patch("pytesseract.image_to_string", slow):
+            start = time.time()
+            services.ocr_image(dim_photo(size=(300, 120)))
+            elapsed = time.time() - start
+        # Two variants at 0.25s each: serial would be ~0.5s.
+        assert elapsed < 0.45, f"variants ran serially ({elapsed:.2f}s)"
+
+    def test_best_variant_still_wins_when_parallel(self) -> None:
+        from apps.files import services
+
+        def fake(image, lang="fas+eng"):
+            # Distinguish variants by their pixel content.
+            return "متن خوب کامل" if image.mode == "L" else ".. .."
+
+        with patch("pytesseract.image_to_string", side_effect=fake):
+            result = services.ocr_image(dim_photo())
+        assert "متن خوب" in result.text
+
+    def test_a_failing_variant_does_not_break_the_other(self) -> None:
+        from apps.files import services
+
+        calls = {"n": 0}
+
+        def flaky(image, lang="fas+eng"):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("tesseract hiccup")
+            return "متن سالم"
+
+        with patch("pytesseract.image_to_string", side_effect=flaky):
+            result = services.ocr_image(dim_photo())
+        assert result.text == "متن سالم"
+
+    def test_all_variants_failing_raises_friendly_error(self) -> None:
+        from apps.files import services
+
+        with patch("pytesseract.image_to_string", side_effect=OSError("no engine")):
+            with pytest.raises(FileToolError) as exc:
+                services.ocr_image(dim_photo())
+        assert "Tesseract" in str(exc.value)
