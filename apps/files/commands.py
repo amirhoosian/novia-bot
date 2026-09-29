@@ -9,6 +9,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from .cache import file_digest
+from .cache import get as cache_get
+from .cache import store as cache_store
 from .models import FileAction
 from .progress import STAGES, Progress
 from .tools import FileToolError, help_text, run_file_action, run_text_action, save_result
@@ -303,6 +306,25 @@ def handle_document(handler: CommandHandler, chat_id: str, user_id: str, documen
         _handle_merge(handler, chat_id, user_id, real_name or filename, data)
         return True
 
+    digest = file_digest(data)
+    cached = cache_get(
+        user_id=user_id,
+        platform=handler.platform_name,
+        file_hash=digest,
+        command=action,
+    )
+    if cached is not None:
+        progress.update(STAGES["cached"])
+        _replay(
+            handler,
+            chat_id,
+            cached,
+            filename=real_name or filename,
+        )
+        progress.done("از حافظه موقت خوانده شد")
+        return True
+
+    progress.update(STAGES["process"])
     try:
         result = run_file_action(action, data, real_name or filename, argument)
     except FileToolError as exc:
@@ -312,6 +334,14 @@ def handle_document(handler: CommandHandler, chat_id: str, user_id: str, documen
         logger.exception("File action %s failed", action)
         progress.fail(f"خطا در پردازش فایل: {exc}")
         return True
+
+    cache_store(
+        user_id=user_id,
+        platform=handler.platform_name,
+        file_hash=digest,
+        command=action,
+        result=result,
+    )
     progress.done(result.summary or "پردازش انجام شد")
 
     try:
@@ -335,6 +365,26 @@ def handle_document(handler: CommandHandler, chat_id: str, user_id: str, documen
     else:
         handler.send_message(chat_id, result.summary or "✅ انجام شد.")
     return True
+
+
+def _replay(handler, chat_id, cached, filename: str = "") -> None:
+    """Send a cached result to the user.
+
+    Args:
+        handler: Command handler.
+        chat_id: Target chat.
+        cached: The :class:`apps.files.cache.CacheEntry` to replay.
+        filename: Original file name (fallback name for cached binaries).
+    """
+    if cached.data:
+        result = cached.to_result()
+        if not result.filename:
+            result.filename = f"cached_{filename}"
+        _send_binary(handler, chat_id, result, filename)
+        return
+    body = cached.text or cached.summary
+    if body:
+        handler.send_message(chat_id, f"⚡ {cached.summary}\n\n{body[:3500]}")
 
 
 def _send_binary(

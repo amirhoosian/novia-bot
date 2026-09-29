@@ -55,7 +55,9 @@ class ProcessedFile(models.Model):
         file_hash: SHA-256 hash of the original file bytes.
         command: The file action that was run (``extract``, ``compress``, ...).
         result_path: Path to the processed file on disk.
+        result_filename: Original name of the cached output file.
         result_summary: Short Persian summary of the result.
+        result_text: Cached text output (empty for binary results).
         created_at: When the result was cached.
     """
 
@@ -64,7 +66,9 @@ class ProcessedFile(models.Model):
     file_hash = models.CharField(max_length=64, db_index=True)
     command = models.CharField(max_length=20)
     result_path = models.CharField(max_length=500, blank=True)
+    result_filename = models.CharField(max_length=255, blank=True)
     result_summary = models.TextField(blank=True)
+    result_text = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
