@@ -1,0 +1,111 @@
+"""Shared helpers and fakes for the offline file-tool tests."""
+
+import io
+
+import pytest
+
+from apps.bridge.commands import BaleCommandHandler
+
+pytestmark = pytest.mark.django_db
+
+SAMPLE = "سلام دنیا\nاین یک تست است\nسلام دنیا"
+
+
+def make_pdf(text: str = "Hello PDF") -> bytes:
+    """Build a tiny single-page PDF containing ``text`` (offline, via reportlab)."""
+    from apps.files.services import text_to_pdf
+
+    return text_to_pdf(text)
+
+
+#: Every message the bot sends, whatever channel it uses (plain text,
+#: glass keyboard, or an in-place progress edit).
+OUTBOX: list[str] = []
+
+
+class _StubConnector:
+    """Connector that records everything instead of calling Bale."""
+
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+        self.edits: list[str] = []
+
+    def send_message(self, chat_id: str, text: str) -> dict:
+        self.messages.append(text)
+        OUTBOX.append(text)
+        return {"message_id": len(self.messages)}
+
+    def send_message_with_id(self, chat_id: str, text: str) -> str:
+        self.messages.append(text)
+        OUTBOX.append(text)
+        return str(len(self.messages))
+
+    def send_message_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
+        self.messages.append(text)
+        OUTBOX.append(text)
+        return {"message_id": len(self.messages)}
+
+    def send_inline_keyboard(self, chat_id: str, text: str, buttons) -> dict:
+        self.messages.append(text)
+        OUTBOX.append(text)
+        return {"message_id": len(self.messages)}
+
+    def edit_message_text(self, chat_id: str, message_id: int, text: str, markup=None):
+        self.edits.append(text)
+        OUTBOX.append(text)
+        return {"message_id": message_id}
+
+    def upload_file(self, file, target_chat_ref: str, caption: str = "") -> dict:
+        OUTBOX.append(f"[file] {file.filename}")
+        return {"message_id": len(self.messages)}
+
+    def download_file(self, file_ref: str):
+        from apps.platforms.base import PlatformFile
+
+        return PlatformFile(content=b"hi", filename="a.txt", mime_type="text/plain")
+
+
+def dim_photo(size: tuple[int, int] = (420, 160)) -> bytes:
+    """A low-resolution, low-contrast image (worst case in the wild)."""
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+
+    image = Image.new("L", size, 70)
+    draw = ImageDraw.Draw(image)
+    for index in range(3):
+        draw.text((15, 20 + index * 40), "text", fill=120)
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def progress_says(stub, needle: str) -> bool:
+    """Return whether a text was delivered on any progress channel.
+
+    The reporter edits the status message when possible and falls back to a
+    normal message otherwise, so both are checked.
+
+    Args:
+        stub: The stub connector.
+        needle: Substring to look for.
+
+    Returns:
+        ``True`` when the text was delivered.
+    """
+    return any(needle in text for text in stub.messages + stub.edits)
+
+
+def make_handler() -> tuple[BaleCommandHandler, list[str]]:
+    """Bale handler whose replies land in the shared :data:`OUTBOX`."""
+    handler = BaleCommandHandler.__new__(BaleCommandHandler)
+    handler.send_message = lambda chat_id, text: OUTBOX.append(text)  # type: ignore[method-assign]
+    return handler, OUTBOX
+
+
+def roundtrip_docx(data: bytes) -> str:
+    """Read back a generated .docx and return its text."""
+    import docx
+
+    document = docx.Document(io.BytesIO(data))
+    return "\n".join(p.text for p in document.paragraphs)
