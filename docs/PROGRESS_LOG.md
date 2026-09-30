@@ -438,3 +438,33 @@
   `input_field_placeholder`. Added `remove_keyboard()` to hide the menu again.
   Six regression tests cover the flag, the shape, and that a reply keyboard is
   never serialised as an inline one.
+
+- 2026-09-30 | Telegram parity audit — found the real cause
+
+  Reported symptoms: no progress bar, no inline keyboards, no reply keyboard, no
+  navigation, no callbacks. Audit result: **every method already exists on the
+  Telegram connector** (all 12 named ones plus webhooks, Mini App and
+  `remove_keyboard`). Nothing was missing, so the "implement the missing
+  methods" theory could not be the cause.
+
+  Three genuine defects were found and fixed:
+
+  1. **`parse_mode` was never sent.** The copy in `nav.py` contains `<b>` tags
+     (11 of them), so Telegram rendered them literally — every glass screen
+     looked broken. Now sent as `parse_mode=HTML`, with an `escape_html()`
+     helper applied to the dynamic text (usernames, plan titles) that is
+     interpolated into marked-up messages, so a `<` in a plan name can no
+     longer make Telegram reject the whole message.
+  2. **API rejections were swallowed.** `send_message` caught every exception,
+     so a rejected payload looked exactly like "the keyboard doesn't work".
+     The connector now raises `PlatformConnectorError` carrying Telegram's own
+     description.
+  3. **No way to diagnose it.** Added `manage.py telegram_doctor`, which checks
+     the switch, the token, TCP reachability, the TLS handshake, the webhook
+     and the admin id — and deliberately separates "TCP open, TLS reset", the
+     signature of outbound HTTPS interference.
+
+  Run against this host, the doctor reports the actual problem:
+  `tcp: reachable` but `tls: handshake failed` — Telegram's TLS is being reset
+  here while Bale is reachable. That alone would produce every reported symptom,
+  because nothing can be sent to Telegram at all.

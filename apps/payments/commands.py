@@ -191,7 +191,8 @@ def handle_admin_payments(
     lines = ["💳 درخواست‌های در انتظار تایید:", ""]
     for row in rows:
         lines.append(
-            f"#{row.pk} — {row.plan.title} — {row.amount:,} ریال — @{row.username or row.user_id}"
+            f"#{row.pk} — {card._safe(row.plan.title)} — {row.amount:,} ریال "
+            f"— @{card._safe(row.username or row.user_id)}"
         )
     handler.send_message(chat_id, "\n".join(lines))
     for row in rows:
@@ -249,8 +250,8 @@ def handle_admin_payment_info(
     lines = [
         f"💳 درخواست #{row.pk}",
         "",
-        f"کاربر: @{row.username or '—'} ({row.user_id})",
-        f"پلن: {row.plan.title}",
+        f"کاربر: @{card._safe(row.username) or '—'} ({card._safe(row.user_id)})",
+        f"پلن: {card._safe(row.plan.title)}",
         f"مبلغ: {row.amount:,} ریال",
         f"وضعیت: {row.get_status_display()}",
         f"تاریخ: {row.created_at:%Y-%m-%d %H:%M}",

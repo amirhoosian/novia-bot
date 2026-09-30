@@ -23,6 +23,21 @@ from .models import CardInfo, PaymentRequest, PaymentRequestStatus
 
 logger = logging.getLogger(__name__)
 
+
+def _safe(value) -> str:
+    """Escape user-controlled text for Telegram's HTML parse mode.
+
+    Args:
+        value: Any value that ends up in a message.
+
+    Returns:
+        The escaped string (empty for ``None``).
+    """
+    from apps.platforms.telegram import escape_html
+
+    return escape_html("" if value is None else value)
+
+
 #: ``callback_data`` prefixes for the two decision buttons.
 APPROVE_PREFIX = "pay:ok:"
 REJECT_PREFIX = "pay:no:"
@@ -130,7 +145,7 @@ def create_request(
     )
 
 
-def admin_text(request_obj: PaymentRequest) -> str:
+def admin_text(request_obj: PaymentRequest) -> str:  # noqa: D401
     """Build the Persian notification sent to the admin.
 
     Args:
@@ -142,9 +157,9 @@ def admin_text(request_obj: PaymentRequest) -> str:
     return (
         "🔔 درخواست پرداخت جدید\n"
         "━━━━━━━━━━━━━━━━━\n"
-        f"کاربر: @{request_obj.username or '—'} ({request_obj.user_id})\n"
+        f"کاربر: @{_safe(request_obj.username) or '—'} ({_safe(request_obj.user_id)})\n"
         f"مبلغ: {request_obj.amount:,} ریال\n"
-        f"پلن: {request_obj.plan.title}\n"
+        f"پلن: {_safe(request_obj.plan.title)}\n"
         f"شناسه: #{request_obj.pk}"
     )
 

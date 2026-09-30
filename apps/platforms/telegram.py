@@ -16,6 +16,22 @@ from .bale import build_inline_markup
 from .base import PlatformConnector, PlatformConnectorError, PlatformFile
 
 
+def escape_html(text: str) -> str:
+    """Escape a string for Telegram's HTML parse mode.
+
+    Dynamic text (usernames, plan titles, card numbers) must be escaped before
+    it is embedded in marked-up copy, otherwise ``<`` or ``&`` makes Telegram
+    reject the whole message with *Bad Request*.
+
+    Args:
+        text: Raw text.
+
+    Returns:
+        The text with ``&``, ``<`` and ``>`` replaced by entities.
+    """
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 class TelegramConnector(PlatformConnector):
     platform_name = "telegram"
 
@@ -31,6 +47,9 @@ class TelegramConnector(PlatformConnector):
 
     # --- low-level helpers -------------------------------------------------
 
+    #: Telegram renders our copy (it contains <b> tags) as HTML.
+    parse_mode = "HTML"
+
     def _post(self, method: str, payload: dict) -> dict:
         """POST to a Bot API method and return the ``result``.
 
@@ -44,13 +63,22 @@ class TelegramConnector(PlatformConnector):
         Raises:
             PlatformConnectorError: If Telegram reports ``ok: false``.
         """
+        body = dict(payload)
+        if self.parse_mode and "text" in body and "parse_mode" not in body:
+            body["parse_mode"] = self.parse_mode
         response = requests.post(
-            f"{self.bot_api_url}/{method}", json=payload, timeout=self.timeout_seconds
+            f"{self.bot_api_url}/{method}", json=body, timeout=self.timeout_seconds
         )
         response.raise_for_status()
-        body = response.json()
-        self._validate_json_response(body)
-        result = body.get("result", {})
+        payload_json = response.json()
+        if not payload_json.get("ok"):
+            # Surface Telegram's own reason; a rejected markup is otherwise silent.
+            raise PlatformConnectorError(
+                f"Telegram rejected {method}: "
+                f"{payload_json.get('description', 'unknown error')}"
+            )
+        self._validate_json_response(payload_json)
+        result = payload_json.get("result", {})
         return result if isinstance(result, (dict, list)) else {}
 
     def _post_raw(self, method: str, payload: dict):
@@ -66,13 +94,20 @@ class TelegramConnector(PlatformConnector):
         Returns:
             The raw ``result`` value.
         """
+        body = dict(payload)
+        if self.parse_mode and "text" in body and "parse_mode" not in body:
+            body["parse_mode"] = self.parse_mode
         response = requests.post(
-            f"{self.bot_api_url}/{method}", json=payload, timeout=self.timeout_seconds
+            f"{self.bot_api_url}/{method}", json=body, timeout=self.timeout_seconds
         )
         response.raise_for_status()
-        body = response.json()
-        self._validate_json_response(body)
-        return body.get("result", False)
+        body_json = response.json()
+        if not body_json.get("ok"):
+            raise PlatformConnectorError(
+                f"Telegram rejected {method}: " f"{body_json.get('description', 'unknown error')}"
+            )
+        self._validate_json_response(body_json)
+        return body_json.get("result", False)
 
     def _get(self, method: str, params: dict | None = None) -> dict:
         """GET a Bot API method and return the ``result``.
@@ -89,6 +124,10 @@ class TelegramConnector(PlatformConnector):
         )
         response.raise_for_status()
         body = response.json()
+        if not body.get("ok"):
+            raise PlatformConnectorError(
+                f"Telegram rejected {method}: {body.get('description', 'unknown error')}"
+            )
         self._validate_json_response(body)
         result = body.get("result", {})
         return result if isinstance(result, (dict, list)) else {}

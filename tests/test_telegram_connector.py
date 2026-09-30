@@ -328,3 +328,65 @@ class TestReplyKeyboard:
         with patch("requests.post", rec.post):
             connector.remove_keyboard("1")
         assert rec.calls[0][2]["reply_markup"] == {"remove_keyboard": True}
+
+
+class TestParseModeAndEscaping:
+    """Our copy contains <b> tags, so Telegram must be told to parse HTML."""
+
+    def test_send_message_includes_parse_mode(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_message("1", "سلام <b>دنیا</b>")
+        assert rec.calls[0][2]["parse_mode"] == "HTML"
+
+    def test_parse_mode_on_markup_messages(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_message_with_markup("1", "t", {"inline_keyboard": []})
+        assert rec.calls[0][2]["parse_mode"] == "HTML"
+
+    def test_parse_mode_on_edit(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.edit_message_text("1", 5, "در حال پردازش")
+        assert rec.calls[0][2]["parse_mode"] == "HTML"
+
+    def test_markup_is_not_double_escaped(self, connector) -> None:
+        """Our own tags must reach Telegram verbatim, not as &lt;b&gt;."""
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_message("1", "<b>کیف پول</b>")
+        assert rec.calls[0][2]["text"] == "<b>کیف پول</b>"
+
+    def test_escape_html(self) -> None:
+        from apps.platforms.telegram import escape_html
+
+        assert escape_html("a & b") == "a &amp; b"
+        assert escape_html("<script>") == "&lt;script&gt;"
+        assert escape_html("پلن &lt;ب&gt;") == "پلن &amp;lt;ب&amp;gt;"
+
+    @staticmethod
+    def _raw(body: dict) -> MagicMock:
+        """A response object returning a raw Telegram body (not wrapped)."""
+        response = MagicMock()
+        response.json.return_value = body
+        return response
+
+    def test_api_rejection_is_surfaced(self, connector) -> None:
+        """A rejected payload must raise, not vanish silently."""
+        from apps.platforms.base import PlatformConnectorError
+
+        error = self._raw({"ok": False, "description": "Bad Request: can't parse entities"})
+        with patch("requests.post", return_value=error):
+            with pytest.raises(PlatformConnectorError) as exc:
+                connector.send_message("1", "<broken")
+        assert "can't parse entities" in str(exc.value)
+
+    def test_get_rejection_is_surfaced(self, connector) -> None:
+        from apps.platforms.base import PlatformConnectorError
+
+        error = self._raw({"ok": False, "description": "Unauthorized"})
+        with patch("requests.get", return_value=error):
+            with pytest.raises(PlatformConnectorError) as exc:
+                connector.get_webhook_info()
+        assert "Unauthorized" in str(exc.value)
