@@ -114,6 +114,37 @@ def test_webapp_page_serves_html(client, admin_env):
     assert "198-105-112-24" not in body  # origin comes from the server, not the page
 
 
+def test_webapp_returns_html_not_json(client, admin_env):
+    """Regression: DRF used to JSON-quote the whole document.
+
+    ``Response(html_string)`` runs through ``JSONRenderer`` (or the Browsable
+    API), so the browser received ``"<!doctype html>…"`` instead of a page.
+    """
+    resp = client.get("/webapp/")
+    assert resp.status_code == 200
+    assert "text/html" in resp["Content-Type"]
+    assert not resp["Content-Type"].startswith("application/json")
+    body = resp.content
+    assert body.startswith(b"<!doctype html>")
+    assert b"telegram-web-app.js" in body
+    # The document itself, not a JSON-escaped copy of it.
+    assert not body.startswith(b'"')
+    assert b'"<!doctype html>' not in body
+    assert b'\n<html lang="fa" dir="rtl">' in body
+    assert b"window.Telegram.WebApp.ready();" in body
+    assert b"window.Telegram.WebApp.expand();" in body
+    assert b"const initData = window.Telegram.WebApp.initData;" in body
+    assert b"fetch('/api/v1/webapp/verify/', {" in body
+    # The Mini App page is HTML; the verification API stays JSON.
+    api = client.post(
+        "/api/v1/webapp/verify/",
+        data=json.dumps({"init_data": ""}),
+        content_type="application/json",
+    )
+    assert api.status_code == 403
+    assert "application/json" in api["Content-Type"]
+
+
 # --- admin commands ------------------------------------------------------
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 
+from django.http import HttpResponse
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -98,8 +99,18 @@ class WebAppPageView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def get(self, request, *args, **kwargs):
-        """Render the page shell (data is fetched from the verify endpoint)."""
-        return Response(_PAGE, status=200, content_type="text/html; charset=utf-8")
+        """Render the page shell (data is fetched from the verify endpoint).
+
+        The page is plain HTML, so it leaves DRF untouched: handing
+        ``Response`` a string makes ``JSONRenderer`` quote the whole document
+        (``"<!doctype html>…"``) and the Browsable API wraps it again — the
+        browser then shows JSON instead of the Mini App. ``HttpResponse``
+        bypasses content negotiation entirely and keeps ``text/html``.
+
+        Returns:
+            The HTML document as a ``text/html`` response.
+        """
+        return HttpResponse(_PAGE, content_type="text/html; charset=utf-8")
 
 
 _PAGE = """<!doctype html>
@@ -108,56 +119,106 @@ _PAGE = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>نویدیا</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;700&display=swap" rel="stylesheet">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
- body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:20px}
- h1{font-size:19px;margin:0 0 4px}
- .muted{color:#94a3b8;font-size:13px;margin-bottom:16px}
- .card{background:#1e293b;border-radius:14px;padding:14px;margin-bottom:10px}
- .row{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #334155}
+ :root{--bg:#0f172a;--fg:#e2e8f0;--muted:#94a3b8;--card:#1e293b;--line:#334155;--accent:#38bdf8;--on-accent:#0f172a;--err:#7f1d1d}
+ *{box-sizing:border-box}
+ body{font-family:Vazirmatn,system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);margin:0;padding:20px;min-height:100vh}
+ .head{text-align:center;margin-bottom:16px}
+ .avatar{width:76px;height:76px;border-radius:50%;background:var(--accent);color:var(--on-accent);font-size:32px;font-weight:700;display:flex;align-items:center;justify-content:center;margin:0 auto 10px;box-shadow:0 6px 18px rgba(0,0,0,.35)}
+ .name{font-weight:700;font-size:17px;margin:6px 0 0}
+ .muted{color:var(--muted);font-size:13px;margin-top:4px}
+ .badge{display:inline-block;background:var(--accent);color:var(--on-accent);border-radius:999px;padding:2px 12px;font-size:12px;font-weight:700;margin-top:8px}
+ .card{background:var(--card);border-radius:14px;padding:4px 14px;margin-bottom:10px}
+ .row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
  .row:last-child{border-bottom:0}
- .k{color:#94a3b8}
- .v{font-weight:600}
- .err{background:#7f1d1d;padding:12px;border-radius:12px}
+ .k{color:var(--muted);white-space:nowrap}
+ .v{font-weight:600;text-align:end}
+ .spinner{width:36px;height:36px;border:4px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;margin:26px auto}
+ @keyframes spin{to{transform:rotate(360deg)}}
+ .err{display:none;background:var(--err);padding:12px 14px;border-radius:12px;margin-bottom:10px}
+ .hidden{display:none}
 </style>
 </head>
 <body>
-<h1>📊 حساب کاربری نویدیا</h1>
-<div class="muted" id="sub">در حال بارگذاری…</div>
+<div class="head">
+ <div class="avatar" id="avatar">؟</div>
+ <p class="name" id="name">در حال بارگذاری…</p>
+ <div class="muted" id="handle">—</div>
+ <div class="muted" id="uid">—</div>
+ <div class="badge hidden" id="badge">⭐ اشتراک فعال</div>
+</div>
+<div class="spinner" id="spinner"></div>
+<div class="err" id="err"></div>
 <div id="out"></div>
 <script>
-const tg = window.Telegram.WebApp;
-tg.ready(); tg.expand();
-const initData = tg.initData || "";
-fetch("/api/v1/webapp/verify/", {
-  method: "POST",
-  headers: {"Content-Type": "application/json"},
-  body: JSON.stringify({init_data: initData})
-}).then(r => r.json().then(d => ({ok: r.ok, d})))
-  .then(({ok, d}) => {
-    const out = document.getElementById("out");
-    if (!ok) { out.innerHTML = '<div class="err">❌ ' + (d.error || "داده نامعتبر") + "</div>"; return; }
-    const u = d.user;
-    const rows = [
-      ["🆔 شناسه", u.user_id],
-      ["👤 نام", u.name || "—"],
-      ["🔗 یوزرنیم", u.username ? "@" + u.username : "—"],
-      ["📅 عضویت", u.first_seen_at ? new Date(u.first_seen_at).toLocaleDateString("fa") : "—"],
-      ["📊 پیام‌ها", u.message_count],
+(function () {
+  var stub = {ready: function () {}, expand: function () {}, initData: "", initDataUnsafe: {}, themeParams: {}};
+  window.Telegram = window.Telegram || {};
+  window.Telegram.WebApp = window.Telegram.WebApp || stub;
+  var tg = window.Telegram.WebApp;
+  window.Telegram.WebApp.ready();
+  window.Telegram.WebApp.expand();
+  const initData = window.Telegram.WebApp.initData;
+
+  var tp = tg.themeParams || {};
+  var root = document.documentElement.style;
+  var map = {bg_color: "--bg", text_color: "--fg", hint_color: "--muted",
+             button_color: "--accent", button_text_color: "--on-accent",
+             section_bg_color: "--card", secondary_bg_color: "--card"};
+  Object.keys(map).forEach(function (key) { if (tp[key]) root.setProperty(map[key], tp[key]); });
+
+  function esc(value) {
+    return String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, function (ch) {
+      return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch];
+    });
+  }
+  function fail(message) {
+    document.getElementById("spinner").classList.add("hidden");
+    var box = document.getElementById("err");
+    box.textContent = message;
+    box.style.display = "block";
+  }
+  function fill(u) {
+    document.getElementById("spinner").classList.add("hidden");
+    var name = u.name || "کاربر نویدیا";
+    document.getElementById("name").textContent = name;
+    document.getElementById("handle").textContent = u.username ? "@" + u.username : "بدون یوزرنیم";
+    document.getElementById("uid").textContent = "شناسه: " + esc(u.user_id);
+    document.getElementById("avatar").textContent = (name.trim().charAt(0) || "?");
+    if (u.subscription_active) document.getElementById("badge").classList.remove("hidden");
+    var rows = [
       ["💎 اشتراک", u.subscription || "ندارد"],
       ["📅 انقضا", u.expires_at ? new Date(u.expires_at).toLocaleDateString("fa") : "—"],
-      ["💰 موجودی", u.balance.toLocaleString("fa") + " ریال"],
-      ["🛒 خرید", u.purchase_count],
-      ["💵 مجموع پرداختی", u.total_paid.toLocaleString("fa") + " ریال"],
+      ["💰 موجودی", Number(u.balance || 0).toLocaleString("fa") + " ریال"],
+      ["📅 عضویت از", u.first_seen_at ? new Date(u.first_seen_at).toLocaleDateString("fa") : "—"],
+      ["📊 پیام‌ها", u.message_count],
+      ["🛒 خریدها", u.purchase_count],
+      ["💵 مجموع پرداختی", Number(u.total_paid || 0).toLocaleString("fa") + " ریال"],
       ["📄 فایل‌ها", u.file_count]
     ];
-    out.innerHTML = rows.map(([k,v]) =>
-      '<div class="card"><div class="row"><span class="k">' + k +
-      '</span><span class="v">' + v + "</span></div></div>").join("");
-    document.getElementById("sub").textContent = "✅ تأیید شده توسط تلگرام";
-  })
-  .catch(e => { document.getElementById("out").innerHTML =
-    '<div class="err">❌ خطای شبکه</div>'; });
+    document.getElementById("out").innerHTML = rows.map(function (pair) {
+      return '<div class="card"><div class="row"><span class="k">' + pair[0] +
+             '</span><span class="v">' + esc(pair[1]) + "</span></div></div>";
+    }).join("");
+  }
+
+  fetch('/api/v1/webapp/verify/', {
+    method: 'POST',
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({initData: initData, init_data: initData})
+  }).then(function (r) {
+    return r.json().then(function (d) { return {ok: r.ok, d: d}; });
+  }).then(function (res) {
+    if (!res.ok) { fail("❌ " + (res.d.error || "داده نامعتبر")); return; }
+    fill(res.d.user || {});
+  }).catch(function () {
+    fail("❌ خطای شبکه؛ دوباره تلاش کنید.");
+  });
+})();
 </script>
 </body>
 </html>"""
