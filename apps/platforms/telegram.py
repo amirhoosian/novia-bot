@@ -252,6 +252,11 @@ class TelegramConnector(PlatformConnector):
     def _send_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
         """Send a message carrying a keyboard markup.
 
+        ``markup`` is sent as a nested object, not ``json.dumps(markup)``: the
+        body is posted as JSON, so the whole payload — including the keyboard —
+        is encoded in one go. Wrapping the keyboard in a string would make
+        Telegram answer *Bad Request: can't parse reply_markup*.
+
         Args:
             chat_id: Target chat id.
             text: Message text.
@@ -425,6 +430,30 @@ class TelegramConnector(PlatformConnector):
             "answerCallbackQuery",
             {"callback_query_id": callback_query_id, "text": text},
         )
+
+    def set_chat_menu_button(
+        self, webapp_url: str, text: str = "\U0001f680 Mini App", chat_id: str | None = None
+    ) -> dict:
+        """Put a Mini App button in the chat's menu bar.
+
+        Args:
+            webapp_url: HTTPS URL of the Mini App.
+            text: Label shown on the button.
+            chat_id: Target chat; ``None`` sets the default menu for all chats.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        body: dict = {
+            "menu_button": {
+                "type": "web_app",
+                "text": text,
+                "web_app": {"url": webapp_url},
+            }
+        }
+        if chat_id:
+            body["chat_id"] = chat_id
+        return self._post("setChatMenuButton", body)
 
     # --- webhook & updates -------------------------------------------------
 

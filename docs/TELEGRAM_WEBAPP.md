@@ -1,115 +1,108 @@
-# اپلیکیشن کوچک تلگرام (Mini App)
+# Telegram Mini App
 
-ربات یک **اپلیکیشن کوچک (Mini App)** دارد که فهرست پلن‌های اشتراک را
-داخل مرورگر داخلی تلگرام نشان می‌دهد.
+## No domain purchase needed
 
-- آدرس صفحه: `https://<your-domain>/api/v1/bridge/mini/`
-- دستور ربات: `/mini`
-- کد سرور: `apps/bridge/miniapp.py` و `MiniAppView` در `apps/bridge/views.py`
+The Mini App is served from the deployment host itself:
 
----
-
-## ۱) چطور کار می‌کند؟
-
-1. کاربر `/mini` را می‌زند.
-2. ربات یک دکمه با قالب `web_app` می‌فرستد:
-
-```json
-{"inline_keyboard": [[{"text": "🚀 باز کردن", "web_app": {"url": "https://..."}}]]}
+```
+https://198-105-112-24.nip.io/webapp/
 ```
 
-3. تلگرام صفحه را در یک مرورگر داخلی باز می‌کند و `initData` را به آدرس اضافه
-   می‌کند — یک رشتهٔ امضاشده با توکن ربات.
-4. سرور امضا را بررسی می‌کند (`verify_init_data`) و فقط در صورت معتبر بودن به
-   دادهٔ کاربر اعتماد می‌کند.
+`nip.io` resolves an IP to a hostname and Let's Encrypt issues a real
+certificate for it, so Telegram's requirement — a public HTTPS origin — is met
+without buying a domain. Two conditions must hold:
 
-> ⚠️ **تلگرام فقط آدرس HTTPS قبول می‌کند.** لوکال با `runserver` کار نمی‌کند؛
-> برای تست از یک تونل (Cloudflare Tunnel یا ngrok) استفاده کنید.
+1. Port 443 must serve this Django app, and the certificate must be valid.
+2. The URL must not redirect to a non-HTTPS scheme, and must not sit behind
+   HTTP Basic auth.
 
----
-
-## ۲) راه‌اندازی
-
-### گام ۱: دامنه و HTTPS
-
-یک دامنه با گواهی معتبر لازم است (مثلاً Let's Encrypt).
-
-### گام ۲: آدرس را به ربات بدهید
+Set the origin in one place:
 
 ```bash
-# در فایل .env
-MINIAPP_URL=https://your-domain.com/api/v1/bridge/mini/
+WEBAPP_BASE_URL=https://198-105-112-24.nip.io
 ```
 
-### گام ۳: در BotFather تنظیم کنید
+## How the signature check works
 
-```
-/newapp  →  یک اپ بسازید
-/setmenubutton  →  آدرس Mini App را بدهید
-```
+Telegram does not tell the server who the user is. It hands the page a signed
+`initData` string, and the page posts that string to the server. The server
+recomputes the signature and only then trusts the identity — the browser is
+treated as untrusted throughout.
 
-### گام ۴: تست
+The algorithm (documented by Telegram, implemented in
+`apps/bridge/miniapp.py::verify_init_data`):
+
+1. Take every field of `initData` **except** `hash` and `signature`.
+2. Sort the keys, and join `key=value` pairs with `\n`. Crucially these are the
+   **raw, still URL-encoded** values, not decoded ones.
+3. Derive a secret key:
+
+   ```
+   secret = HMAC_SHA256(key = "WebAppData", msg = bot_token)
+   ```
+
+4. Compute `hash = HMAC_SHA256(key = secret, msg = check_string)`.
+5. Compare against the received `hash` with `hmac.compare_digest`
+   (constant time, so the check does not leak the signature by timing).
+
+If the comparison fails — or the token is unset, the hash is missing, or the
+`user` blob is malformed — the endpoint returns **403** and no user data.
+Nothing is read from the database before the signature passes, so a forged
+request cannot even probe for account existence.
+
+Values are decoded with `unquote_plus` (not `unquote`): `urlencode` writes a
+space as `+`, and a plain `unquote` would leave that `+` in place, making the
+JSON parse fail and turning a malformed payload into a 500 instead of a 403.
+
+## Endpoints
+
+| Path | Method | Purpose |
+|---|---|---|
+| `/webapp/` | GET | The Mini App page (loads `telegram-web-app.js`) |
+| `/api/v1/webapp/verify/` | POST | Verifies `initData`, returns the user's account facts |
+
+Both are unauthenticated by design — the signature *is* the authentication.
+Both are mounted at the site root in `config/urls.py` so the public paths are
+exactly as documented.
+
+The verify response contains: name, username, id, join date, message count,
+subscription and its expiry, wallet balance, purchase count, total paid, and
+processed file count.
+
+## Publishing the menu button
 
 ```bash
-python manage.py register_telegram_webhook https://your-domain.com
-# بعد در ربات: /mini
+python manage.py telegram_doctor     # confirm the API is reachable first
+/setup_webapp                        # as the main admin, in chat
 ```
 
----
+`/setup_webapp` calls `setChatMenuButton`, so the 🚀 Mini App button appears in
+the chat menu for every user. It is restricted to the main admin
+(`TELEGRAM_ADMIN_USER_ID`) and reports a clear Persian error if the Telegram API
+rejects the call.
 
-## ۳) دریافت داده از اپ (initData)
+## Testing it
 
-تلگرام `initData` را به‌صورت این query string می‌فرستد:
+Automated — signature handling, including the rejection paths:
 
-```
-user=%7B%22id%22%3A123%2C%22first_name%22%3A%22amir%22%7D&auth_date=1700000000&hash=...
-```
-
-امضا با این الگوریتم ساخته می‌شود:
-
-```
-secret_key = HMAC_SHA256(key = "WebAppData", message = bot_token)
-hash       = HMAC_SHA256(key = secret_key,  message = check_string)
-check_string = خطوط "key=value" برای همهٔ فیلدها (به جز hash و signature)
-               که بر اساس نام کلید مرتب شده‌اند
+```bash
+pytest tests/test_webapp_and_userinfo.py -q
 ```
 
-**مهم:** مقادیر باید همان‌طور که در URL آمده‌اند (خام و هنوز URL-encoded) استفاده
-شوند، نه نسخهٔ decode‌شده.
+This covers a valid signature, a tampered hash, a signature made with a
+different token, and an empty `init_data`.
 
-در پایتون:
+Manually, from a real client:
 
-```python
-from apps.bridge.miniapp import verify_init_data
+1. Start the bot and send `/start` so the bot can message you.
+2. Run `/setup_webapp` as the main admin.
+3. Open the chat, tap the 🚀 Mini App button in the menu.
+4. The page should show a ✅ line and a card per field.
+5. Resending a request with an edited `init_data` must return 403:
 
-user = verify_init_data(request.GET["initData"], settings.TELEGRAM_BOT_TOKEN)
-print(user["id"], user["first_name"])
-```
-
-اگر امضا نادرست باشد `MiniAppError` پرتاب می‌شود و هیچ داده‌ای پذیرفته
-نمی‌شود (حتی خود صفحه هم داده کاربر را نمایش نمی‌دهد).
-
----
-
-## ۴) از داخل اپ به ربات داده فرستادن
-
-اگر می‌خواهید اپ بتواند به ربات پیام بدهد (مثلاً «پرداخت کردم»):
-
-```javascript
-const tg = window.Telegram.WebApp;
-tg.ready();
-tg.sendData(JSON.stringify({ action: "subscribe", plan: "pro" }));
-```
-
-در وب‌هوک، این داده در فیلد `web_app_data` از همان آپدیت پیام می‌آید.
-
----
-
-## ۵) عیب‌یابی
-
-| مشکل | علت | راه‌حل |
-|------|-----|--------|
-| دکمه باز نمی‌شود | آدرس HTTP است | حتماً HTTPS باشد |
-| «امضای داده معتبر نیست» | `initData` دستکاری شده یا توکن اشتباه است | توکن `@BotFather` را بررسی کنید |
-| صفحه خالی است | پلنی در دیتابیس نیست | `python manage.py seed_plans` |
-| دکمه در نسخه قدیمی تلگرام کار نمی‌کند | کلاینت قدیمی | در تست‌ها `callback_query_id` را بررسی کنید |
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' \
+     -X POST https://198-105-112-24.nip.io/api/v1/webapp/verify/ \
+     -H 'Content-Type: application/json' -d '{"init_data": "hash=deadbeef"}'
+   # expect: 403
+   ```

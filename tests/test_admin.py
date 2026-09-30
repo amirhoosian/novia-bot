@@ -493,7 +493,10 @@ class TestAdminCommands:
         WalletService.deposit(user_id="1234", amount=5000)
         handler, sent = make_handler()
         handler.handle_command("1", MAIN, "/admin_user_info 1234")
-        assert "کاربر 1234" in sent[0]
+        # The card is the layout required by the Telegram admin spec: an id line
+        # plus the wallet balance. A user with no profile row (only a wallet)
+        # must still be inspectable.
+        assert "<code>1234</code>" in sent[0]
         assert "5,000" in sent[0]
 
     def test_admin_user_info_requires_permission(self) -> None:

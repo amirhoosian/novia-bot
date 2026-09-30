@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 
 from apps.core.permissions import is_main_admin, main_admin_id
 
+from .guards import deny as _deny
+from .guards import require as _require
 from .keyboards import admin_keyboard, admin_menu_text, approval_buttons
 from .models import CriticalAction
 from .services import AdminError, AdminService
@@ -19,20 +21,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from apps.bridge.commands import CommandHandler
 
 logger = logging.getLogger(__name__)
-
-DENIED = "⛔️ شما دسترسی لازم برای این عملیات را ندارید.\nاین بخش فقط برای مدیران فعال است."
-
-
-def _deny(handler: CommandHandler, chat_id: str) -> None:
-    handler.send_message(chat_id, DENIED)
-
-
-def _require(handler: CommandHandler, chat_id: str, user_id: str, perm: str) -> bool:
-    """Send a denial message and return ``False`` when the permission is missing."""
-    if AdminService.has_permission(user_id, perm, platform=handler.platform_name):
-        return True
-    _deny(handler, chat_id)
-    return False
 
 
 def _ask_approval(
@@ -555,35 +543,6 @@ def handle_admin_discount(handler: CommandHandler, chat_id: str, user_id: str, c
     )
 
 
-def handle_admin_user_info(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
-    """``/admin_user_info <user_id>`` — show everything known about a user."""
-    parts = cmd.split()
-    if len(parts) < 2:
-        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_user_info <شناسه>")
-        return
-    target = parts[1]
-    if not _require(handler, chat_id, user_id, "users"):
-        return
-    from apps.payments.models import Payment
-    from apps.subscriptions.models import Subscription
-    from apps.wallet.services import WalletService
-
-    balance = WalletService.balance_of(user_id=target)
-    sub = Subscription.objects.filter(user_id=target).first()
-    payments = Payment.objects.filter(user_id=target).count()
-    lines = [
-        f"👤 کاربر {target}",
-        "",
-        f"👛 موجودی: {balance:,} ریال",
-        f"⭐ اشتراک: {sub.plan.title if sub and sub.plan else 'ندارد'}"
-        f"{' (فعال)' if sub and sub.is_valid else ''}",
-        f"🧾 تعداد پرداخت‌ها: {payments}",
-    ]
-    if AdminService.is_admin(target, platform=handler.platform_name):
-        lines.append("🛡 این کاربر مدیر است.")
-    handler.send_message(chat_id, "\n".join(lines))
-
-
 def handle_admin_wallet_edit(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_wallet <user_id> <amount>`` — adjust a balance (critical)."""
     parts = cmd.split()
@@ -708,6 +667,13 @@ def handle_admin_grant(handler: CommandHandler, chat_id: str, user_id: str, cmd:
     )
 
 
+def _userinfo() -> object:
+    """Import the user-info commands lazily (they import this module's guards)."""
+    from . import userinfo
+
+    return userinfo
+
+
 #: command name -> handler
 ADMIN_COMMANDS = {
     "/admin": handle_admin,
@@ -720,9 +686,14 @@ ADMIN_COMMANDS = {
     "/admin_plan_edit": handle_admin_plan_edit,
     "/admin_plan_delete": handle_admin_plan_delete,
     "/admin_discount": handle_admin_discount,
-    "/admin_user_info": handle_admin_user_info,
     "/admin_wallet": handle_admin_wallet_edit,
     "/admin_delete_user": handle_admin_delete_user,
     "/admin_approvals": handle_admin_approvals,
     "/admin_grant": handle_admin_grant,
+    # User lookup and statistics (apps.adminpanel.userinfo).
+    "/admin_user_info": _userinfo().handle_admin_user_info,
+    "/admin_stats": _userinfo().handle_admin_stats,
+    "/admin_user_list": _userinfo().handle_admin_user_list,
+    "/admin_search": _userinfo().handle_admin_search,
+    "/setup_webapp": _userinfo().handle_setup_webapp,
 }

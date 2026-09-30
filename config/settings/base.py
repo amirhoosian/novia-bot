@@ -33,6 +33,7 @@ INSTALLED_APPS = [
     "apps.payments",
     "apps.subscriptions",
     "apps.adminpanel",
+    "apps.users",
     "apps.files",
 ]
 

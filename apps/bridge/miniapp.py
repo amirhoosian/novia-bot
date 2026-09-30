@@ -59,9 +59,19 @@ def verify_init_data(init_data: str, token: str) -> dict:
     expected = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, received):
         raise MiniAppError("امضای داده معتبر نیست.")
-    from urllib.parse import unquote
+    # ``unquote_plus`` (not ``unquote``): a space is encoded as ``+`` by
+    # ``urlencode``, so a plain ``unquote`` would leave ``+`` in place and the
+    # JSON below would fail to parse. Malformed payloads must surface as a
+    # 403, not an unhandled 500.
+    from urllib.parse import unquote_plus
 
-    return json.loads(unquote(raw.get("user", "{}")))
+    try:
+        user = json.loads(unquote_plus(raw.get("user", "{}")))
+    except ValueError as exc:
+        raise MiniAppError("داده کاربر نامعتبر است.") from exc
+    if not isinstance(user, dict) or not user.get("id"):
+        raise MiniAppError("داده کاربر نامعتبر است.")
+    return user
 
 
 def mini_app_html(plans: list[dict] | None = None) -> str:

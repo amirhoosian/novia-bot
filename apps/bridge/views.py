@@ -1,5 +1,6 @@
 import logging
 import os
+from datetime import UTC
 
 from django.http import JsonResponse
 from rest_framework import generics, permissions, status
@@ -162,6 +163,30 @@ class BasePlatformWebhookAPIView(APIView):
             str(chat.get("id") or ""),
             str(sender.get("id") or ""),
         )
+
+    def _record_sender(self, data: dict) -> None:
+        """Store who sent this update so the admin panel can show a name.
+
+        Silently ignores updates without a usable sender (channel posts, etc.).
+
+        Args:
+            data: Raw webhook JSON body.
+        """
+        message = data.get("message") or data.get("edited_message") or {}
+        if isinstance(message, dict):
+            sender = message.get("from") or message.get("sender")
+        else:
+            sender = None
+        try:
+            from datetime import datetime
+
+            from apps.users.services import upsert_from_update
+
+            raw = message.get("date") if isinstance(message, dict) else None
+            when = datetime.fromtimestamp(raw, tz=UTC) if raw else None
+            upsert_from_update(sender, platform=self.source_platform, when=when)
+        except Exception:  # pragma: no cover - never break a webhook on bookkeeping
+            logger.debug("Could not record sender", exc_info=True)
 
     def _handle_document(self, data: dict, chat_id: str, user_id: str) -> bool:
         """Run a pending offline file action on an uploaded document.
@@ -372,6 +397,7 @@ class BasePlatformWebhookAPIView(APIView):
         # Re-enable: FEATURE_FILE_TRANSFER=true
         if not FEATURE_FLAGS["FILE_TRANSFER"]:
             data = request.data if isinstance(request.data, dict) else {}
+            self._record_sender(data)
             extracted = self._extract_update_text(data)
             chat_id, user_id, text = extracted or ("", "", "")
 
