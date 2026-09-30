@@ -30,6 +30,12 @@ def get_connector(platform: str) -> PlatformConnector:
         )
 
     mapping: dict[str, type[PlatformConnector]] = {"bale": BaleConnector}
+    # Telegram is the primary platform and is gated by its own ``TELEGRAM``
+    # flag, NOT by ``TELEGRAM_RUBIKA`` — that flag only covers the optional
+    # second pair. Reading the wrong flag here left Telegram unregistered on
+    # every default deployment.
+    if FEATURE_FLAGS["TELEGRAM"]:
+        mapping["telegram"] = TelegramConnector
     # [DISABLED:TELEGRAM_RUBIKA] Connector classes stay in the codebase but are not
     # reachable while the flag is off. Re-enable: FEATURE_TELEGRAM_RUBIKA=true
     if FEATURE_FLAGS["TELEGRAM_RUBIKA"]:

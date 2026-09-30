@@ -32,6 +32,44 @@ def escape_html(text: str) -> str:
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _describe(response) -> str:
+    """Extract Telegram's own error text from a failed response.
+
+    Args:
+        response: The failed ``requests`` response.
+
+    Returns:
+        The ``description`` field when the body is JSON, else the raw text.
+    """
+    try:
+        data = response.json()
+    except ValueError:
+        return (response.text or "<empty body>")[:500]
+    if isinstance(data, dict):
+        return str(data.get("description") or data.get("error_code") or data)[:500]
+    return str(data)[:500]
+
+
+def _summarise(body: dict) -> str:
+    """Render the request payload compactly, with the token never involved.
+
+    Args:
+        body: The JSON body that was sent.
+
+    Returns:
+        A short ``key=value`` summary safe to put in a log line.
+    """
+    parts = []
+    for key in ("chat_id", "parse_mode", "reply_markup", "text"):
+        if key not in body:
+            continue
+        value = body[key]
+        if key == "text":
+            value = f"{len(str(value))} chars"
+        parts.append(f"{key}={str(value)[:120]}")
+    return ", ".join(parts) or "<empty payload>"
+
+
 class TelegramConnector(PlatformConnector):
     platform_name = "telegram"
 
@@ -69,7 +107,14 @@ class TelegramConnector(PlatformConnector):
         response = requests.post(
             f"{self.bot_api_url}/{method}", json=body, timeout=self.timeout_seconds
         )
-        response.raise_for_status()
+        if not response.ok:
+            # raise_for_status() would throw away the body, and the body holds
+            # Telegram's actual reason ("chat not found", "can't parse
+            # entities", ...). Keep it, and include what we sent.
+            raise PlatformConnectorError(
+                f"Telegram rejected {method}: HTTP {response.status_code} "
+                f"{_describe(response)} | sent: {_summarise(body)}"
+            ) from requests.HTTPError(response=response)
         payload_json = response.json()
         if not payload_json.get("ok"):
             # Surface Telegram's own reason; a rejected markup is otherwise silent.
@@ -100,7 +145,11 @@ class TelegramConnector(PlatformConnector):
         response = requests.post(
             f"{self.bot_api_url}/{method}", json=body, timeout=self.timeout_seconds
         )
-        response.raise_for_status()
+        if not response.ok:
+            raise PlatformConnectorError(
+                f"Telegram rejected {method}: HTTP {response.status_code} "
+                f"{_describe(response)} | sent: {_summarise(body)}"
+            ) from requests.HTTPError(response=response)
         body_json = response.json()
         if not body_json.get("ok"):
             raise PlatformConnectorError(

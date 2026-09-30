@@ -1,8 +1,10 @@
 """Tests for the Telegram connector (every method, fully mocked)."""
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from apps.platforms.base import PlatformConnectorError
 from apps.platforms.telegram import TelegramConnector
@@ -390,3 +392,132 @@ class TestParseModeAndEscaping:
             with pytest.raises(PlatformConnectorError) as exc:
                 connector.get_webhook_info()
         assert "Unauthorized" in str(exc.value)
+
+
+# --- registry + error-body regressions -----------------------------------
+
+
+class TestRegistryRegistration:
+    """Telegram must be reachable through the registry, not only by import."""
+
+    def test_get_connector_returns_telegram_connector(self):
+        """get_connector('telegram') returns a TelegramConnector.
+
+        Regression: Telegram was gated behind TELEGRAM_RUBIKA, so on a default
+        deployment the registry raised "Unsupported platform 'telegram'".
+        """
+        from apps.platforms.registry import get_connector
+        from apps.platforms.telegram import TelegramConnector
+
+        assert isinstance(get_connector("telegram"), TelegramConnector)
+
+    def test_registry_gates_on_the_telegram_flag(self, monkeypatch):
+        """With TELEGRAM off, telegram is refused rather than silently served."""
+        import apps.platforms.registry as registry
+        from apps.platforms.base import PlatformConnectorError
+
+        monkeypatch.setitem(registry.FEATURE_FLAGS, "TELEGRAM", False)
+        with pytest.raises(PlatformConnectorError, match="Unsupported platform"):
+            registry.get_connector("telegram")
+
+
+class TestErrorBodySurfaced:
+    """A 4xx from Telegram must carry Telegram's own explanation."""
+
+    def _response(self, status, text, json_body=None):
+        resp = requests.Response()
+        resp.status_code = status
+        resp._content = text.encode()
+        resp.url = "https://api.telegram.org/botX/sendMessage"
+        if json_body is not None:
+            resp.headers["Content-Type"] = "application/json"
+        return resp
+
+    def test_post_raises_with_telegram_description(self, connector):
+        """The description from the JSON body reaches the exception message."""
+        payload = json.dumps(
+            {"ok": False, "error_code": 400, "description": "chat not found"}
+        ).encode()
+
+        def fake_post(*a, **kw):
+            r = self._response(400, payload.decode(), json_body=True)
+            return r
+
+        with patch("apps.platforms.telegram.requests.post", side_effect=fake_post):
+            with pytest.raises(PlatformConnectorError) as exc:
+                connector.send_message("123", "hi")
+
+        message = str(exc.value)
+        assert "chat not found" in message
+        assert "400" in message
+        # The payload we sent is included, so the cause is diagnosable.
+        assert "chat_id=123" in message
+
+    def test_post_raises_with_non_json_body(self, connector):
+        """A non-JSON error body is still reported instead of being lost."""
+        with patch("apps.platforms.telegram.requests.post") as mock:
+            mock.return_value = self._response(502, "<html>bad gateway</html>")
+            with pytest.raises(PlatformConnectorError) as exc:
+                connector.send_message("123", "hi")
+        assert "bad gateway" in str(exc.value)
+        assert "502" in str(exc.value)
+
+    def test_token_never_appears_in_the_error(self, connector):
+        """The bot token must not leak into logs via the request summary."""
+        with patch("apps.platforms.telegram.requests.post") as mock:
+            mock.return_value = self._response(400, '{"ok":false,"description":"nope"}')
+            with pytest.raises(PlatformConnectorError) as exc:
+                connector.send_message("123", "hi")
+        assert connector.bot_token not in str(exc.value)
+
+
+class TestStartWebhookSends:
+    """A /start update must actually reach sendMessage."""
+
+    def test_start_update_produces_send_message(self, monkeypatch):
+        """Posting a /start update calls sendMessage for that user.
+
+        This is the end-to-end shape of the production failure: the webhook
+        accepted the update, so the fault was downstream in the connector.
+        """
+        import json
+
+        from django.test import Client
+
+        from apps.bridge import nav
+
+        sent = []
+
+        class FakeConnector:
+            def send_message(self, chat_id, text, *a, **kw):
+                sent.append((str(chat_id), text))
+                return {"message_id": 1}
+
+            def send_message_with_markup(self, chat_id, text, markup, *a, **kw):
+                sent.append((str(chat_id), text))
+                return {"message_id": 1}
+
+            def __getattr__(self, name):
+                return lambda *a, **kw: {}
+
+        monkeypatch.setenv("ACTIVE_PLATFORM", "telegram")
+        monkeypatch.setattr(nav, "_connector", lambda platform: FakeConnector())
+
+        update = {
+            "update_id": 1,
+            "message": {
+                "message_id": 1,
+                "from": {"id": 1008962574, "first_name": "amir"},
+                "chat": {"id": 1008962574, "type": "private"},
+                "date": 1700000000,
+                "text": "/start",
+            },
+        }
+        response = Client().post(
+            "/api/v1/bridge/webhooks/telegram/",
+            data=json.dumps(update),
+            content_type="application/json",
+        )
+        assert response.status_code == 200
+        assert sent, "the webhook accepted the update but never sent a reply"
+        assert sent[0][0] == "1008962574"
