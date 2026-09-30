@@ -424,3 +424,17 @@
 
   `/status` now shows only the active platform, with a Persian label
   (`پلتفرم فعال: تلگرام`).
+
+- 2026-09-30 | Fix: reply keyboard vanished on Telegram
+
+  The admin panel's hard buttons were sent to the right endpoint with the right
+  shape, but **`is_persistent` was missing**. Telegram hides a custom reply
+  keyboard as soon as the user sends any message when that flag is absent, so
+  the menu flashed up and disappeared — which reads as "never appeared". Bale
+  keeps the keyboard regardless, which is why the same code worked there.
+
+  `send_message_with_keyboard` now sends `is_persistent: true` and accepts
+  optional `selective` (show only to that user, useful in groups) and
+  `input_field_placeholder`. Added `remove_keyboard()` to hide the menu again.
+  Six regression tests cover the flag, the shape, and that a reply keyboard is
+  never serialised as an inline one.

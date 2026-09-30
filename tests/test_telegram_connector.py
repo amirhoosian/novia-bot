@@ -280,3 +280,51 @@ class TestErrorHandling:
         r.json.return_value = {"ok": True, "result": True}
         with patch("requests.post", lambda *a, **k: r):
             assert connector.send_message("1", "hi") == {}
+
+
+class TestReplyKeyboard:
+    """Hard buttons must actually stay on screen (the Bale-compatible menu)."""
+
+    @staticmethod
+    def _markup(connector: TelegramConnector, **kwargs) -> dict:
+        """Return the reply_markup that would be sent."""
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_message_with_keyboard("1", "منو", [["آمار", "کاربران"]], **kwargs)
+        return rec.calls[0][2]["reply_markup"]
+
+    def test_uses_reply_keyboard_not_inline(self, connector) -> None:
+        """A reply keyboard must not be serialised as an inline one."""
+        markup = self._markup(connector)
+        assert "keyboard" in markup
+        assert "inline_keyboard" not in markup
+
+    def test_is_persistent_is_set(self, connector) -> None:
+        """Without this Telegram hides the keyboard on the first message."""
+        assert self._markup(connector)["is_persistent"] is True
+
+    def test_rows_and_labels_preserved(self, connector) -> None:
+        kb = [["آمار", "کاربران"], ["اشتراک", "کیف پول"]]
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_message_with_keyboard("1", "منو", kb)
+        assert rec.calls[0][2]["reply_markup"]["keyboard"] == kb
+
+    def test_resize_and_one_time_flags(self, connector) -> None:
+        markup = self._markup(connector)
+        assert markup["resize_keyboard"] is True
+        assert markup["one_time_keyboard"] is False
+
+    def test_selective_and_placeholder_optional(self, connector) -> None:
+        plain = self._markup(connector)
+        assert "selective" not in plain
+        assert "input_field_placeholder" not in plain
+        rich = self._markup(connector, selective=True, placeholder="پیام…")
+        assert rich["selective"] is True
+        assert rich["input_field_placeholder"] == "پیام…"
+
+    def test_remove_keyboard(self, connector) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.remove_keyboard("1")
+        assert rec.calls[0][2]["reply_markup"] == {"remove_keyboard": True}

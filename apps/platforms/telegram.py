@@ -253,27 +253,51 @@ class TelegramConnector(PlatformConnector):
         return self._send_with_markup(chat_id, text, markup)
 
     def send_message_with_keyboard(
-        self, chat_id: str, text: str, keyboard: list[list[str]]
+        self,
+        chat_id: str,
+        text: str,
+        keyboard: list[list[str]],
+        selective: bool = False,
+        placeholder: str = "",
     ) -> dict:
         """Send a message with a hard (reply) keyboard.
+
+        ``is_persistent`` is essential: without it Telegram hides the custom
+        keyboard as soon as the user sends any message, which looks like the
+        keyboard never appeared at all.
 
         Args:
             chat_id: Target chat id.
             text: Message text.
             keyboard: Rows of button labels (Persian is fine).
+            selective: Show the keyboard only to this user (useful in groups).
+            placeholder: Optional placeholder for the text input field.
 
         Returns:
             The API ``result`` payload.
         """
-        return self._send_with_markup(
-            chat_id,
-            text,
-            {
-                "keyboard": [[str(label) for label in row] for row in keyboard],
-                "resize_keyboard": True,
-                "one_time_keyboard": False,
-            },
-        )
+        markup: dict = {
+            "keyboard": [[str(label) for label in row] for row in keyboard],
+            "resize_keyboard": True,
+            "one_time_keyboard": False,
+            "is_persistent": True,
+        }
+        if selective:
+            markup["selective"] = True
+        if placeholder:
+            markup["input_field_placeholder"] = placeholder
+        return self._send_with_markup(chat_id, text, markup)
+
+    def remove_keyboard(self, chat_id: str) -> dict:
+        """Hide the custom reply keyboard for this chat.
+
+        Args:
+            chat_id: Target chat id.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._send_with_markup(chat_id, "منوی دکمه‌ها بسته شد.", {"remove_keyboard": True})
 
     def send_inline_keyboard(
         self,
