@@ -466,7 +466,7 @@ class BaleCommandHandler(CommandHandler):
     def get_welcome_message(self, user_id: str) -> str:
         return (
             "🎉 خوش‌آمدید!\n\n"
-            "من دستیار هوش مصنوعی دانشجویی در بله هستم.\n\n"
+            "من دستیار هوش مصنوعی دانشجویی در تلگرام هستم.\n\n"
             "📋 دستورات موجود:\n"
             "/help - نمایش راهنما\n"
             "/ask <سوال> - پرسش از هوش مصنوعی\n"
@@ -522,7 +522,7 @@ class BaleCommandHandler(CommandHandler):
         return (
             "ℹ️ درباره این ربات\n\n"
             "نام: ربات نویدیا (دستیار هوش مصنوعی دانشجویی)\n"
-            "پلتفرم: بله مسنجر\n"
+            "پلتفرم: تلگرام\n"
             "هوش مصنوعی: DeepSeek V3.2 / GLM-4.5\n"
             "نسخه: ۱.۰.۰"
         )
@@ -832,7 +832,7 @@ class BaleCommandHandler(CommandHandler):
             chat_id,
             f"🧾 صورتحساب «{plan.title}» ارسال شد.\n"
             f"مبلغ قابل پرداخت: {quote.final_price:,} ریال{discount_line}\n\n"
-            "پرداخت از طریق کیف پول بله انجام می‌شود.",
+            "پرداخت از طریق کارت‌به‌کارت و تایید مدیر انجام می‌شود.",
             kb.SUBS,
         )
 

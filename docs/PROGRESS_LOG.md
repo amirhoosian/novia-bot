@@ -408,3 +408,19 @@
   how to make Bale the primary platform, how to restore Bale-wallet payments
   (`PAYMENT_MODE=bale`), the strict on/off parsing rules, verification steps
   and a troubleshooting table. Linked from DISABLED_FEATURES.md.
+
+- 2026-09-29 | User-facing copy: removed Bale mentions
+
+  Bale is disabled, but its name still leaked into copy the user sees:
+  `/start` and `/about` announced the bot as a Bale bot, the wallet and
+  subscription screens still promised "payment via the Bale wallet" (that
+  flow is off by default and card-to-card replaced it), `/status` listed the
+  disabled platform by name, and the admin broadcast error named Bale.
+
+  All eight user-facing spots are now platform-neutral or describe the actual
+  card-to-card flow. Deliberately kept: the Bale webhook's
+  `{"note": "Bale disabled — use Telegram"}` reply, since that string is the API
+  contract seen by Bale callers, and every code-level/docstring reference.
+
+  `/status` now shows only the active platform, with a Persian label
+  (`پلتفرم فعال: تلگرام`).

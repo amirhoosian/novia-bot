@@ -8,6 +8,22 @@ from __future__ import annotations
 
 import os
 
+#: Persian display names for the platforms the user can talk to.
+#: Anything else falls back to the raw code.
+PLATFORM_LABELS = {"telegram": "تلگرام"}
+
+
+def platform_label(platform: str) -> str:
+    """Return the Persian display name of a platform.
+
+    Args:
+        platform: Platform code, e.g. ``telegram``.
+
+    Returns:
+        A Persian label, or the code itself when unknown.
+    """
+    return PLATFORM_LABELS.get((platform or "").strip().lower(), (platform or "").strip())
+
 
 def _on(flag: str) -> bool:
     """Return whether a feature flag is on.
@@ -48,14 +64,16 @@ def build_status_report() -> str:
     card_icon = "✅" if payment_mode() == "card" else "🚧"
     card_label = "فعال (کارت به کارت)" if payment_mode() == "card" else "غیرفعال"
 
+    # The disabled platform is not named: /status is user-facing copy and the
+    # only platform users need to know about is the one they are talking to.
+    from apps.core.permissions import default_platform
+
+    active = default_platform()
     lines = [
         "📊 وضعیت ربات",
         "━━━━━━━━━━━━━━━━━",
-        f"{'✅' if platform_enabled('telegram') else '⛔️'} پلتفرم فعال: تلگرام",
-        f"{'✅' if platform_enabled('bale') else '🟡'} پلتفرم غیرفعال: بله",
+        f"{'✅' if platform_enabled(active) else '⛔️'} " f"پلتفرم فعال: {platform_label(active)}",
     ]
-    if not platform_enabled("bale"):
-        lines[-1] = "🟡 پلتفرم غیرفعال: بله (کد فعال است، با BALE_ENABLED=true برمی‌گردد)"
     lines += [
         f"{'✅' if _on('FILES') else '⛔️'} ابزارهای فایل: "
         f"{'فعال' if _on('FILES') else 'غیرفعال'}",

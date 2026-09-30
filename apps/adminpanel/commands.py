@@ -383,7 +383,7 @@ def handle_admin_broadcast(handler: CommandHandler, chat_id: str, user_id: str, 
     try:
         connector = get_connector(handler.platform_name)
     except Exception:
-        handler.send_message(chat_id, "❌ اتصال به بله برقرار نشد.")
+        handler.send_message(chat_id, "❌ اتصال به پیام‌رسان برقرار نشد.")
         return
     for recipient in recipients:
         try:
