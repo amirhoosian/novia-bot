@@ -384,3 +384,20 @@
   migrations · **572 tests green** (was 425) · simulation of 20 commands through
   the real URLconf, all HTTP 200, Bale replying
   `{"ok": true, "note": "Bale disabled — use Telegram"}`.
+
+- 2026-09-29 | Test suite made hermetic (found while verifying the off-switch)
+
+  After untracking `.env`, several tests started failing with
+  `Missing TELEGRAM_BOT_TOKEN`. Root cause: **`.env.test` was a dead file** —
+  `config/settings/test.py` never loaded it, so the suite silently read the
+  developer's `.env` and ambient shell. Tests only passed because a real
+  Telegram token happened to be exported in the shell; they would have failed
+  in CI (or on any other machine) all along.
+
+  Fix: `config/settings/test.py` now loads `.env.test` with `override=True` and
+  forces the platform/token values the suite depends on, so it no longer
+  depends on the developer's environment. `.env.test` also carries the new
+  Telegram keys.
+
+  Verification: **606 tests, all green** with the shell stripped of secrets ·
+  ruff/black clean. This closes the "dead `.env.test`" finding noted earlier.
