@@ -401,3 +401,10 @@
 
   Verification: **606 tests, all green** with the shell stripped of secrets ·
   ruff/black clean. This closes the "dead `.env.test`" finding noted earlier.
+
+- 2026-09-29 | docs/RE_ENABLE_BALE.md
+
+  Dedicated guide for switching Bale back on (one env var + token), including
+  how to make Bale the primary platform, how to restore Bale-wallet payments
+  (`PAYMENT_MODE=bale`), the strict on/off parsing rules, verification steps
+  and a troubleshooting table. Linked from DISABLED_FEATURES.md.

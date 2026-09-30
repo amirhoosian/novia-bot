@@ -158,6 +158,8 @@ if something creates them (nothing in v1 does — `ChatMessage` stores `platform
 
 **وضعیت:** غیرفعال از ۱۴۰۵/۰۶/۰۷ — تلگرام پلتفرم اصلی شد.
 
+> 📄 راهنمای کامل و جداگانه: **[RE_ENABLE_BALE.md](RE_ENABLE_BALE.md)**
+
 ### چه چیزی غیرفعال است
 
 بله با یک پرچم محیطی خاموش شده است. **هیچ کدی حذف نشده** — کلاس
