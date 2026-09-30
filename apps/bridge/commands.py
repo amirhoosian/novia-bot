@@ -103,7 +103,7 @@ class CommandHandler(ABC):
             "I'm a student AI assistant on Bale.\n\n"
             "📋 Available commands:\n"
             "/help - Show help\n"
-            "/ask <question> - Ask the AI\n"
+            "/ask «question» - Ask the AI\n"
             "/reset - Clear chat history\n"
             "/about - About this bot"
         )
@@ -114,7 +114,7 @@ class CommandHandler(ABC):
             "📖 Usage Guide:\n\n"
             "• /start — Welcome message\n"
             "• /help — This help\n"
-            "• /ask <question> — Ask the AI a question\n"
+            "• /ask «question» — Ask the AI a question\n"
             "• /reset — Clear your chat history\n"
             "• /about — Bot information\n\n"
             "For more help: /start"
@@ -308,7 +308,7 @@ class CommandHandler(ABC):
                 f"  مدت: {plan.duration_days} روز\n"
                 f"  کد: {plan.code}"
             )
-        lines += ["", "برای خرید یک دکمه را بزنید یا بنویسید: /subscribe <کد پلن>"]
+        lines += ["", "برای خرید یک دکمه را بزنید یا بنویسید: /subscribe «کد پلن»"]
         self.send_screen(
             chat_id,
             "\n\n".join(lines),
@@ -405,7 +405,7 @@ class CommandHandler(ABC):
         if len(args) < 3:
             self.send_message(
                 chat_id,
-                "ℹ️ نحوه استفاده:\n/deposit <شناسه کاربر> <مبلغ> [توضیح]\n\n"
+                "ℹ️ نحوه استفاده:\n/deposit «شناسه کاربر» «مبلغ» [توضیح]\n\n"
                 "مثال: /deposit 123456 50000 شارژ تستی",
             )
             return
@@ -469,7 +469,7 @@ class BaleCommandHandler(CommandHandler):
             "من دستیار هوش مصنوعی دانشجویی در تلگرام هستم.\n\n"
             "📋 دستورات موجود:\n"
             "/help - نمایش راهنما\n"
-            "/ask <سوال> - پرسش از هوش مصنوعی\n"
+            "/ask «سوال» - پرسش از هوش مصنوعی\n"
             "/reset - پاک کردن تاریخچه چت\n"
             "/about - درباره ربات\n"
             "/status - وضعیت سرویس‌ها\n"
@@ -488,12 +488,12 @@ class BaleCommandHandler(CommandHandler):
             "• /reset — پاک کردن تاریخچه چت\n"
             "• /mini — باز کردن اپلیکیشن کوچک\n\n"
             "🤖 هوش مصنوعی\n"
-            "• /ask <سوال> — پرسش از هوش مصنوعی\n"
-            "• /summarize <متن> — خلاصه‌سازی\n"
-            "• /translate <زبان> <متن> — ترجمه (en یا fa)\n\n"
+            "• /ask «سوال» — پرسش از هوش مصنوعی\n"
+            "• /summarize «متن» — خلاصه‌سازی\n"
+            "• /translate «زبان» «متن» — ترجمه (en یا fa)\n\n"
             "💳 اشتراک و پرداخت\n"
             "• /plans — فهرست پلن‌ها\n"
-            "• /subscribe <کد پلن> — خرید با کارت به کارت\n"
+            "• /subscribe «کد پلن» — خرید با کارت به کارت\n"
             "• /my_subscription — وضعیت اشتراک\n"
             "• /cancel_subscription — لغو اشتراک\n"
             "• /my_payments — پرداخت‌های من\n\n"
@@ -632,7 +632,7 @@ class BaleCommandHandler(CommandHandler):
             self.send_screen(
                 chat_id,
                 "✍️ متنی که می‌خواهید خلاصه شود را بفرستید:\n"
-                "/summarize detailed <متن> برای خلاصه مفصل",
+                "/summarize detailed «متن» برای خلاصه مفصل",
                 kb.AI,
             )
             return
@@ -663,7 +663,7 @@ class BaleCommandHandler(CommandHandler):
             langs = "، ".join(f"{k} ({v})" for k, v in LANGUAGES.items())
             self.send_screen(
                 chat_id,
-                "ℹ️ نحوه استفاده:\n/translate <زبان> <متن>\n\n"
+                "ℹ️ نحوه استفاده:\n/translate «زبان» «متن»\n\n"
                 f"زبان‌های موجود: {langs}\n"
                 "مثال: /translate en پایتون چیه؟",
                 kb.AI,
@@ -740,7 +740,7 @@ class BaleCommandHandler(CommandHandler):
         if len(parts) < 2:
             self.handle_plans(chat_id, user_id)
             self.send_message(
-                chat_id, "برای خرید بنویسید: /subscribe <کد پلن>\nمثال: /subscribe pro"
+                chat_id, "برای خرید بنویسید: /subscribe «کد پلن»\nمثال: /subscribe pro"
             )
             return
         plan = SubscriptionService.get_plan(parts[1])
@@ -770,7 +770,7 @@ class BaleCommandHandler(CommandHandler):
             self.handle_plans(chat_id, user_id)
             self.send_screen(
                 chat_id,
-                "برای خرید بنویسید: /subscribe <کد پلن>\nمثال: /subscribe pro",
+                "برای خرید بنویسید: /subscribe «کد پلن»\nمثال: /subscribe pro",
                 kb.SUBS,
             )
             return

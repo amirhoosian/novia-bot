@@ -128,7 +128,7 @@ def _section_admins(chat_id: str, _user_id: str, _key: str) -> str:
         perms = "دسترسی کامل" if admin.is_main else (", ".join(admin.permissions) or "بدون دسترسی")
         lines.append(f"• {admin.user_id} ({admin.get_role_display()}) — {perms}")
     lines.append("")
-    lines.append("افزودن مدیر: /admin_add <شناسه> <دسترسی‌ها>")
+    lines.append("افزودن مدیر: /admin_add «شناسه» «دسترسی‌ها»")
     return "\n".join(lines)
 
 
@@ -137,7 +137,7 @@ def _section_discounts(_chat_id: str, _user_id: str, _key: str) -> str:
 
     rows = Discount.objects.all()[:20]
     if not rows:
-        return "🎁 تخفیفی ثبت نشده است. ساخت: /admin_discount <کد> <درصد>"
+        return "🎁 تخفیفی ثبت نشده است. ساخت: /admin_discount «کد» «درصد»"
     lines = ["🎁 تخفیف‌ها:"]
     for row in rows:
         lines.append(f"• {row.code} — {row.percent}٪ (فعال: {row.is_active})")
@@ -152,7 +152,7 @@ def _section_wallet(_chat_id: str, user_id: str, _key: str) -> str:
     return (
         "👛 بخش کیف پول\n\n"
         f"موجودی شما: {balance:,} ریال\n"
-        "• واریز به کاربر: /deposit <شناسه> <مبلغ>\n"
+        "• واریز به کاربر: /deposit «شناسه» «مبلغ»\n"
         "• تاریخچه: /history"
     )
 
@@ -167,7 +167,7 @@ def _section_users(_chat_id: str, _user_id: str, _key: str) -> str:
         f"کیف پول‌ها: {Wallet.objects.count()}\n"
         f"اشتراک‌ها: {Subscription.objects.count()}\n"
         f"پرداخت‌ها: {Payment.objects.count()}\n\n"
-        "• اطلاعات کاربر: /admin_user_info <شناسه>"
+        "• اطلاعات کاربر: /admin_user_info «شناسه»"
     )
 
 
@@ -176,12 +176,12 @@ def _section_subscriptions(_chat_id: str, _user_id: str, _key: str) -> str:
 
     return "⭐ بخش اشتراک\n\n" + (
         f"فعال: {SubscriptionService.stats()['active']}\n"
-        "• تغییر وضعیت: /admin_toggle_subscription <شناسه>"
+        "• تغییر وضعیت: /admin_toggle_subscription «شناسه»"
     )
 
 
 def _section_broadcast(_chat_id: str, _user_id: str, _key: str) -> str:
-    return "📣 بخش پیام\n\nارسال پیام همگانی: /admin_broadcast <متن>"
+    return "📣 بخش پیام\n\nارسال پیام همگانی: /admin_broadcast «متن»"
 
 
 def _section_settings(chat_id: str, _user_id: str, _key: str) -> str:
@@ -214,7 +214,7 @@ def handle_admin_add(handler: CommandHandler, chat_id: str, user_id: str, cmd: s
     if len(parts) < 2:
         handler.send_message(
             chat_id,
-            "ℹ️ نحوه استفاده:\n/admin_add <شناسه> [دسترسی‌ها]\n\n"
+            "ℹ️ نحوه استفاده:\n/admin_add «شناسه» [دسترسی‌ها]\n\n"
             "مثال: /admin_add 123456 stats,wallet",
         )
         return
@@ -253,7 +253,7 @@ def handle_admin_remove(handler: CommandHandler, chat_id: str, user_id: str, cmd
     """``/admin_remove <user_id>`` — remove a sub-admin."""
     parts = cmd.split()
     if len(parts) < 2:
-        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_remove <شناسه>")
+        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_remove «شناسه»")
         return
     target = parts[1]
     try:
@@ -284,7 +284,7 @@ def handle_admin_perms(handler: CommandHandler, chat_id: str, user_id: str, cmd:
     if len(parts) < 3:
         handler.send_message(
             chat_id,
-            "ℹ️ نحوه استفاده:\n/admin_perms <شناسه> <دسترسی‌ها>\n\n"
+            "ℹ️ نحوه استفاده:\n/admin_perms «شناسه» «دسترسی‌ها»\n\n"
             "مثال: /admin_perms 123456 stats,wallet\n"
             "برای حذف همه دسترسی‌ها: /admin_perms 123456 -",
         )
@@ -322,7 +322,7 @@ def handle_admin_toggle_subscription(
     """``/admin_toggle_subscription <user_id>`` — activate/deactivate a subscription."""
     parts = cmd.split()
     if len(parts) < 2:
-        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_toggle_subscription <شناسه>")
+        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_toggle_subscription «شناسه»")
         return
     target = parts[1]
     if not _require(handler, chat_id, user_id, "subscription"):
@@ -356,7 +356,7 @@ def handle_admin_broadcast(handler: CommandHandler, chat_id: str, user_id: str, 
 
     text = cmd.split(maxsplit=1)[1].strip() if len(cmd.split(maxsplit=1)) > 1 else ""
     if not text:
-        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_broadcast <متن پیام>")
+        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_broadcast «متن پیام»")
         return
     if not _require(handler, chat_id, user_id, "broadcast"):
         return
@@ -388,7 +388,7 @@ def handle_admin_plan_create(handler: CommandHandler, chat_id: str, user_id: str
     if len(parts) < 5:
         handler.send_message(
             chat_id,
-            "ℹ️ نحوه استفاده:\n/admin_plan_create <کد> <عنوان> <قیمت> <روز>\n\n"
+            "ℹ️ نحوه استفاده:\n/admin_plan_create «کد» «عنوان» «قیمت» «روز»\n\n"
             "مثال: /admin_plan_create semester نیم‌سال 200000 180",
         )
         return
@@ -434,7 +434,7 @@ def handle_admin_plan_edit(handler: CommandHandler, chat_id: str, user_id: str, 
     if len(parts) < 3:
         handler.send_message(
             chat_id,
-            "ℹ️ نحوه استفاده:\n/admin_plan_edit <کد> <فیلد=مقدار> ...\n\n"
+            "ℹ️ نحوه استفاده:\n/admin_plan_edit «کد» «فیلد=مقدار» ...\n\n"
             "مثال: /admin_plan_edit pro price=40000 duration_days=60",
         )
         return
@@ -478,7 +478,7 @@ def handle_admin_plan_delete(handler: CommandHandler, chat_id: str, user_id: str
     """``/admin_plan_delete <code>`` — delete a plan."""
     parts = cmd.split()
     if len(parts) < 2:
-        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_plan_delete <کد>")
+        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_plan_delete «کد»")
         return
     code = parts[1]
     if not _require(handler, chat_id, user_id, "plans"):
@@ -511,7 +511,7 @@ def handle_admin_discount(handler: CommandHandler, chat_id: str, user_id: str, c
     if len(parts) < 3:
         handler.send_message(
             chat_id,
-            "ℹ️ نحوه استفاده:\n/admin_discount <کد> <درصد> [عنوان]\n\n"
+            "ℹ️ نحوه استفاده:\n/admin_discount «کد» «درصد» [عنوان]\n\n"
             "مثال: /admin_discount welcome 20 تخفیف خوش‌آمد",
         )
         return
@@ -549,7 +549,7 @@ def handle_admin_wallet_edit(handler: CommandHandler, chat_id: str, user_id: str
     if len(parts) < 3:
         handler.send_message(
             chat_id,
-            "ℹ️ نحوه استفاده:\n/admin_wallet <شناسه> <مبلغ>\n" "مبلغ منفی یعنی کسر از موجودی.",
+            "ℹ️ نحوه استفاده:\n/admin_wallet «شناسه» «مبلغ»\n" "مبلغ منفی یعنی کسر از موجودی.",
         )
         return
     target, amount = parts[1], parts[2]
@@ -579,7 +579,7 @@ def handle_admin_delete_user(handler: CommandHandler, chat_id: str, user_id: str
     """``/admin_delete_user <user_id>`` — delete a user's data (critical)."""
     parts = cmd.split()
     if len(parts) < 2:
-        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_delete_user <شناسه>")
+        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_delete_user «شناسه»")
         return
     target = parts[1]
     if not _require(handler, chat_id, user_id, "users"):
@@ -629,7 +629,7 @@ def handle_admin_grant(handler: CommandHandler, chat_id: str, user_id: str, cmd:
     if len(parts) < 2:
         handler.send_message(
             chat_id,
-            "ℹ️ نحوه استفاده:\n/admin_grant <شناسه> [کد پلن]\n\n" "مثال: /admin_grant 123456 pro",
+            "ℹ️ نحوه استفاده:\n/admin_grant «شناسه» [کد پلن]\n\n" "مثال: /admin_grant 123456 pro",
         )
         return
     target = parts[1]

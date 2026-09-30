@@ -8,12 +8,16 @@ are the webhook introspection methods (``getWebhookInfo`` /
 
 from __future__ import annotations
 
+import logging
 import os
 
 import requests
 
 from .bale import build_inline_markup
 from .base import PlatformConnector, PlatformConnectorError, PlatformFile
+from .html_safe import find_unsafe_tags, sanitize_html
+
+logger = logging.getLogger(__name__)
 
 
 def escape_html(text: str) -> str:
@@ -88,6 +92,35 @@ class TelegramConnector(PlatformConnector):
     #: Telegram renders our copy (it contains <b> tags) as HTML.
     parse_mode = "HTML"
 
+    def _prepare(self, method: str, body: dict) -> dict:
+        """Default the parse mode and neutralise tags Telegram refuses.
+
+        Telegram only understands a handful of HTML tags, so a stray
+        placeholder such as ``<شناسه>`` in our copy would fail the *whole*
+        message with *can't parse entities*. Whitelisted tags stay verbatim;
+        everything else becomes literal text instead of a rejected request.
+
+        Args:
+            method: Bot API method name, used for the warning log line.
+            body: JSON body about to be posted.
+
+        Returns:
+            The same body, ready to send.
+        """
+        if self.parse_mode and "text" in body and "parse_mode" not in body:
+            body["parse_mode"] = self.parse_mode
+        text = body.get("text")
+        if body.get("parse_mode") == "HTML" and isinstance(text, str):
+            unsafe = find_unsafe_tags(text)
+            if unsafe:
+                logger.warning(
+                    "%s carries HTML Telegram would reject, escaping: %s",
+                    method,
+                    ", ".join(dict.fromkeys(unsafe))[:200],
+                )
+                body["text"] = sanitize_html(text)
+        return body
+
     def _post(self, method: str, payload: dict) -> dict:
         """POST to a Bot API method and return the ``result``.
 
@@ -101,9 +134,7 @@ class TelegramConnector(PlatformConnector):
         Raises:
             PlatformConnectorError: If Telegram reports ``ok: false``.
         """
-        body = dict(payload)
-        if self.parse_mode and "text" in body and "parse_mode" not in body:
-            body["parse_mode"] = self.parse_mode
+        body = self._prepare(method, dict(payload))
         response = requests.post(
             f"{self.bot_api_url}/{method}", json=body, timeout=self.timeout_seconds
         )
@@ -139,9 +170,7 @@ class TelegramConnector(PlatformConnector):
         Returns:
             The raw ``result`` value.
         """
-        body = dict(payload)
-        if self.parse_mode and "text" in body and "parse_mode" not in body:
-            body["parse_mode"] = self.parse_mode
+        body = self._prepare(method, dict(payload))
         response = requests.post(
             f"{self.bot_api_url}/{method}", json=body, timeout=self.timeout_seconds
         )

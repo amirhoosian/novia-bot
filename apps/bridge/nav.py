@@ -58,7 +58,7 @@ _SCREEN_TEXT: dict[str, str] = {
         "⭐ <b>اشتراک</b>\n\n"
         "• 📦 پلن‌ها — /plans\n"
         "• ⭐ اشتراک من — /my_subscription\n"
-        "• 🛒 خرید یا تمدید — /subscribe <کد پلن>\n"
+        "• 🛒 خرید یا تمدید — /subscribe «کد پلن»\n"
         "• 🚫 لغو — /cancel_subscription\n\n"
         "پرداخت کارت‌به‌کارت انجام می‌شود؛ رسید را بفرستید تا تایید شود."
     ),

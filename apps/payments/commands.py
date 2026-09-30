@@ -214,7 +214,7 @@ def handle_admin_setcard(handler: CommandHandler, chat_id: str, user_id: str, cm
     if len(parts) < 3:
         handler.send_message(
             chat_id,
-            "ℹ️ نحوه استفاده:\n/admin_setcard <شماره کارت> <نام صاحب حساب> [بانک]\n\n"
+            "ℹ️ نحوه استفاده:\n/admin_setcard «شماره کارت» «نام صاحب حساب» [بانک]\n\n"
             "مثال: /admin_setcard 6037991234567890 علی رضایی ملل",
         )
         return
@@ -241,7 +241,7 @@ def handle_admin_payment_info(
         return
     parts = cmd.split()
     if len(parts) < 2:
-        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_payment_info <شناسه>")
+        handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_payment_info «شناسه»")
         return
     row = PaymentRequest.objects.filter(pk=parts[1]).select_related("plan").first()
     if row is None:

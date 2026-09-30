@@ -33,9 +33,9 @@ WEBAPP_BASE = os.getenv("WEBAPP_BASE_URL", "https://198-105-112-24.nip.io").rstr
 
 USAGE_HINT = (
     "ℹ️ نحوه استفاده:\n"
-    "• /admin_user_info <شناسه یا @یوزرنیم>\n"
+    "• /admin_user_info «شناسه یا @یوزرنیم»\n"
     "• /admin_user_list\n"
-    "• /admin_search <جستجو>\n"
+    "• /admin_search «جستجو»\n"
     "• /admin_stats\n"
     "• /setup_webapp"
 )
@@ -308,5 +308,5 @@ def handle_admin_search(handler: CommandHandler, chat_id: str, user_id: str, cmd
     lines = [f"🔍 {len(matches)} نتیجه برای «{_esc(q)}»", "━━━━━━━━━━━━━━━━━"]
     for m in matches:
         lines.append(f"{m.user_id} | {_esc(m.display_name)} | @{_esc(m.username) or '—'}")
-    lines.append("\nبرای جزئیات: /admin_user_info <شناسه>")
+    lines.append("\nبرای جزئیات: /admin_user_info «شناسه»")
     handler.send_message(chat_id, "\n".join(lines))
