@@ -86,7 +86,10 @@ class WebAppVerifyView(APIView):
         try:
             user = verify_init_data(init_data, token)
         except MiniAppError as exc:
-            logger.info("Rejected initData: %s", exc)
+            # Keep the rejected payload: when the HMAC does not match, the
+            # exact string is the only way to tell which convention Telegram
+            # signed (and the app logs are private to this host anyway).
+            logger.warning("Rejected initData (%s): %s", exc, init_data)
             return Response({"ok": False, "error": str(exc)}, status=status.HTTP_403_FORBIDDEN)
 
         user_id = str(user.get("id", ""))

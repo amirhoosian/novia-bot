@@ -32,15 +32,13 @@ def make_init_data(user_id: int, token: str = TOKEN, tamper: bool = False) -> st
         "user": json.dumps({"id": user_id, "first_name": "Sara", "username": "sara"}),
         "auth_date": "1700000000",
     }
-    # Telegram signs the *raw*, still URL-encoded values.
-    encoded = urlencode(fields)
-    raw = dict(chunk.split("=", 1) for chunk in encoded.split("&"))
-    data_check = "\n".join(f"{k}={raw[k]}" for k in sorted(raw))
+    # Telegram signs the decoded values and url-encodes them afterwards.
+    data_check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
     secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
     signature = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
     if tamper:
         signature = "0" * 64
-    return f"{encoded}&hash={signature}"
+    return f"{urlencode(fields)}&hash={signature}"
 
 
 @pytest.fixture

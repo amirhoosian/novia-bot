@@ -80,9 +80,51 @@ class TestMiniApp:
         from urllib.parse import quote
 
         user = '{"id":42,"first_name":"amir"}'
+        # Signed over the wire format: covers clients that url-encode first.
         payload = f"user={quote(user)}"
         signed = f"{payload}&hash={self._sign(payload, token)}"
         assert verify_init_data(signed, token)["id"] == 42
+
+    def test_decoded_check_string_returns_the_user(self) -> None:
+        """The documented convention: sign the values, url-encode afterwards."""
+        from urllib.parse import urlencode
+
+        from apps.bridge.miniapp import verify_init_data
+
+        token = "123:abc"
+        fields = {"user": '{"id":7,"first_name":"sara"}', "auth_date": "1700000000"}
+        check_string = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+        signed = f"{urlencode(fields)}&hash={self._sign(check_string, token)}"
+        assert verify_init_data(signed, token)["id"] == 7
+
+    def test_third_party_signature_field_is_excluded(self) -> None:
+        """``signature`` is Ed25519 material; the HMAC covers every other field."""
+        from urllib.parse import urlencode
+
+        from apps.bridge.miniapp import verify_init_data
+
+        token = "123:abc"
+        fields = {"user": '{"id":7}', "auth_date": "1700000000"}
+        check_string = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+        signed = f"{urlencode(fields)}&signature=AAAA&hash={self._sign(check_string, token)}"
+        assert verify_init_data(signed, token)["id"] == 7
+
+    def test_literal_plus_in_a_value_is_accepted(self) -> None:
+        """A client that leaves ``+`` unescaped still validates."""
+        from apps.bridge.miniapp import verify_init_data
+
+        token = "123:abc"
+        payload = 'user={"id":9,"first_name":"a+b"}'
+        signed = f"{payload}&hash={self._sign(payload, token)}"
+        assert verify_init_data(signed, token)["id"] == 9
+
+    def test_wrong_token_is_rejected(self) -> None:
+        from apps.bridge.miniapp import MiniAppError, verify_init_data
+
+        payload = "user=%7B%22id%22%3A1%7D"
+        good = self._sign(payload, "123:abc")
+        with pytest.raises(MiniAppError):
+            verify_init_data(f"{payload}&hash={good}", "999:other")
 
     def test_tampered_payload_is_rejected(self) -> None:
         from apps.bridge.miniapp import MiniAppError, verify_init_data
