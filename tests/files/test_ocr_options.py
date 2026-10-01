@@ -68,7 +68,7 @@ class TestHeifAndOcrOptions:
         assert resolve_ocr_language(argument) == expected
 
     def test_ocr_argument_reaches_tesseract(self) -> None:
-        """/ocr en must hand ``eng`` (not the default) to Tesseract."""
+        """``/ocr en`` must hand ``eng`` (not the default) to Tesseract."""
         from io import BytesIO
 
         from PIL import Image
@@ -84,9 +84,55 @@ class TestHeifAndOcrOptions:
         buffer = BytesIO()
         Image.new("RGB", (40, 40), "white").save(buffer, format="PNG")
 
-        with patch("pytesseract.image_to_string", side_effect=fake):
+        # The requested language is honoured as long as it is installed.
+        with (
+            patch("pytesseract.image_to_string", side_effect=fake),
+            patch(
+                "apps.files.services.available_ocr_languages",
+                return_value=["eng", "fas"],
+            ),
+        ):
             tools.run_file_action("ocr", buffer.getvalue(), "a.png", "en")
         assert seen and all(lang == "eng" for lang in seen)
+
+    def test_missing_ocr_language_falls_back(self) -> None:
+        """A language this machine lacks is swapped for one it does have."""
+        from apps.files.services import pick_ocr_language
+
+        with patch("apps.files.services.available_ocr_languages", return_value=["afr"]):
+            assert pick_ocr_language("fas+eng") == "afr"
+        with patch("apps.files.services.available_ocr_languages", return_value=["fas"]):
+            assert pick_ocr_language("eng") == "fas"
+
+    def test_ocr_without_any_language_says_what_to_install(self) -> None:
+        """No Tesseract data at all → an actionable message, not a raw error."""
+        from apps.files.services import pick_ocr_language
+
+        with patch("apps.files.services.available_ocr_languages", return_value=[]):
+            with pytest.raises(FileToolError) as exc:
+                pick_ocr_language("fas+eng")
+        message = str(exc.value)
+        assert "tesseract-ocr" in message
+        assert "نصب" in message
+
+    def test_language_detection_is_free(self) -> None:
+        """The installed languages come from disk, not from a subprocess."""
+        # No tesseract process is spawned, so this stays in the millisecond range.
+        import time
+
+        from apps.files.services import _languages_on_disk
+
+        start = time.time()
+        _languages_on_disk()
+        assert time.time() - start < 0.2, "language detection spawns tesseract"
+
+    def test_tessdata_dirs_honour_the_prefix(self, monkeypatch, tmp_path) -> None:
+        """``TESSDATA_PREFIX`` is where a custom install keeps its data."""
+        from apps.files.services import _tessdata_dirs
+
+        monkeypatch.setenv("TESSDATA_PREFIX", str(tmp_path))
+        assert tmp_path in _tessdata_dirs()
+        assert tmp_path / "tessdata" in _tessdata_dirs()
 
     def test_ocr_help_mentions_languages(self) -> None:
 

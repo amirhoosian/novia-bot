@@ -153,7 +153,15 @@ def run_file_action(action: str, data: bytes, filename: str = "", argument: str 
             summary=f"📄 متن استخراج شد — {len(text.split())} کلمه",
             stats={"words": len(text.split()), "characters": len(text)},
         )
-    if action in (FileAction.WORDCOUNT, FileAction.COUNT, FileAction.DEDUPE):
+    if action in (
+        FileAction.WORDCOUNT,
+        FileAction.COUNT,
+        FileAction.DEDUPE,
+        FileAction.UPPER,
+        FileAction.LOWER,
+        FileAction.TRIM,
+    ):
+        # Text tools work on files too: read the text out, then transform it.
         return run_text_action(action, extract_text(data, filename), argument)
     raise FileToolError("این عملیات فایل پشتیبانی نمی‌شود.")
 

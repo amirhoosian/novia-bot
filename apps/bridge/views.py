@@ -134,11 +134,16 @@ class BasePlatformWebhookAPIView(APIView):
                 return True
         # A pending offline text action (e.g. "/upper" then a message).
         if FEATURE_FLAGS["FILES"] and text:
-            from apps.files.commands import handle_plain_text
+            from apps.files.commands import handle_menu_label, handle_plain_text
 
             handler = get_command_handler(self.source_platform)
-            if handler is not None and handle_plain_text(handler, chat_id, user_id, text):
-                return True
+            if handler is not None:
+                # Menu labels are plain Persian text ("📄 استخراج متن"), not
+                # commands: tapping one must arm the tool, not go unanswered.
+                if handle_menu_label(handler, chat_id, user_id, text):
+                    return True
+                if handle_plain_text(handler, chat_id, user_id, text):
+                    return True
         return False
 
     @staticmethod
@@ -189,7 +194,7 @@ class BasePlatformWebhookAPIView(APIView):
             logger.debug("Could not record sender", exc_info=True)
 
     def _handle_document(self, data: dict, chat_id: str, user_id: str) -> bool:
-        """Run a pending offline file action on an uploaded document.
+        """Run a pending offline file action on an uploaded document or photo.
 
         Args:
             data: Raw webhook JSON body.
@@ -201,8 +206,18 @@ class BasePlatformWebhookAPIView(APIView):
         """
         message = data.get("message") or {}
         document = message.get("document") or message.get("photo")
+        if isinstance(document, list):
+            # Telegram reports a photo as a list of sizes; the last is the largest.
+            document = document[-1] if document else None
         if not isinstance(document, dict):
             return False
+        if message.get("photo") and not document.get("mime_type"):
+            # Photo items carry no name/mime, and every tool dispatches on both.
+            document = {
+                **document,
+                "file_name": str(document.get("file_name") or "photo.jpg"),
+                "mime_type": "image/jpeg",
+            }
         if not FEATURE_FLAGS["FILES"]:
             return False
         from apps.files.commands import handle_document
@@ -230,7 +245,9 @@ class BasePlatformWebhookAPIView(APIView):
             except Exception:
                 logger.exception("Could not read the receipt upload")
                 return True
-        return handle_document(handler, chat_id, user_id, document)
+        return handle_document(
+            handler, chat_id, user_id, document, caption=str(message.get("caption") or "")
+        )
 
     def _handle_pre_checkout(self, data: dict) -> bool:
         """Answer a ``pre_checkout_query`` update (Bale allows 10 seconds).
@@ -412,7 +429,12 @@ class BasePlatformWebhookAPIView(APIView):
             if self._handle_callback_query(data):
                 return Response({"ok": True, "event": "callback"}, status=200)
 
-            if extracted is None and self._handle_document(data, *self._extract_sender(data)):
+            # An upload is handled before its own caption: a photo/document
+            # that carries a tool label ("/extract", "📄 استخراج متن") must run
+            # the tool on this very file, not fall through to the text path.
+            # ``_handle_document`` returns False for captions it does not own,
+            # so a non-tool command ("/ask …") is still dispatched as text.
+            if self._handle_document(data, *self._extract_sender(data)):
                 return Response({"ok": True, "event": "document"}, status=200)
 
             handled = bool(extracted) and self._handle_webhook_text(request, chat_id, user_id, text)

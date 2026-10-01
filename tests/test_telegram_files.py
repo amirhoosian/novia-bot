@@ -96,6 +96,32 @@ def handler(box):
     return h
 
 
+def _post(update: dict):
+    """POST an update to the Telegram webhook (no secret header in tests)."""
+    import json
+
+    from django.test import Client
+
+    return Client().post(
+        "/api/v1/bridge/webhooks/telegram/",
+        data=json.dumps(update),
+        content_type="application/json",
+    )
+
+
+def _message(message_id: int, chat_id: int, **fields) -> dict:
+    """Build a Telegram message update for ``chat_id``."""
+    return {
+        "update_id": message_id,
+        "message": {
+            "message_id": message_id,
+            "chat": {"id": chat_id, "type": "private"},
+            "from": {"id": chat_id},
+            **fields,
+        },
+    }
+
+
 class TestDownloadAndUpload:
     """Telegram's getFile/sendDocument path."""
 
@@ -233,3 +259,70 @@ class TestInlineKeyboards:
         )
         assert response.status_code == 200
         assert box.edits and "کیف پول" in box.edits[0]
+
+
+class TestWebhookFileTriggers:
+    """The file menu must work when its labels arrive as plain text."""
+
+    def test_menu_label_text_arms_the_tool(self, box) -> None:
+        """A reply-keyboard label is text, not a command — it must still arm."""
+        from apps.files.commands import PendingActionStore
+
+        response = _post(_message(1, 1000, text="📄 استخراج متن"))
+        assert response.status_code == 200
+        assert response.json()["command_handled"] is True
+        pending = PendingActionStore.get("telegram", "1000")
+        assert pending is not None and pending[0] == "extract"
+        assert any("فایل مورد نظر" in m for m in box.messages)
+        PendingActionStore._store.clear()
+
+    def test_labeled_file_is_processed_right_away(self, box) -> None:
+        """A file whose caption picks a tool is processed in the same message."""
+        from apps.files.commands import PendingActionStore
+
+        response = _post(
+            _message(
+                2,
+                1001,
+                document={
+                    "file_id": "abc",
+                    "file_name": "a.txt",
+                    "mime_type": "text/plain",
+                    "file_size": 11,
+                },
+                caption="📄 استخراج متن",
+            )
+        )
+        assert response.status_code == 200
+        assert response.json()["event"] == "document"
+        assert any("استخراج شد" in m for m in box.messages)
+        # The tool consumed the upload instead of leaving it armed.
+        assert PendingActionStore.get("telegram", "1001") is None
+
+    def test_photo_list_reaches_the_pending_tool(self, box) -> None:
+        """Telegram sends a photo as a LIST of sizes — it must not be dropped."""
+        from apps.files.commands import PendingActionStore
+
+        PendingActionStore.set("telegram", "1002", "extract")
+        photo = [
+            {"file_id": "p1", "file_unique_id": "u1", "width": 10, "height": 10, "file_size": 5}
+        ]
+        response = _post(_message(3, 1002, photo=photo))
+        assert response.status_code == 200
+        assert response.json()["event"] == "document"
+        assert any("استخراج شد" in m for m in box.messages)
+        PendingActionStore._store.clear()
+
+    def test_non_tool_caption_falls_back_to_the_command(self, box) -> None:
+        """Media-first dispatch must not swallow a real command caption."""
+        response = _post(
+            _message(
+                4,
+                1003,
+                document={"file_id": "abc", "file_name": "a.txt", "mime_type": "text/plain"},
+                caption="/about",
+            )
+        )
+        assert response.status_code == 200
+        assert response.json()["command_handled"] is True
+        assert any("درباره" in m for m in box.messages)

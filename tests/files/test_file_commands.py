@@ -60,12 +60,14 @@ class TestFileCommands:
         handler, sent = make_handler()
         handler.handle_command("1", "2", "/extract")
         assert "ارسال کنید" in sent[0]
-        assert PendingActionStore.get("bale", "2") == ("extract", "")
+        pending = PendingActionStore.get("bale", "2")
+        assert pending == ("extract", "", PendingActionStore.STAGE_READY)
 
     def test_convert_remembers_target(self) -> None:
         handler, sent = make_handler()
         handler.handle_command("1", "2", "/convert pdf")
-        assert PendingActionStore.get("bale", "2") == ("convert", "pdf")
+        pending = PendingActionStore.get("bale", "2")
+        assert pending == ("convert", "pdf", PendingActionStore.STAGE_READY)
 
     def test_document_without_pending_action(self) -> None:
         handler, sent = make_handler()

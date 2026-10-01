@@ -8,10 +8,12 @@ imported lazily and reported through :class:`FileToolError` when missing.
 from __future__ import annotations
 
 import io
+import os
 import re
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from PIL import Image
 
@@ -232,12 +234,56 @@ def extract_text(data: bytes, filename: str = "") -> str:
     if name.endswith(".docx") or data[:2] == b"PK":
         return extract_docx(data).text
     if name.endswith((".txt", ".md", ".csv", ".json")):
-        for encoding in ("utf-8", "utf-8-sig", "cp1256", "latin-1"):
-            try:
-                return data.decode(encoding)
-            except UnicodeDecodeError:
-                continue
+        decoded = _decode_text(data)
+        if decoded is not None:
+            return decoded
+    # The download path of a platform often carries no extension at all
+    # (``documents/file_123``), so the bytes are the only clue left.
+    decoded = _decode_text(data)
+    if decoded is not None:
+        return decoded
     raise FileToolError("این نوع فایل پشتیبانی نمی‌شود. (PDF، Word یا TXT)")
+
+
+#: Tried in order when decoding unknown payloads as text.
+_TEXT_ENCODINGS = ("utf-8", "utf-8-sig", "cp1256", "latin-1")
+
+
+def _control_ratio(text: str) -> float:
+    """Share of control characters (tabs and newlines excluded)."""
+    if not text:
+        return 1.0
+    control = sum(1 for ch in text if (ord(ch) < 32 and ch not in "\t\n\r") or ch == "\x7f")
+    return control / len(text)
+
+
+def _decode_text(data: bytes) -> str | None:
+    """Decode bytes that look like plain text, or return ``None``.
+
+    Used when the platform lost the file name: a UTF-8 (or Windows-1256)
+    payload with no NUL bytes and almost no control characters is text.
+
+    Args:
+        data: Raw file bytes.
+
+    Returns:
+        The decoded text, or ``None`` when the payload is binary.
+    """
+    if not data:
+        return None
+    if b"\x00" in data[:4096]:
+        # Binaries (and UTF-16 text, which we do not accept) carry NUL bytes.
+        return None
+    for encoding in _TEXT_ENCODINGS:
+        try:
+            text = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        # latin-1 always succeeds, so the control ratio is what rejects binaries.
+        if _control_ratio(text) > 0.02:
+            return None
+        return text
+    return None
 
 
 def compress_text(text: str) -> bytes:
@@ -730,6 +776,105 @@ def resolve_ocr_language(argument: str = "", default: str = "fas+eng") -> str:
     return OCR_LANGUAGES.get(key, default)
 
 
+#: Installed Tesseract languages (queried once, then cached).
+_TESSERACT_LANGS: list[str] | None = None
+
+
+def _tessdata_dirs() -> list[Path]:
+    """Directories where Tesseract keeps its ``*.traineddata`` language data.
+
+    Returns:
+        Candidate directories, in the order they should be inspected.
+    """
+    dirs: list[Path] = []
+    prefix = os.getenv("TESSDATA_PREFIX", "").strip()
+    if prefix:
+        dirs.append(Path(prefix))
+        dirs.append(Path(prefix) / "tessdata")
+    dirs.extend(
+        [
+            Path("/usr/share/tessdata"),
+            Path("/usr/local/share/tessdata"),
+            Path("/opt/homebrew/share/tessdata"),
+        ]
+    )
+    # Debian/Ubuntu keep one directory per tesseract version.
+    dirs.extend(sorted(Path("/usr/share").glob("tesseract-ocr/*/tessdata")))
+    return dirs
+
+
+def _languages_on_disk() -> list[str]:
+    """Language codes shipped as ``*.traineddata`` (no subprocess)."""
+    for directory in _tessdata_dirs():
+        if not directory.is_dir():
+            continue
+        names = sorted(p.stem for p in directory.glob("*.traineddata"))
+        if names:
+            return names
+    return []
+
+
+def available_ocr_languages() -> list[str]:
+    """Languages the installed Tesseract can actually load (cached).
+
+    The list is read from the tessdata directory because spawning
+    ``tesseract --list-langs`` costs a quarter of a second — far too much for
+    the first OCR of a request. Only when no data directory is found does it
+    fall back to asking Tesseract itself (which also tells us, by failing,
+    that the binary is missing).
+
+    Returns:
+        Language codes such as ``["eng", "fas"]``; empty when Tesseract or its
+        data is missing.
+    """
+    global _TESSERACT_LANGS
+    if _TESSERACT_LANGS is None:
+        names = _languages_on_disk()
+        if not names:  # pragma: no cover - only on machines without tessdata
+            try:
+                import pytesseract
+
+                names = list(pytesseract.get_languages(config=""))
+            except Exception:
+                names = []
+        _TESSERACT_LANGS = [name for name in names if name and name != "osd"]
+    return list(_TESSERACT_LANGS)
+
+
+def pick_ocr_language(requested: str = "fas+eng") -> str:
+    """Return the requested OCR language, or the closest one actually installed.
+
+    Tesseract only ships the language data the system installed (``eng``,
+    ``fas``, …); asking for a missing one fails *every* variant of a photo.
+    Instead the request is downgraded to a language this machine can load.
+
+    Args:
+        requested: Language string the user asked for (e.g. ``fas+eng``).
+
+    Returns:
+        A language string Tesseract can load.
+
+    Raises:
+        FileToolError: When the machine has no usable OCR language data.
+    """
+    available = available_ocr_languages()
+    if not available:
+        raise FileToolError(
+            "موتور Tesseract یا زبان‌های آن نصب نیست. "
+            "نصب: sudo apt install tesseract-ocr tesseract-ocr-eng "
+            "tesseract-ocr-fas (راهنما: docs/INSTALL_OCR.md)."
+        )
+    wanted = [lang for lang in (requested or "").split("+") if lang]
+    present = [lang for lang in wanted if lang in available]
+    if present:
+        return "+".join(present)
+    # English first (Latin script covers most photos), then anything usable.
+    for preferred in ("eng", "fas"):
+        if preferred in available:
+            return preferred
+    return available[0]
+
+
 def ocr_image(data: bytes, language: str = "fas+eng", filename: str = "") -> FileResult:
     """Run OCR on an image, trying several preprocessing variants.
 
@@ -739,7 +884,8 @@ def ocr_image(data: bytes, language: str = "fas+eng", filename: str = "") -> Fil
 
     Args:
         data: Image bytes.
-        language: Tesseract language code.
+        language: Tesseract language code (downgraded when not installed,
+            see :func:`pick_ocr_language`).
         filename: Original file name (used for the vision MIME type).
 
     Returns:
@@ -754,6 +900,8 @@ def ocr_image(data: bytes, language: str = "fas+eng", filename: str = "") -> Fil
         raise FileToolError(
             "برای OCR باید pytesseract و Pillow نصب باشند (راهنما: docs/INSTALL_OCR.md)."
         ) from exc
+
+    language = pick_ocr_language(language)
 
     base = _prepare_base_image(data)
 
