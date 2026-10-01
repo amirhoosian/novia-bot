@@ -246,7 +246,12 @@ class BasePlatformWebhookAPIView(APIView):
                 logger.exception("Could not read the receipt upload")
                 return True
         return handle_document(
-            handler, chat_id, user_id, document, caption=str(message.get("caption") or "")
+            handler,
+            chat_id,
+            user_id,
+            document,
+            caption=str(message.get("caption") or ""),
+            message_id=str(message.get("message_id") or ""),
         )
 
     def _handle_pre_checkout(self, data: dict) -> bool:
@@ -328,6 +333,9 @@ class BasePlatformWebhookAPIView(APIView):
         if not isinstance(callback, dict):
             return False
         from apps.adminpanel import callbacks as _admin_callbacks  # noqa: F401
+
+        # Registers filetool: — the buttons of the file-first flow (idempotent).
+        from apps.files import callbacks as _file_callbacks  # noqa: F401
 
         # Importing the nav module registers the nav:/act: handlers (idempotent).
         from . import nav as _nav  # noqa: F401

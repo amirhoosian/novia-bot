@@ -186,15 +186,53 @@ class Progress:
         """Stage 3 shortcut: the answer came from the local cache."""
         self.update(f"⚡ {STAGES['cached']}", frame=2, percent=STAGE_PERCENT["upload"])
 
-    def done(self, note: str = "📄 فایل نتیجه ارسال شد") -> None:
+    def done(self, note: str = "📄 فایل نتیجه ارسال شد", markup: dict | None = None) -> None:
         """Stage 4 (100 %): finished, with the elapsed time.
 
         Args:
             note: Final status text (defaults to the delivered-file line).
+            markup: Optional keyboard of follow-up actions (``🔁 دوباره`` …).
         """
         elapsed = time.monotonic() - self._started_at if self._started_at else 0.0
         body = f"✅ انجام شد در {to_persian_digits(f'{elapsed:.1f}')} ثانیه\n{note}"
-        self.update(body, frame=0, percent=STAGE_PERCENT["done"], dots=False)
+        self.update(body, frame=0, percent=STAGE_PERCENT["done"], dots=False, markup=markup)
+
+    def finish(self, text: str, markup: dict | None = None) -> bool:
+        """Turn the status line into the final message, verbatim.
+
+        Unlike :meth:`update` the text is sent as-is — no title, no spinner and
+        no bar — so the line can become the "file received" receipt with its
+        tool picker attached instead of leaving the user a stray status message.
+
+        Args:
+            text: Exact body of the final message.
+            markup: Keyboard to attach.
+
+        Returns:
+            ``True`` when the message reached the user.
+        """
+        if self._stops and self._message_id.isdigit():
+            connector = self._connector()
+            if connector is not None:
+                try:
+                    connector.edit_message_text(self.chat_id, int(self._message_id), text, markup)
+                    return True
+                except Exception:
+                    logger.debug("Could not edit the status message", exc_info=True)
+                    self._stops = False
+        # The status message never made it out (or cannot be edited): send it.
+        connector = self._connector()
+        if connector is None:
+            return False
+        try:
+            if markup is not None:
+                connector.send_message_with_markup(self.chat_id, text, markup)
+            else:
+                connector.send_message(self.chat_id, text)
+            return True
+        except Exception:
+            logger.debug("Could not deliver the final message", exc_info=True)
+            return False
 
     def close(self, note: str) -> None:
         """End the status line with a neutral note (no ✅, no bar).
@@ -211,6 +249,7 @@ class Progress:
         frame: int | None = 1,
         percent: int | None = None,
         dots: bool = True,
+        markup: dict | None = None,
     ) -> bool:
         """Edit the status message to show a new stage.
 
@@ -219,6 +258,8 @@ class Progress:
             frame: Spinner frame index, or ``None`` for no spinner at all.
             percent: Bar position, or ``None`` to keep the body bar-less.
             dots: Whether to mark the note as an ongoing action.
+            markup: Keyboard to attach to the edit; ``None`` keeps the current
+                one (or none at all).
 
         Returns:
             ``True`` when the edit was delivered, ``False`` otherwise.
@@ -235,6 +276,7 @@ class Progress:
                 self.chat_id,
                 int(self._message_id),
                 f"{spinner}<b>{self.title}</b>\n{self._body(text_note, percent)}",
+                markup,
             )
             return True
         except Exception:

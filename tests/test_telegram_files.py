@@ -19,28 +19,61 @@ class Box:
         self.edits: list[str] = []
         self.uploads: list[tuple[str, int]] = []
         self.keyboards: list[list[list[str]]] = []
+        #: Keyboard of each sent message (same order as ``messages``).
+        self.markups: list[dict | None] = []
+        #: Keyboard of each in-place edit (same order as ``edits``).
+        self.edit_markups: list[dict | None] = []
+
+    def keyboard_after(self, needle: str) -> dict | None:
+        """Inline keyboard attached to the message/edit carrying ``needle``.
+
+        Args:
+            needle: Substring of the message body.
+
+        Returns:
+            The markup, or ``None`` when that message has no glass keyboard.
+        """
+        for text, markup in zip(self.edits, self.edit_markups, strict=False):
+            if needle in text and markup and markup.get("inline_keyboard"):
+                return markup
+        for text, markup in zip(self.messages, self.markups, strict=False):
+            if needle in text and markup and markup.get("inline_keyboard"):
+                return markup
+        return None
+
+    def reset(self) -> None:
+        """Forget every recorded message, edit and keyboard."""
+        self.messages.clear()
+        self.edits.clear()
+        self.markups.clear()
+        self.edit_markups.clear()
 
     def send_message(self, chat_id, text):
         self.messages.append(text)
+        self.markups.append(None)
         return {"message_id": 1}
 
     def send_message_with_id(self, chat_id, text):
         self.messages.append(text)
+        self.markups.append(None)
         return "1"
 
     def send_message_with_markup(self, chat_id, text, markup):
         self.messages.append(text)
+        self.markups.append(markup)
         return {"message_id": 1}
 
     send_with_markup = send_message_with_markup
 
     def send_message_with_keyboard(self, chat_id, text, keyboard):
         self.messages.append(text)
+        self.markups.append(None)
         self.keyboards.append(keyboard)
         return {"message_id": 1}
 
     def edit_message_text(self, chat_id, message_id, text, markup=None):
         self.edits.append(text)
+        self.edit_markups.append(markup)
         return {"message_id": message_id}
 
     def answer_callback_query(self, callback_query_id, text=""):
@@ -272,8 +305,8 @@ class TestWebhookFileTriggers:
         assert response.status_code == 200
         assert response.json()["command_handled"] is True
         pending = PendingActionStore.get("telegram", "1000")
-        assert pending is not None and pending[0] == "extract"
-        assert any("فایل مورد نظر" in m for m in box.messages)
+        assert pending is not None and pending.action == "extract"
+        assert any("فایل PDF/DOCX/TXT" in m for m in box.messages)
         PendingActionStore._store.clear()
 
     def test_labeled_file_is_processed_right_away(self, box) -> None:
@@ -326,3 +359,208 @@ class TestWebhookFileTriggers:
         assert response.status_code == 200
         assert response.json()["command_handled"] is True
         assert any("درباره" in m for m in box.messages)
+
+
+def _doc_update(
+    message_id: int,
+    chat_id: int,
+    file_id: str = "abc",
+    name: str = "a.txt",
+    size: int = 11,
+) -> dict:
+    """A plain upload with no caption — no tool is chosen by it."""
+    return _message(
+        message_id,
+        chat_id,
+        document={
+            "file_id": file_id,
+            "file_name": name,
+            "mime_type": "text/plain",
+            "file_size": size,
+        },
+    )
+
+
+def _callback_update(data: str, chat_id: int, message_id: int = 77) -> dict:
+    """A pressed inline button."""
+    return {
+        "update_id": message_id,
+        "callback_query": {
+            "id": f"cb{message_id}",
+            "from": {"id": chat_id},
+            "data": data,
+            "message": {"message_id": message_id, "chat": {"id": chat_id, "type": "private"}},
+        },
+    }
+
+
+def _buttons(markup: dict) -> list[tuple[str, str]]:
+    """Flatten an ``InlineKeyboardMarkup`` into ``(label, callback_data)``."""
+    return [
+        (str(button.get("text", "")), str(button.get("callback_data", "")))
+        for row in markup.get("inline_keyboard", [])
+        for button in row
+    ]
+
+
+RECEIPT_LINE = "یک ابزار انتخاب کن"
+PROMPT_LINE = "فایل PDF/DOCX/TXT"
+DONE_LINE = "✅ انجام شد در"
+
+
+class TestFileFirstFlow:
+    """A file that arrives before its tool is stored, offered and then used.
+
+    This is the flow behind the reported bug: the user sends the file, is told
+    it arrived — and every following way of naming a tool (glass button, menu
+    label or ``/command``) must run on **that** file instead of asking again.
+    """
+
+    def teardown_method(self) -> None:
+        from apps.files.commands import PendingActionStore
+
+        PendingActionStore.clear_all()
+
+    @staticmethod
+    def _press(box, label: str) -> str:
+        """Read the ``filetool:`` data of a button on the receipt message."""
+        markup = box.keyboard_after(RECEIPT_LINE)
+        assert markup is not None, "the file-received message has no tool keyboard"
+        return dict(_buttons(markup))[label]
+
+    def test_file_received_message_has_inline_keyboard(self, box) -> None:
+        """TASK 2 — the receipt carries every tool for the file that arrived."""
+        from apps.files.models import UploadedFile
+
+        response = _post(_doc_update(1, 1100))
+        assert response.status_code == 200
+        assert response.json()["event"] == "document"
+
+        receipt = next(m for m in box.edits if RECEIPT_LINE in m)
+        assert "📥 فایل دریافت شد: a.txt" in receipt
+
+        markup = box.keyboard_after(RECEIPT_LINE)
+        assert markup is not None, "the receipt has no inline keyboard"
+        assert [label for label, _ in _buttons(markup)] == [
+            "📄 استخراج متن",
+            "📊 شمارش کلمات",
+            "🔄 تبدیل",
+            "✂️ تقسیم",
+            "🔗 ادغام",
+            "🗜️ فشرده‌سازی",
+            "🔍 OCR",
+            "🏠 منوی اصلی",
+        ]
+        for label, data in _buttons(markup):
+            if label == "🏠 منوی اصلی":
+                assert data == "nav:home"
+                continue
+            # Short database handle, never the (too long) platform file id.
+            assert data.startswith("filetool:")
+            assert data.split(":")[2].isdigit()
+        assert UploadedFile.objects.filter(user_id="1100", action="").count() == 1
+
+    def test_pending_state_persists_file_id(self, box) -> None:
+        """TASK 5 — the store keeps the file, its metadata and where it came from."""
+        from apps.files.commands import PendingActionStore
+
+        _post(_doc_update(2, 1101, file_id="abc", name="report.pdf", size=2048))
+        pending = PendingActionStore.get("telegram", "1101")
+        assert pending is not None, "the received file was not remembered"
+        assert pending.stage == PendingActionStore.STAGE_FILE
+        assert pending.file_id == "abc"
+        assert pending.file_name == "report.pdf"
+        assert pending.mime_type == "text/plain"
+        assert pending.size > 0, "no size was remembered for the stored file"
+        assert pending.platform == "telegram"
+        assert pending.chat_id == "1101"
+        assert pending.message_id == "2"
+        assert pending.handle.isdigit()
+
+    def test_file_first_then_tool_processes(self, box) -> None:
+        """TASK 1 Order A — the picker button runs the tool on that very file."""
+        from apps.files.commands import PendingActionStore
+
+        _post(_doc_update(3, 1102))
+        press = self._press(box, "📄 استخراج متن")
+        assert press.startswith("filetool:extract:")
+
+        box.reset()
+        response = _post(_callback_update(press, chat_id=1102))
+        assert response.status_code == 200
+        assert response.json()["event"] == "callback"
+        assert any("استخراج شد" in m for m in box.messages), "the stored file was not processed"
+        assert not any(PROMPT_LINE in m for m in box.messages), "it asked for a file it already had"
+        assert PendingActionStore.get("telegram", "1102") is None, "the file was left pending"
+
+    def test_tool_first_then_file_processes(self, box) -> None:
+        """TASK 1 Order B — the prompt is answered with an inline keyboard, then the file."""
+        from apps.files.commands import PendingActionStore
+
+        response = _post(_message(4, 1103, text="📄 استخراج متن"))
+        assert response.status_code == 200
+        assert response.json()["command_handled"] is True
+
+        markup = box.keyboard_after(PROMPT_LINE)
+        assert markup is not None, "the tool prompt has no inline keyboard"
+        assert [label for label, _ in _buttons(markup)] == ["🔙 بازگشت", "🏠 منو"]
+        pending = PendingActionStore.get("telegram", "1103")
+        assert pending is not None and pending.stage == PendingActionStore.STAGE_READY
+
+        _post(_doc_update(5, 1103))
+        assert any("استخراج شد" in m for m in box.messages), "the upload was not processed"
+        assert PendingActionStore.get("telegram", "1103") is None
+
+    def test_extract_command_after_file_uses_stored_file(self, box) -> None:
+        """TASK 6 — a command typed after the upload must not ask for it again."""
+        _post(_doc_update(6, 1104))
+        box.reset()
+
+        response = _post(_message(7, 1104, text="/extract"))
+        assert response.status_code == 200
+        assert response.json()["command_handled"] is True
+        assert any("استخراج شد" in m for m in box.messages), "the stored file was not used"
+        assert not any(
+            PROMPT_LINE in m for m in box.messages
+        ), "the bot asked for a file it already had"
+
+    def test_result_message_has_after_result_keyboard(self, box) -> None:
+        """TASK 4 — the finished run offers again / other tools / main menu."""
+        _post(_doc_update(8, 1105))
+        press = self._press(box, "📄 استخراج متن")
+        _post(_callback_update(press, chat_id=1105))
+
+        markup = box.keyboard_after(DONE_LINE)
+        assert markup is not None, "the finished run offers no follow-up"
+        pairs = _buttons(markup)
+        assert [label for label, _ in pairs] == ["🔁 دوباره", "📚 ابزارهای دیگه", "🏠 منو"]
+        assert pairs[0][1].startswith("filetool:extract:"), "دوباره must re-run the same tool"
+        assert pairs[1][1].startswith("filetool:tools:"), "ابزارهای دیگه must reopen the picker"
+        assert pairs[2][1] == "nav:home"
+
+    def test_other_tools_button_reopens_the_picker(self, box) -> None:
+        """``📚 ابزارهای دیگه`` brings the tool picker back for the same file."""
+        _post(_doc_update(9, 1106))
+        press = self._press(box, "📄 استخراج متن")
+        _post(_callback_update(press, chat_id=1106))
+        done = box.keyboard_after(DONE_LINE)
+        assert done is not None
+        reopen = dict(_buttons(done))["📚 ابزارهای دیگه"]
+
+        box.reset()
+        response = _post(_callback_update(reopen, chat_id=1106, message_id=42))
+        assert response.status_code == 200
+        assert response.json()["event"] == "callback"
+        picker = box.keyboard_after(RECEIPT_LINE)
+        assert picker is not None, "the picker was not restored"
+        assert "📄 استخراج متن" in [label for label, _ in _buttons(picker)]
+
+    def test_plain_text_while_a_file_waits_offers_the_picker(self, box) -> None:
+        """Chatting between the upload and the tool is answered, not swallowed."""
+        _post(_doc_update(10, 1107))
+        box.reset()
+
+        response = _post(_message(11, 1107, text="سلام"))
+        assert response.status_code == 200
+        assert response.json()["command_handled"] is True
+        assert box.keyboard_after(RECEIPT_LINE) is not None, "the picker was not offered again"

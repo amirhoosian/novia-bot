@@ -187,7 +187,7 @@ def save_result(
     mime_type: str,
     size: int,
     action: str,
-    result: FileResult,
+    result: FileResult | None,
     error: str = "",
 ) -> UploadedFile:
     """Persist an :class:`UploadedFile` row describing the operation.

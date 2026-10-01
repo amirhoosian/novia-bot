@@ -28,6 +28,14 @@ class PlatformConnector:
         """Upload a file to the platform."""
         raise NotImplementedError
 
+    def send_message(self, chat_id: str, text: str) -> dict:
+        """Send a plain text message."""
+        raise NotImplementedError
+
+    def answer_callback_query(self, callback_query_id: str, text: str = "") -> dict:
+        """Acknowledge an inline-button press so the client stops its spinner."""
+        raise NotImplementedError
+
     # Common HTTP helper methods
 
     def _validate_json_response(self, response_json: dict, expected_ok_key: str = "ok") -> dict:

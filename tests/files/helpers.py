@@ -29,29 +29,62 @@ class _StubConnector:
     def __init__(self) -> None:
         self.messages: list[str] = []
         self.edits: list[str] = []
+        #: Keyboard of each sent message (same order as ``messages``).
+        self.markups: list[dict | None] = []
+        #: Keyboard of each in-place edit (same order as ``edits``).
+        self.edit_markups: list[dict | None] = []
+
+    def keyboard_after(self, needle: str) -> dict | None:
+        """Inline keyboard attached to the message/edit carrying ``needle``.
+
+        Args:
+            needle: Substring of the message body.
+
+        Returns:
+            The markup, or ``None`` when that message has no glass keyboard.
+        """
+        for text, markup in zip(self.edits, self.edit_markups, strict=False):
+            if needle in text and markup and markup.get("inline_keyboard"):
+                return markup
+        for text, markup in zip(self.messages, self.markups, strict=False):
+            if needle in text and markup and markup.get("inline_keyboard"):
+                return markup
+        return None
+
+    def reset(self) -> None:
+        """Forget every recorded message, edit and keyboard."""
+        self.messages.clear()
+        self.edits.clear()
+        self.markups.clear()
+        self.edit_markups.clear()
 
     def send_message(self, chat_id: str, text: str) -> dict:
         self.messages.append(text)
+        self.markups.append(None)
         OUTBOX.append(text)
         return {"message_id": len(self.messages)}
 
     def send_message_with_id(self, chat_id: str, text: str) -> str:
         self.messages.append(text)
+        self.markups.append(None)
         OUTBOX.append(text)
         return str(len(self.messages))
 
     def send_message_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
         self.messages.append(text)
+        self.markups.append(markup)
         OUTBOX.append(text)
         return {"message_id": len(self.messages)}
 
     def send_inline_keyboard(self, chat_id: str, text: str, buttons) -> dict:
         self.messages.append(text)
+        self.markups.append(None)
         OUTBOX.append(text)
         return {"message_id": len(self.messages)}
 
     def edit_message_text(self, chat_id: str, message_id: int, text: str, markup=None):
         self.edits.append(text)
+        self.edit_markups.append(markup)
         OUTBOX.append(text)
         return {"message_id": message_id}
 

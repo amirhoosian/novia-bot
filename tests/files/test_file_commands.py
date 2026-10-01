@@ -59,15 +59,26 @@ class TestFileCommands:
     def test_extract_waits_for_file(self) -> None:
         handler, sent = make_handler()
         handler.handle_command("1", "2", "/extract")
-        assert "ارسال کنید" in sent[0]
+        assert "فایل PDF/DOCX/TXT" in sent[0]
         pending = PendingActionStore.get("bale", "2")
-        assert pending == ("extract", "", PendingActionStore.STAGE_READY)
+        assert pending is not None
+        assert (pending.action, pending.argument, pending.stage) == (
+            "extract",
+            "",
+            PendingActionStore.STAGE_READY,
+        )
+        assert pending.file_id == "", "nothing was sent yet, so nothing is stored"
 
     def test_convert_remembers_target(self) -> None:
         handler, sent = make_handler()
         handler.handle_command("1", "2", "/convert pdf")
         pending = PendingActionStore.get("bale", "2")
-        assert pending == ("convert", "pdf", PendingActionStore.STAGE_READY)
+        assert pending is not None
+        assert (pending.action, pending.argument, pending.stage) == (
+            "convert",
+            "pdf",
+            PendingActionStore.STAGE_READY,
+        )
 
     def test_document_without_pending_action(self) -> None:
         handler, sent = make_handler()

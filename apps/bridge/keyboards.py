@@ -132,6 +132,77 @@ def files_ikb() -> dict:
     )
 
 
+#: ``callback_data`` prefix of a "run this tool on this stored file" button.
+FILETOOL_PREFIX = "filetool:"
+
+
+def filetool_data(action: str, ref: str) -> str | None:
+    """Build ``filetool:<action>:<ref>`` when it fits the 64-byte limit.
+
+    Both Telegram and Bale reject a ``callback_data`` longer than 64 bytes, and
+    a platform file id easily exceeds it on its own — hence the check.
+
+    Args:
+        action: Tool id (``extract`` …) or ``tools`` to reopen the picker.
+        ref: Handle of the stored file (an ``UploadedFile`` id).
+
+    Returns:
+        The ``callback_data``, or ``None`` when the button must be dropped.
+    """
+    data = f"{FILETOOL_PREFIX}{action}:{ref}"
+    return data if len(data.encode("utf-8")) <= 64 else None
+
+
+def file_tools_ikb(ref: str) -> dict:
+    """Tool picker shown the moment a file arrives with no tool chosen yet.
+
+    Args:
+        ref: Handle of the stored file, embedded in every button.
+
+    Returns:
+        An ``InlineKeyboardMarkup`` with the seven file tools plus home.
+    """
+
+    def tool(label: str, action: str) -> tuple[str, str] | None:
+        data = filetool_data(action, ref)
+        return (label, data) if data else None
+
+    rows: list[list[tuple[str, str] | None]] = [
+        [tool("📄 استخراج متن", "extract"), tool("📊 شمارش کلمات", "wordcount")],
+        [tool("🔄 تبدیل", "convert"), tool("✂️ تقسیم", "split")],
+        [tool("🔗 ادغام", "merge"), tool("🗜️ فشرده‌سازی", "compress")],
+        [tool("🔍 OCR", "ocr"), nav_button("🏠 منوی اصلی", HOME)],
+    ]
+    kept = [[button for button in row if button is not None] for row in rows]
+    return build_inline_markup([row for row in kept if row])
+
+
+def file_prompt_ikb() -> dict:
+    """Back row for every message that waits for the user's file or text."""
+    return build_inline_markup([[nav_button("🔙 بازگشت", FILES), nav_button("🏠 منو", HOME)]])
+
+
+def after_result_ikb(action: str = "", ref: str = "") -> dict:
+    """Row attached to a finished run: again, other tools, main menu.
+
+    Args:
+        action: The tool that just ran (enables ``🔁 دوباره``).
+        ref: Handle of the file it ran on; a stale or oversized handle simply
+            drops the button that needs it.
+
+    Returns:
+        An ``InlineKeyboardMarkup`` with one row of follow-up actions.
+    """
+    row: list[tuple[str, str]] = []
+    again = filetool_data(action, ref) if action and ref else None
+    if again:
+        row.append(("🔁 دوباره", again))
+    tools = filetool_data("tools", ref) if ref else None
+    row.append(("📚 ابزارهای دیگه", tools or f"{NAV_PREFIX}{FILES}"))
+    row.append(nav_button("🏠 منو", HOME))
+    return build_inline_markup([row])
+
+
 def wallet_ikb() -> dict:
     """Wallet section menu."""
     return build_inline_markup(

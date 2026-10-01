@@ -84,7 +84,7 @@ def test_extract_flow(flow, stub_connector) -> None:
     """Button → file → staged progress → extracted text delivered."""
     handler, sent = flow
     assert handle_menu_label(handler, "1", "2", "📄 استخراج متن") is True
-    assert any("فایل مورد نظر" in m for m in sent)
+    assert any("فایل PDF/DOCX/TXT" in m for m in sent)
 
     with patch(
         "apps.files.commands._download",
@@ -233,7 +233,12 @@ def test_count_from_the_menu_asks_for_the_needle_first(flow) -> None:
     assert handle_plain_text(handler, "1", "2", "سلام") is True
     assert any("سلام" in m and "شمرده شود" in m for m in sent)
     pending = PendingActionStore.get("bale", "2")
-    assert pending == ("count", "سلام", PendingActionStore.STAGE_READY)
+    assert pending is not None
+    assert (pending.action, pending.argument, pending.stage) == (
+        "count",
+        "سلام",
+        PendingActionStore.STAGE_READY,
+    )
 
     sent.clear()
     assert handle_plain_text(handler, "1", "2", "سلام دنیا سلام") is True
