@@ -16,16 +16,28 @@ from .services import (
     FileResult,
     FileToolError,
     check_size,
+    compress_image,
     compress_pdf,
     compress_text,
-    convert_text,
+    convert_file,
     count_chars,
     dedupe_lines,
     extract_text,
+    fix_persian_text,
     human_size,
+    image_to_pdf,
     merge_pdfs,
+    number_lines_text,
     ocr_image,
+    pdf_edit_pages,
+    pdf_rotate,
+    pdf_set_password,
+    pdf_to_png,
+    pdf_watermark,
+    resize_image,
     resolve_ocr_language,
+    reverse_lines_text,
+    sort_lines_text,
     split_pdf,
     to_lower,
     to_upper,
@@ -40,22 +52,40 @@ TEXT_ACTIONS = {
     FileAction.UPPER: to_upper,
     FileAction.LOWER: to_lower,
     FileAction.TRIM: trim_spaces,
+    FileAction.SORT_LINES: sort_lines_text,
+    FileAction.FIX_PERSIAN: fix_persian_text,
+    FileAction.ADD_NUMBERS: number_lines_text,
+    FileAction.REVERSE_TEXT: reverse_lines_text,
 }
 
 #: Help text shown by ``/help`` and the ``/files`` menu.
 ACTION_HELP: dict[str, str] = {
-    FileAction.EXTRACT: "استخراج متن از PDF یا Word",
-    FileAction.WORDCOUNT: "شمارش کلمات و کاراکترها",
-    FileAction.CONVERT: "تبدیل فایل به txt/pdf/docx/md/csv",
-    FileAction.OCR: "تایپ نوری تصویر — /ocr fa یا /ocr en (نیازمند Tesseract)",
-    FileAction.MERGE: "ادغام چند فایل PDF",
-    FileAction.SPLIT: "تقسیم PDF به چند بخش",
-    FileAction.COMPRESS: "فشرده‌سازی فایل PDF",
-    FileAction.UPPER: "بزرگ کردن حروف متن",
-    FileAction.LOWER: "کوچک کردن حروف متن",
-    FileAction.TRIM: "حذف فاصله‌های اضافه",
-    FileAction.COUNT: "شمارش یک عبارت در متن",
-    FileAction.DEDUPE: "حذف خطوط تکراری",
+    str(FileAction.EXTRACT): "استخراج متن از PDF یا Word",
+    str(FileAction.WORDCOUNT): "شمارش کلمات و کاراکترها",
+    str(FileAction.CONVERT): "تبدیل فایل — بعد از فرستادن فایل، فرمت مقصد را انتخاب کنید",
+    str(FileAction.OCR): "تایپ نوری تصویر — /ocr fa یا /ocr en (نیازمند Tesseract)",
+    str(FileAction.MERGE): "ادغام چند فایل PDF",
+    str(FileAction.SPLIT): "تقسیم PDF به چند بخش",
+    str(FileAction.COMPRESS): "فشرده‌سازی فایل PDF",
+    str(FileAction.UPPER): "بزرگ کردن حروف متن",
+    str(FileAction.LOWER): "کوچک کردن حروف متن",
+    str(FileAction.TRIM): "حذف فاصله‌های اضافه",
+    str(FileAction.COUNT): "شمارش یک عبارت در متن",
+    str(FileAction.DEDUPE): "حذف خطوط تکراری",
+    str(FileAction.IMG2PDF): "تبدیل عکس به فایل PDF",
+    str(FileAction.PDF2IMG): "تبدیل صفحات PDF به عکس PNG (در یک فایل ZIP)",
+    str(FileAction.RESIZE): "تغییر اندازه عکس — /resize 800x600 یا /resize 800",
+    str(FileAction.COMPRESS_IMG): "کاهش حجم عکس — /compress_img 70",
+    str(FileAction.PDF_LOCK): "گذاشتن رمز روی PDF — /pdf_lock رمز",
+    str(FileAction.PDF_UNLOCK): "برداشتن رمز از PDF — /pdf_unlock رمز",
+    str(FileAction.PDF_WATERMARK): "واترمارک متنی روی همه صفحات — /pdf_watermark متن",
+    str(FileAction.PDF_ROTATE): "چرخاندن صفحات PDF — /pdf_rotate 90",
+    str(FileAction.PDF_DELETE_PAGES): "حذف صفحات — /pdf_delete_pages 1-3,5",
+    str(FileAction.PDF_EXTRACT_PAGES): "نگه داشتن فقط چند صفحه — /pdf_extract_pages 1-3",
+    str(FileAction.SORT_LINES): "مرتب‌سازی خطوط متن (عددی یا الفبایی)",
+    str(FileAction.FIX_PERSIAN): "تصحیح حروف عربی ي و ك به ی و ک",
+    str(FileAction.ADD_NUMBERS): "شماره‌گذاری ابتدای هر خط",
+    str(FileAction.REVERSE_TEXT): "وارونه کردن ترتیب خطوط",
 }
 
 
@@ -145,7 +175,27 @@ def run_file_action(action: str, data: bytes, filename: str = "", argument: str 
     if action == FileAction.MERGE:
         raise FileToolError("برای ادغام باید چند فایل را یکی‌یکی بفرستید.")
     if action == FileAction.CONVERT:
-        return convert_text(extract_text(data, filename), argument or "txt")
+        return convert_file(data, filename, argument or "txt")
+    if action == FileAction.IMG2PDF:
+        return image_to_pdf(data, filename)
+    if action == FileAction.PDF2IMG:
+        return pdf_to_png(data, filename)
+    if action == FileAction.RESIZE:
+        return resize_image(data, argument)
+    if action == FileAction.COMPRESS_IMG:
+        return compress_image(data, argument or "70", filename)
+    if action == FileAction.PDF_LOCK:
+        return pdf_set_password(data, argument, remove=False)
+    if action == FileAction.PDF_UNLOCK:
+        return pdf_set_password(data, argument, remove=True)
+    if action == FileAction.PDF_WATERMARK:
+        return pdf_watermark(data, argument)
+    if action == FileAction.PDF_ROTATE:
+        return pdf_rotate(data, argument or "90")
+    if action == FileAction.PDF_DELETE_PAGES:
+        return pdf_edit_pages(data, argument, keep=False)
+    if action == FileAction.PDF_EXTRACT_PAGES:
+        return pdf_edit_pages(data, argument, keep=True)
     if action == FileAction.EXTRACT:
         text = extract_text(data, filename)
         return FileResult(
@@ -160,6 +210,10 @@ def run_file_action(action: str, data: bytes, filename: str = "", argument: str 
         FileAction.UPPER,
         FileAction.LOWER,
         FileAction.TRIM,
+        FileAction.SORT_LINES,
+        FileAction.FIX_PERSIAN,
+        FileAction.ADD_NUMBERS,
+        FileAction.REVERSE_TEXT,
     ):
         # Text tools work on files too: read the text out, then transform it.
         return run_text_action(action, extract_text(data, filename), argument)

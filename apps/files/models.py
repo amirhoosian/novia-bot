@@ -20,6 +20,23 @@ class FileAction(models.TextChoices):
     TRIM = "trim", "حذف فاصله اضافه"
     COUNT = "count", "شمارش"
     DEDUPE = "dedupe", "حذف تکراری‌ها"
+    # --- images ---------------------------------------------------------
+    IMG2PDF = "img2pdf", "عکس به PDF"
+    PDF2IMG = "pdf2img", "PDF به عکس"
+    RESIZE = "resize", "تغییر اندازه عکس"
+    COMPRESS_IMG = "compress_img", "فشرده‌سازی عکس"
+    # --- PDF ------------------------------------------------------------
+    PDF_LOCK = "pdf_lock", "قفل PDF"
+    PDF_UNLOCK = "pdf_unlock", "باز کردن قفل PDF"
+    PDF_WATERMARK = "pdf_watermark", "واترمارک PDF"
+    PDF_ROTATE = "pdf_rotate", "چرخاندن صفحات"
+    PDF_DELETE_PAGES = "pdf_delete_pages", "حذف صفحات"
+    PDF_EXTRACT_PAGES = "pdf_extract_pages", "استخراج صفحات"
+    # --- text -----------------------------------------------------------
+    SORT_LINES = "sort_lines", "مرتب‌سازی خطوط"
+    FIX_PERSIAN = "fix_persian", "تصحیح حروف فارسی"
+    ADD_NUMBERS = "add_numbers", "شماره‌گذاری خطوط"
+    REVERSE_TEXT = "reverse_text", "وارونه‌سازی متن"
 
 
 class UploadedFile(models.Model):
@@ -81,38 +98,55 @@ class ProcessedFile(models.Model):
 
 
 class TempFile(models.Model):
-    """A download parked on disk until the 3-hour cleanup removes it.
+    """A download parked on disk while a tool runs on it.
 
-    The bytes are copied out of memory so a run can be cleaned up
-    deterministically: whatever happens — success or failure, crash or
-    restart — the file must leave the disk within
-    :data:`TEMP_TTL_HOURS`. The row is created when the
-    upload lands and closed (``processed`` / ``error``) once the tool produced
-    its result.
+    The bytes are copied out of memory so the run can be cleaned up
+    deterministically: the copy is deleted **immediately** once the result has
+    been uploaded (or the run failed), and :data:`TEMP_TTL_HOURS` is only the
+    safety net for a crash in between. The row is created when the upload
+    lands and closed (``processed`` / ``error`` / ``deleted_at``) when the
+    bytes leave the disk.
 
     Attributes:
         path: Path of the parked copy under ``media/uploads/``.
         user_id: Owner id.
         platform: Platform the download came from.
+        file_ref: Platform file reference, so the parked copy can be found
+            again without downloading the same bytes a second time.
+        result_path: Path of a result file a tool wrote (empty for the common
+            in-memory case) — the cleanup removes it too.
         created_at: When the bytes landed.
         processed: Whether a result was produced from them.
         error: Failure text when the run failed (empty otherwise).
+        deleted_at: When the bytes left the disk (immediately after the upload,
+            normally); ``NULL`` while they are still parked.
     """
 
     path = models.CharField(max_length=500)
     user_id = models.CharField(max_length=191, db_index=True)
     platform = models.CharField(max_length=50, default="telegram", db_index=True)
+    file_ref = models.CharField(max_length=255, blank=True, default="", db_index=True)
+    result_path = models.CharField(max_length=500, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     processed = models.BooleanField(default=False)
     error = models.CharField(max_length=255, blank=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "temp_files"
         ordering = ("-created_at",)
+        indexes = [models.Index(fields=["platform", "user_id", "file_ref"])]
 
     def __str__(self) -> str:
         name = self.path.rsplit("/", 1)[-1]
-        state = "error" if self.error else ("done" if self.processed else "pending")
+        if self.deleted_at is not None:
+            state = "removed"
+        elif self.error:
+            state = "error"
+        elif self.processed:
+            state = "done"
+        else:
+            state = "pending"
         return f"{name} ({state})"
 
 

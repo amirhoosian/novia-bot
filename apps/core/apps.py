@@ -8,5 +8,12 @@ class CoreConfig(AppConfig):
     label = "core"
 
     def ready(self) -> None:
-        """Register the deployment sanity checks."""
-        from . import checks  # noqa: F401
+        """Register the deployment sanity checks and pool HTTP connections.
+
+        The pooling runs first because every outbound call (Telegram, Bale,
+        payments) otherwise rebuilds a TLS connection from scratch — see
+        :mod:`apps.core.http_pool`.
+        """
+        from . import checks, http_pool  # noqa: F401  (checks: side effects only)
+
+        http_pool.install()

@@ -169,7 +169,7 @@ def store(
     file_hash: str,
     command: str,
     result: FileResult,
-) -> None:
+) -> str:
     """Cache a result for later reuse.
 
     Failures are logged but never raised — caching is an optimisation.
@@ -180,7 +180,13 @@ def store(
         file_hash: Digest of the source file.
         command: The action that produced the result.
         result: The result to cache.
+
+    Returns:
+        Path of the file written for a binary result (``""`` for text results,
+        which live in the database) — the caller records it on the temp row so
+        the safety-net sweep can bound the disk usage.
     """
+    result_path = ""
     try:
         result_path = ""
         result_filename = ""
@@ -208,6 +214,8 @@ def store(
         )
     except Exception:  # pragma: no cover - caching must never break a request
         logger.exception("Could not cache result for %s", command)
+        return ""
+    return result_path
 
 
 def purge_expired(ttl: timedelta = DEFAULT_TTL) -> int:

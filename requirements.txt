@@ -18,3 +18,5 @@ pillow>=11.0,<13.0     # image loading for /ocr
 pytesseract>=0.3.13,<0.4  # /ocr (also needs the tesseract binary)
 pillow-heif>=0.16,<2.0   # HEIC/HEIF photos from iPhones (very common on Bale)
 pikepdf>=9.0,<11.0     # PDF compression
+pypdfium2>=5.0,<7.0    # /convert → PNG and /pdf2img: renders PDF pages without
+                       # poppler/ImageMagick (pure wheel, no system packages)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from django.utils import timezone
@@ -45,6 +46,37 @@ FILE_ACTIONS = {
     FileAction.MERGE,
     FileAction.SPLIT,
     FileAction.COMPRESS,
+    FileAction.IMG2PDF,
+    FileAction.PDF2IMG,
+    FileAction.RESIZE,
+    FileAction.COMPRESS_IMG,
+    FileAction.PDF_LOCK,
+    FileAction.PDF_UNLOCK,
+    FileAction.PDF_WATERMARK,
+    FileAction.PDF_ROTATE,
+    FileAction.PDF_DELETE_PAGES,
+    FileAction.PDF_EXTRACT_PAGES,
+}
+
+#: File actions that are useless without one more detail typed by the user
+#: (a password, a size, page numbers) — that detail is collected first.
+NEEDS_ARGUMENT = {
+    FileAction.RESIZE,
+    FileAction.PDF_LOCK,
+    FileAction.PDF_UNLOCK,
+    FileAction.PDF_WATERMARK,
+    FileAction.PDF_DELETE_PAGES,
+    FileAction.PDF_EXTRACT_PAGES,
+}
+
+#: Prompt shown before the argument of :data:`NEEDS_ARGUMENT` arrives.
+ARGUMENT_PROMPTS: dict[str, str] = {
+    str(FileAction.RESIZE): "🎛 چه ابعادی می‌خواهید؟ مثلاً 800x600 یا فقط 800:",
+    str(FileAction.PDF_LOCK): "🔑 رمز عبور دلخواه را بفرستید (مثلاً رمز_من):",
+    str(FileAction.PDF_UNLOCK): "🔑 رمز عبور فعلی فایل را بفرستید:",
+    str(FileAction.PDF_WATERMARK): "💧 متن واترمارک را بفرستید (مثلاً DRAFT):",
+    str(FileAction.PDF_DELETE_PAGES): "🗑 کدام صفحات حذف شوند؟ مثلاً 1-3,5:",
+    str(FileAction.PDF_EXTRACT_PAGES): "✂️ کدام صفحات نگه داشته شوند؟ مثلاً 1-3:",
 }
 
 #: Text actions that are happy with either a message or a file.
@@ -108,6 +140,8 @@ class PendingActionStore:
     STAGE_NEEDLE = "needle"
     #: A file is stored and waits for the tool the user picks next.
     STAGE_FILE = "file"
+    #: A file arrived for ``/convert`` and waits for the target format.
+    STAGE_FORMAT = "format"
 
     _store: dict[tuple[str, str], PendingAction] = {}
     _merge: dict[tuple[str, str], list[tuple[str, bytes]]] = {}
@@ -267,14 +301,19 @@ def _safe_upload_name(name: str) -> str:
     return (cleaned or "file")[:120]
 
 
-def _track_temp(handler: CommandHandler, user_id: str, name: str, data: bytes):
-    """Park the download on disk and remember it for the 3-hour cleanup.
+def _track_temp(handler: CommandHandler, user_id: str, name: str, data: bytes, file_ref: str = ""):
+    """Park the download on disk so the run can be cleaned up deterministically.
+
+    The copy has two jobs: it is deleted the moment the result is uploaded
+    (the normal path), and it lets a follow-up button run on the same bytes
+    without downloading them from the platform all over again.
 
     Args:
         handler: Command handler (provides the platform name).
         user_id: Owner of the upload.
         name: Original file name.
         data: The downloaded bytes.
+        file_ref: Platform file reference, so the copy can be found again.
 
     Returns:
         The :class:`apps.files.models.TempFile` row, or ``None`` when cleanup
@@ -295,27 +334,101 @@ def _track_temp(handler: CommandHandler, user_id: str, name: str, data: bytes):
             path=str(path),
             user_id=str(user_id),
             platform=handler.platform_name,
+            file_ref=(file_ref or "")[:255],
         )
     except Exception:  # pragma: no cover - disk full, read-only volume, ...
         logger.debug("Could not park the download for cleanup", exc_info=True)
         return None
 
 
-def _finish_temp(row, error: str = "") -> None:
-    """Close a temporary-file row once its run produced a result.
+def _parked_copy(platform: str, user_id: str, file_ref: str) -> tuple[bytes | None, object | None]:
+    """Read back a parked upload instead of downloading it a second time.
+
+    Args:
+        platform: Platform name.
+        user_id: Owner of the upload.
+        file_ref: Platform file reference the parked copy was saved under.
+
+    Returns:
+        ``(bytes, row)`` when the copy is still on disk, ``(None, None)``
+        otherwise (the caller then falls back to a fresh download).
+    """
+    if not file_ref or not FEATURE_FLAGS["FILE_CLEANUP"]:
+        return None, None
+    from .models import TempFile
+
+    try:
+        rows = TempFile.objects.filter(
+            platform=platform,
+            user_id=str(user_id),
+            file_ref=file_ref[:255],
+            deleted_at__isnull=True,
+        ).order_by("-created_at")[:3]
+    except Exception:  # pragma: no cover - a lookup must never break a run
+        logger.debug("Could not look up the parked copy", exc_info=True)
+        return None, None
+    for row in rows:
+        if not row.path:
+            continue
+        try:
+            path = Path(row.path)
+        except (TypeError, ValueError):  # pragma: no cover - defensive
+            continue
+        if not path.is_file():
+            continue
+        try:
+            return path.read_bytes(), row
+        except OSError as exc:
+            logger.warning("Failed to read %s: %s", path, exc)
+    return None, None
+
+
+def _finish_temp(row, error: str = "", result_path: str = "") -> None:
+    """Close a temporary-file row **and delete its bytes right now**.
+
+    Called as soon as the result has been uploaded — and just as importantly
+    when the run failed, because a file that failed is as disposable as one
+    that succeeded. The 3-hour cron is only the safety net for a crash in
+    between; :attr:`apps.files.models.TempFile.deleted_at` records that the
+    bytes are gone so the sweep can drop the row too.
 
     Args:
         row: The row returned by :func:`_track_temp`, or ``None``.
         error: Error text when the run failed; empty marks it processed.
+        result_path: Extra output file to remove alongside the parked input.
     """
-    if row is None:
+    if row is None or row.deleted_at is not None:
         return
+    from .services import cleanup_temp_file
+
+    removed = cleanup_temp_file(row.path)
+    if result_path:
+        cleanup_temp_file(result_path)
     try:
         row.error = (error or "")[:255]
         row.processed = not error
-        row.save(update_fields=["processed", "error"])
+        if removed:
+            row.deleted_at = timezone.now()
+        row.save(update_fields=["processed", "error", "deleted_at"])
     except Exception:  # pragma: no cover - the row is cleaned up regardless
         logger.debug("Could not close the temporary-file row", exc_info=True)
+
+
+def _remember_result_path(row, path: str) -> None:
+    """Record where a run's output file landed, so the sweep can remove it.
+
+    Args:
+        row: The :func:`_track_temp` row (``None`` when cleanup is off).
+        path: Absolute path of the file written for this run (may be empty —
+            most tools keep their result in memory and never touch the disk).
+    """
+    if row is None or not path:
+        return
+    try:
+        row.result_path = path[:500]
+        row.save(update_fields=["result_path"])
+    except Exception:  # pragma: no cover - the sweep works without it
+        logger.debug("Could not record the result path", exc_info=True)
 
 
 def _prompt(
@@ -510,6 +623,16 @@ _FILE_HINTS: dict[str, str] = {
     str(FileAction.MERGE): (
         "🧩 برای «ادغام» چند فایل PDF را یکی‌یکی بفرستید و در پایان /merge را بزنید."
     ),
+    str(FileAction.IMG2PDF): "🖼️ برای «عکس به PDF» یک تصویر بفرست.",
+    str(FileAction.PDF2IMG): "🖼️ برای «PDF به عکس» یک فایل PDF بفرست.",
+    str(FileAction.RESIZE): "🎛 برای «تغییر اندازه» یک تصویر بفرست.",
+    str(FileAction.COMPRESS_IMG): "🗜️ برای «فشرده‌سازی عکس» یک تصویر بفرست.",
+    str(FileAction.PDF_LOCK): "🔒 برای «قفل PDF» یک فایل PDF بفرست.",
+    str(FileAction.PDF_UNLOCK): "🔓 برای «باز کردن قفل» یک فایل PDF قفل‌دار بفرست.",
+    str(FileAction.PDF_WATERMARK): "💧 برای «واترمارک» یک فایل PDF بفرست.",
+    str(FileAction.PDF_ROTATE): "🔄 برای «چرخاندن صفحات» یک فایل PDF بفرست.",
+    str(FileAction.PDF_DELETE_PAGES): "🗑 برای «حذف صفحات» یک فایل PDF بفرست.",
+    str(FileAction.PDF_EXTRACT_PAGES): "✂️ برای «استخراج صفحات» یک فایل PDF بفرست.",
 }
 
 
@@ -534,18 +657,35 @@ def handle_files_help(handler: CommandHandler, chat_id: str, _user_id: str, _cmd
 #: :mod:`apps.bridge.keyboards`; ``test_every_menu_label_matches_the_keyboard``
 #: fails when a button is renamed on either side.
 MENU_LABELS: dict[str, str] = {
+    # --- PDF ------------------------------------------------------------
     "📄 استخراج متن": str(FileAction.EXTRACT),
-    "🔢 شمارش کلمات": str(FileAction.WORDCOUNT),
     "🔄 تبدیل": str(FileAction.CONVERT),
-    "✂️ تقسیم": str(FileAction.SPLIT),
     "🧩 ادغام": str(FileAction.MERGE),
+    "✂️ تقسیم": str(FileAction.SPLIT),
     "🗜 فشرده‌سازی": str(FileAction.COMPRESS),
+    "🔒 قفل PDF": str(FileAction.PDF_LOCK),
+    "🔓 باز کردن قفل": str(FileAction.PDF_UNLOCK),
+    "💧 واترمارک": str(FileAction.PDF_WATERMARK),
+    "🔄 چرخاندن صفحات": str(FileAction.PDF_ROTATE),
+    "🗑 حذف صفحات": str(FileAction.PDF_DELETE_PAGES),
+    "✂️ استخراج صفحات": str(FileAction.PDF_EXTRACT_PAGES),
+    # --- images ---------------------------------------------------------
+    "🖼️ عکس به PDF": str(FileAction.IMG2PDF),
+    "🖼️ PDF به عکس": str(FileAction.PDF2IMG),
+    "🎛 تغییر اندازه": str(FileAction.RESIZE),
+    "🗜️ فشرده‌سازی عکس": str(FileAction.COMPRESS_IMG),
     "🔍 تایپ نوری (OCR)": str(FileAction.OCR),
+    # --- text -----------------------------------------------------------
+    "🔢 شمارش کلمات": str(FileAction.WORDCOUNT),
+    "🔢 شمارش عبارت": str(FileAction.COUNT),
+    "🧹 حذف تکراری": str(FileAction.DEDUPE),
+    "✂️ حذف فاصله": str(FileAction.TRIM),
     "🔠 بزرگ": str(FileAction.UPPER),
     "🔡 کوچک": str(FileAction.LOWER),
-    "✂️ حذف فاصله": str(FileAction.TRIM),
-    "🧹 حذف تکراری": str(FileAction.DEDUPE),
-    "🔢 شمارش عبارت": str(FileAction.COUNT),
+    "🔤 مرتب‌سازی خطوط": str(FileAction.SORT_LINES),
+    "✏️ تصحیح حروف فارسی": str(FileAction.FIX_PERSIAN),
+    "🔢 شماره‌گذاری خطوط": str(FileAction.ADD_NUMBERS),
+    "↩️ وارونه‌سازی متن": str(FileAction.REVERSE_TEXT),
 }
 
 
@@ -685,6 +825,16 @@ def handle_file_action(handler: CommandHandler, chat_id: str, user_id: str, cmd:
         return
 
     if action in FILE_ACTIONS:
+        if not argument and action in NEEDS_ARGUMENT:
+            # The tool cannot run blind: collect the detail first. The file,
+            # when one is already stored, is carried over by ``_arm``.
+            _arm(handler, chat_id, user_id, action, "", PendingActionStore.STAGE_NEEDLE)
+            _ask(
+                handler,
+                chat_id,
+                ARGUMENT_PROMPTS.get(str(action), "✍️ مورد نیاز را بفرستید:"),
+            )
+            return
         if stored is not None:
             # The file is already here — run the tool, do not ask again.
             _run_stored(handler, chat_id, user_id, action, argument, stored)
@@ -704,7 +854,11 @@ def _run_stored(
     argument: str,
     stored: StoredFile,
 ) -> None:
-    """Download a file the user already sent and run ``action`` on it.
+    """Load a file the user already sent and run ``action`` on it.
+
+    The parked copy written by :func:`_track_temp` is preferred over a second
+    download: the bytes are still on disk from the moment the file arrived, so
+    a pressed button gets its answer without another round trip to Telegram.
 
     Args:
         handler: Command handler.
@@ -720,18 +874,33 @@ def _run_stored(
         title=f"پردازش {stored.filename or 'file'}",
     )
     progress.start(filename=stored.filename, size=stored.size)
-    try:
-        data, downloaded_name, downloaded_mime = _download(
-            handler, stored.file_ref, progress=progress
+    downloaded_name = ""
+    downloaded_mime = ""
+    parked, temp = _parked_copy(handler.platform_name, user_id, stored.file_ref)
+    if parked is not None:
+        data = parked
+        # Nothing is downloaded: stage 1 still has to be closed, or the bar
+        # would sit at 0 % forever.
+        progress.download_finished()
+    else:
+        try:
+            data, downloaded_name, downloaded_mime = _download(
+                handler, stored.file_ref, progress=progress
+            )
+        except FileToolError as exc:
+            progress.fail(str(exc))
+            return
+        # Stage 1 is over: close the bar at 100 % (live streams already did).
+        progress.download_finished()
+        temp = _track_temp(
+            handler,
+            user_id,
+            stored.filename or downloaded_name or "file",
+            data,
+            file_ref=stored.file_ref,
         )
-    except FileToolError as exc:
-        progress.fail(str(exc))
-        return
-    # Stage 1 is over: close the bar at 100 % (live streams already did).
-    progress.download_finished()
     # Only now is the file really consumed: a failed download keeps it stored.
     PendingActionStore.pop(handler.platform_name, user_id)
-    temp = _track_temp(handler, user_id, stored.filename or downloaded_name or "file", data)
     _process(
         handler,
         chat_id,
@@ -815,17 +984,37 @@ def handle_plain_text(handler: CommandHandler, chat_id: str, user_id: str, text:
             )
         return True
 
-    # ``/count`` from the menu: this message is the phrase to look for.
+    # ``/convert`` waits for a target format, not for a sentence.
+    if stage == PendingActionStore.STAGE_FORMAT:
+        if PendingActionStore.notify_once(handler.platform_name, user_id):
+            handler.send_message(
+                chat_id,
+                "👆 یکی از دکمه‌های فرمت مقصد را بزنید (مثلاً 📄 PDF → TXT).",
+            )
+        return True
+
+    # ``/count`` from the menu (or any tool that needs one more detail):
+    # this message is that detail.
     if stage == PendingActionStore.STAGE_NEEDLE:
         needle = text.strip()
         if not needle:
             return False
+        stored = _stored_file(handler, user_id)
+        if stored is not None:
+            # The file is already here: the argument was the last missing
+            # piece, so the tool runs right away instead of asking again.
+            PendingActionStore.pop(handler.platform_name, user_id)
+            _run_stored(handler, chat_id, user_id, action, needle, stored)
+            return True
         _arm(handler, chat_id, user_id, action, needle)
-        _ask(
-            handler,
-            chat_id,
-            f"📎 حالا فایل یا متنی را بفرستید تا «{needle}» در آن شمرده شود:",
-        )
+        if action == FileAction.COUNT:
+            _ask(
+                handler,
+                chat_id,
+                f"📎 حالا فایل یا متنی را بفرستید تا «{needle}» در آن شمرده شود:",
+            )
+        else:
+            _ask(handler, chat_id, f"📎 «{needle}» ثبت شد — حالا فایل مورد نظر را بفرستید:")
         return True
 
     if action not in TEXT_ACTIONS:
@@ -927,7 +1116,7 @@ def handle_document(
     # no extension at all, and every tool dispatches on the name and mime type.
     name = declared_name or downloaded_name or "file"
     mime_type = declared_mime or downloaded_mime or "application/octet-stream"
-    temp = _track_temp(handler, user_id, name, data)
+    temp = _track_temp(handler, user_id, name, data, file_ref=file_ref)
 
     pending = (
         PendingActionStore.get(handler.platform_name, user_id)
@@ -1104,6 +1293,86 @@ def _handle_for(platform: str, user_id: str, file_ref: str) -> str:
     return str(row.pk) if row is not None else file_ref
 
 
+def _ask_format(
+    handler: CommandHandler,
+    chat_id: str,
+    user_id: str,
+    *,
+    data: bytes,
+    name: str,
+    mime_type: str,
+    file_ref: str,
+    progress: Progress,
+) -> bool:
+    """Turn the status line into the ``/convert`` format picker.
+
+    The source type is read from the bytes (magic numbers), so a PDF that
+    lost its extension still offers PDF targets. The upload is kept in two
+    places until the user presses a target: on disk, so no second download is
+    needed, and in a database-backed receipt row, because the press may land
+    on a gunicorn worker that never saw this upload.
+
+    Args:
+        handler: Command handler.
+        chat_id: Chat the picker is shown in.
+        user_id: User the file belongs to.
+        data: The downloaded bytes.
+        name: Source file name.
+        mime_type: Source mime type.
+        file_ref: Platform reference of the source file.
+        progress: Status message to turn into the picker.
+
+    Returns:
+        ``True`` when a picker was shown; ``False`` when the type is unknown
+        (the caller then falls back to the plain conversion).
+    """
+    from .keyboards import (
+        convert_data,
+        convert_prompt_text,
+        convert_targets_for,
+        convert_targets_ikb,
+    )
+    from .services import detect_file_type, file_group, file_type_label
+
+    kind = detect_file_type(data, name)
+    group = file_group(kind)
+    targets = convert_targets_for(group)
+    if not targets:
+        return False
+    row = _record(
+        handler,
+        user_id,
+        file_ref=file_ref,
+        name=name,
+        mime_type=mime_type,
+        size=len(data),
+        action="",
+        result=None,
+    )
+    handle = (
+        str(row.pk) if row is not None else _handle_for(handler.platform_name, user_id, file_ref)
+    )
+    if not handle or not any(convert_data(target, handle) for target in targets):
+        # No short handle: every button would be dead on arrival. (A single
+        # over-long target is simply dropped by ``convert_targets_ikb``.)
+        return False
+    PendingActionStore.set(
+        handler.platform_name,
+        user_id,
+        str(FileAction.CONVERT),
+        "",
+        PendingActionStore.STAGE_FORMAT,
+        file_id=file_ref,
+        file_name=name,
+        mime_type=mime_type,
+        size=len(data),
+        chat_id=chat_id,
+        handle=handle,
+    )
+    progress.finish(convert_prompt_text(file_type_label(kind)), convert_targets_ikb(group, handle))
+    return True
+
+
 def _process(
     handler: CommandHandler,
     chat_id: str,
@@ -1140,11 +1409,30 @@ def _process(
     Returns:
         ``True`` when the run was handled (successfully or not).
     """
+    # ``/convert`` must ask what the file should become *before* it runs:
+    # silently picking TXT is exactly what users complained about. The parked
+    # copy of the upload is deliberately left on disk until that answer comes.
+    if action == FileAction.CONVERT and not (argument or "").strip():
+        if _ask_format(
+            handler,
+            chat_id,
+            user_id,
+            data=data,
+            name=name,
+            mime_type=mime_type,
+            file_ref=file_ref,
+            progress=progress,
+        ):
+            return True
+
     progress.processing(_action_name(action))
     if action == FileAction.MERGE:
-        progress.done("🧩 فایل برای ادغام ثبت شد")
-        _handle_merge(handler, chat_id, user_id, name, data)
-        _finish_temp(temp)
+        try:
+            progress.done("🧩 فایل برای ادغام ثبت شد")
+            _handle_merge(handler, chat_id, user_id, name, data)
+        finally:
+            # The part lives in memory now: its bytes leave the disk at once.
+            _finish_temp(temp)
         return True
 
     digest = file_digest(data)
@@ -1174,17 +1462,20 @@ def _process(
             if saved is not None
             else _handle_for(handler.platform_name, user_id, file_ref)
         )
-        _deliver(
-            handler,
-            chat_id,
-            progress,
-            action=action,
-            handle=handle,
-            result=cached.to_result(),
-            name=name,
-            note="⚡ از حافظه موقت خوانده شد",
-        )
-        _finish_temp(temp)
+        try:
+            _deliver(
+                handler,
+                chat_id,
+                progress,
+                action=action,
+                handle=handle,
+                result=cached.to_result(),
+                name=name,
+                note="⚡ از حافظه موقت خوانده شد",
+            )
+        finally:
+            # Uploaded (or not): the source bytes are of no use any more.
+            _finish_temp(temp)
         return True
 
     try:
@@ -1200,12 +1491,15 @@ def _process(
         _finish_temp(temp, str(exc))
         return True
 
-    cache_store(
-        user_id=user_id,
-        platform=handler.platform_name,
-        file_hash=digest,
-        command=action,
-        result=result,
+    _remember_result_path(
+        temp,
+        cache_store(
+            user_id=user_id,
+            platform=handler.platform_name,
+            file_hash=digest,
+            command=action,
+            result=result,
+        ),
     )
 
     saved = _record(
@@ -1224,8 +1518,12 @@ def _process(
         if saved is not None
         else _handle_for(handler.platform_name, user_id, file_ref)
     )
-    _deliver(handler, chat_id, progress, action=action, handle=handle, result=result, name=name)
-    _finish_temp(temp)
+    try:
+        _deliver(handler, chat_id, progress, action=action, handle=handle, result=result, name=name)
+    finally:
+        # Uploaded (or not): the source bytes leave the disk right here, and
+        # a crash in between is what the hourly cron sweep is there for.
+        _finish_temp(temp)
     return True
 
 

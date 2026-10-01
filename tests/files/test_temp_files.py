@@ -19,6 +19,7 @@ import pytest
 from django.core.management import call_command
 from django.utils import timezone
 
+from apps.files import commands
 from apps.files.commands import handle_document
 from apps.files.models import TEMP_TTL_HOURS, TempFile
 from apps.files.services import uploads_dir
@@ -63,20 +64,41 @@ def _run_extract(
 
 
 def test_every_download_is_parked_on_disk(stub_connector) -> None:
-    """The bytes of a run land in ``media/uploads`` and in a tracked row."""
+    """The run parks its bytes in ``media/uploads`` — and takes them away again."""
     _run_extract("f1", "a.txt")
 
     row = TempFile.objects.get()
     parked = Path(row.path)
     assert row.user_id == "2" and row.platform == "bale"
+    assert row.file_ref == "f1", "the row does not remember which file it parked"
     assert parked.parent == uploads_dir(), "the file was parked outside media/uploads"
-    assert parked.is_file(), "the parked copy was never written"
-    assert parked.read_bytes() == b"hello world"
+    # Parked during the run, deleted the moment the result was uploaded.
+    assert row.deleted_at is not None, "the run did not close its parked file"
+    assert not parked.exists(), "the parked copy outlived the upload"
+    assert row.processed is True
     assert TEMP_TTL_HOURS == 3, "the cleanup TTL must stay at three hours"
 
 
+def test_a_file_with_no_tool_stays_parked_for_reuse(stub_connector) -> None:
+    """A receipt with no tool chosen keeps its copy — no second download later."""
+    handler, _sent = make_handler()
+    with patch(
+        "apps.files.commands._download",
+        return_value=(b"keep me", "a.txt", "text/plain"),
+    ):
+        handle_document(handler, "1", "2", {"file_id": "fx", "file_name": "a.txt"})
+
+    row = TempFile.objects.get()
+    assert row.deleted_at is None, "the file must wait for the tool that uses it"
+    assert Path(row.path).read_bytes() == b"keep me"
+
+
 def test_a_run_closes_its_parked_file(stub_connector) -> None:
-    """Success marks ``processed``; a failing tool records the error text."""
+    """Success marks ``processed``; a failing tool records the error text.
+
+    Both copies leave the disk right away — a failed run is as disposable as
+    a successful one, and the hourly cron is only the safety net.
+    """
     _run_extract("f1", "a.txt")
     ok = TempFile.objects.get(path__contains="a.txt")
     assert ok.processed is True and ok.error == ""
@@ -85,8 +107,57 @@ def test_a_run_closes_its_parked_file(stub_connector) -> None:
     bad = TempFile.objects.exclude(pk=ok.pk).get()
     assert bad.processed is False
     assert "خطای تست" in bad.error, "the failure was not recorded on the row"
-    # Both copies are still on disk — only the cron removes them.
-    assert Path(ok.path).is_file() and Path(bad.path).is_file()
+    assert ok.deleted_at is not None and bad.deleted_at is not None
+    assert not Path(ok.path).exists(), "the successful run left its copy behind"
+    assert not Path(bad.path).exists(), "the failed run left its copy behind"
+
+
+def test_files_deleted_after_upload(stub_connector) -> None:
+    """No input file outlives the run that uploaded its result.
+
+    Two runs — one that succeeds and one whose tool fails — must both leave
+    ``media/uploads`` completely empty: the cron sweep has nothing left to do
+    for them. (The result cache under ``media/file_cache`` is the one
+    deliberate exception: it is what makes a repeated request instant, and it
+    is bounded by its one-hour TTL and the hourly purge.)
+    """
+    _run_extract("f1", "a.txt")
+    _run_extract("f2", "b.txt", data=b"broken bytes", break_the_tool=True)
+
+    leftovers = sorted(path.name for path in uploads_dir().glob("*"))
+    assert leftovers == [], f"the runs left files behind: {leftovers}"
+    rows = list(TempFile.objects.all())
+    assert len(rows) == 2
+    assert all(row.deleted_at is not None for row in rows)
+
+
+def test_temp_files_cleaned_immediately(stub_connector) -> None:
+    """Deletion happens inside the request — not three hours later in cron.
+
+    The parked copy must exist *while* its result is being handed to the
+    platform (so the run never depends on a file it already threw away) and be
+    gone the instant ``handle_document`` returns.
+    """
+    delivered: list[bool] = []
+    original_deliver = commands._deliver
+
+    def spy(*args, **kwargs):
+        row = TempFile.objects.first()
+        delivered.append(bool(row and Path(row.path).is_file()))
+        return original_deliver(*args, **kwargs)
+
+    with patch("apps.files.commands._deliver", side_effect=spy):
+        _run_extract("f1", "a.txt")
+
+    assert delivered, "the run never delivered a result"
+    assert all(delivered), "the file vanished before its result was uploaded"
+
+    row = TempFile.objects.get()
+    assert row.deleted_at is not None, "the row was not closed"
+    assert not Path(row.path).exists(), "the copy outlived the delivery"
+    assert row.deleted_at - row.created_at < timedelta(
+        seconds=30
+    ), "the file was deleted minutes later — cleanup must be immediate"
 
 
 def test_cleanup_removes_everything_past_three_hours() -> None:

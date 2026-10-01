@@ -1,6 +1,6 @@
-"""Inline ("glass") button callbacks for the file tools (``filetool:``).
+"""Inline ("glass") button callbacks for the file tools.
 
-Two shapes of ``callback_data``:
+Three shapes of ``callback_data``:
 
 ``filetool:<action>:<ref>``
     Run that tool on the file identified by ``ref``. The press must **not**
@@ -9,6 +9,10 @@ Two shapes of ``callback_data``:
 
 ``filetool:tools:<ref>``
     Reopen the tool picker for the same file (``📚 ابزارهای دیگه``).
+
+``convert:<target>:<ref>``
+    The user picked the destination format for a ``/convert`` that is waiting
+    for one (see :mod:`apps.files.keyboards`).
 
 ``<ref>`` is the ``UploadedFile`` row id whenever the receipt could be saved:
 it is short enough for the 64-byte ``callback_data`` limit and, being a
@@ -29,6 +33,14 @@ logger = logging.getLogger(__name__)
 
 #: ``filetool:`` pseudo-action that reopens the tool picker.
 PICKER_ACTION = "tools"
+
+#: ``callback_data`` prefix of the ``/convert`` format picker
+#: (``convert:<target>:<ref>``). Defined here rather than in
+#: :mod:`apps.files.keyboards` only to keep the dispatch table in one module.
+CONVERT_PREFIX = "convert:"
+
+#: Destination formats ``convert_file`` accepts (``png`` is PDF-only).
+CONVERTIBLE_TARGETS = frozenset({"txt", "pdf", "docx", "md", "csv", "png"})
 
 
 def _ack(platform: str, callback_query_id: str) -> None:
@@ -147,6 +159,68 @@ def handle_filetool_callback(
     _run_stored(handler, target, user_id, action, "", stored)
 
 
+def handle_convert_callback(
+    *,
+    platform: str,
+    callback_data: str,
+    callback_query_id: str,
+    user_id: str,
+    chat_id: str,
+    message_id: str = "",
+) -> None:
+    """Run ``/convert`` with the target format the user pressed.
+
+    The picker itself is cleared first (its buttons are spent), then the file
+    it pointed at is loaded from the parked copy — no second download — and
+    the conversion runs with the pressed target.
+
+    Args:
+        platform: Platform name.
+        callback_data: ``convert:<target>:<ref>``.
+        callback_query_id: Id used to acknowledge the press.
+        user_id: User who pressed the button.
+        chat_id: Chat the button belongs to.
+        message_id: Message carrying the button, stripped before the run.
+    """
+    from config.feature_flags import FEATURE_FLAGS
+
+    if not FEATURE_FLAGS["FILES"]:
+        return
+    from apps.bridge.commands import get_command_handler
+
+    handler = get_command_handler(platform)
+    if handler is None:  # pragma: no cover - platform always registered in v1
+        return
+    target = chat_id or user_id
+    _ack(platform, callback_query_id)
+
+    payload = callback_data[len(CONVERT_PREFIX) :]
+    wanted, _, ref = payload.partition(":")
+    clear_inline_buttons(platform, target, message_id)
+    stored = _resolve(platform, user_id, ref) if wanted in CONVERTIBLE_TARGETS else None
+
+    from .commands import PendingActionStore, _ask, _file_hint
+
+    if stored is None:
+        # The file expired (or the press was nonsense): keep the *choice* so
+        # the next upload converts instead of asking for a format all over.
+        PendingActionStore.set(
+            platform,
+            user_id,
+            str(FileAction.CONVERT),
+            "",
+            PendingActionStore.STAGE_READY,
+            chat_id=target,
+        )
+        _ask(handler, target, _file_hint(str(FileAction.CONVERT)))
+        return
+
+    from .commands import _run_stored
+
+    PendingActionStore.pop(platform, user_id)
+    _run_stored(handler, target, user_id, str(FileAction.CONVERT), wanted, stored)
+
+
 def _resolve(platform: str, user_id: str, ref: str):
     """Turn a ``filetool:`` handle into the file it points at.
 
@@ -199,13 +273,17 @@ def _resolve(platform: str, user_id: str, ref: str):
 def register() -> None:
     """Register the file-tool callbacks (idempotent)."""
     register_callback(kb.FILETOOL_PREFIX, handle_filetool_callback)
+    register_callback(CONVERT_PREFIX, handle_convert_callback)
 
 
 register()
 
 
 __all__ = [
+    "CONVERTIBLE_TARGETS",
+    "CONVERT_PREFIX",
     "PICKER_ACTION",
+    "handle_convert_callback",
     "handle_filetool_callback",
     "register",
 ]

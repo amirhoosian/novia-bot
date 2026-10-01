@@ -483,11 +483,12 @@ class TestFileFirstFlow:
             "🔗 ادغام",
             "🗜️ فشرده‌سازی",
             "🔍 OCR",
+            "🔙 بازگشت",
             "🏠 منوی اصلی",
         ]
         for label, data in _buttons(markup):
-            if label == "🏠 منوی اصلی":
-                assert data == "nav:home"
+            if label in {"🏠 منوی اصلی", "🔙 بازگشت"}:
+                assert data.startswith("nav:")
                 continue
             # Short database handle, never the (too long) platform file id.
             assert data.startswith("filetool:")

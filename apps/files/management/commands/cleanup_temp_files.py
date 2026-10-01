@@ -4,13 +4,17 @@ Run from cron every hour::
 
     0 * * * * cd /home/amir/novia-bot && uv run python manage.py cleanup_temp_files >> /var/log/novia-cleanup.log 2>&1
 
-Two sweeps happen in one pass:
+The upload itself is deleted the moment its result is uploaded (see
+``_finish_temp``), so this command is the **safety net**: it removes what a
+crash in between left behind, plus the files nothing else ever cleaned:
 
 1. every :class:`apps.files.models.TempFile` row older than the TTL loses its
-   file (when that file sits where we put it) and its row — success and
-   failure are treated the same, a temp file never outlives three hours;
+   input copy and any ``result_path`` output it recorded, and then its row —
+   success and failure are treated the same;
 2. every stray file directly under ``media/uploads/`` older than the TTL is
-   removed too, so an orphan left by a crash is cleaned up as well.
+   removed too, so an orphan left by a crash is cleaned up as well;
+3. the result cache (``media/file_cache``, 1-hour TTL) is purged, so repeated
+   runs stay fast without keeping bytes around forever.
 """
 
 from __future__ import annotations
@@ -18,11 +22,21 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
+from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from apps.files.models import TEMP_TTL_HOURS, TempFile
 from apps.files.services import uploads_dir
+
+
+def _media_root() -> Path:
+    """The media root — the widest directory the sweep may touch.
+
+    Returns:
+        ``Path(MEDIA_ROOT)``.
+    """
+    return Path(settings.MEDIA_ROOT)
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -44,12 +58,14 @@ def _inside(path: Path, folder: Path) -> bool:
     return True
 
 
-def unlink_parked(path: str, folder: Path) -> bool:
-    """Remove one parked file, provided it sits inside ``folder``.
+def unlink_inside(path: str, folder: Path) -> bool:
+    """Remove one file the bot wrote, provided it sits inside ``folder``.
+
+    The cleanup never deletes anything it did not put there itself.
 
     Args:
-        path: Path recorded on the row.
-        folder: The uploads directory.
+        path: Path recorded on the row (input or output).
+        folder: The only directory it may be allowed to touch.
 
     Returns:
         ``True`` when a file was deleted.
@@ -134,22 +150,38 @@ class Command(BaseCommand):
         dry_run = bool(options["dry_run"])
         cutoff = timezone.now() - timedelta(hours=hours)
         folder = uploads_dir()
+        media_root = _media_root()
 
         rows = TempFile.objects.filter(created_at__lt=cutoff)
         row_count = rows.count()
         files_deleted = 0
+        cache_rows = 0
         if dry_run:
             files_deleted = sum(
                 1 for row in rows if Path(row.path).is_file() and _inside(Path(row.path), folder)
             )
+            files_deleted += sum(
+                1
+                for row in rows
+                if row.result_path
+                and Path(row.result_path).is_file()
+                and _inside(Path(row.result_path), media_root)
+            )
         else:
             for row in rows:
-                files_deleted += 1 if unlink_parked(row.path, folder) else 0
+                files_deleted += 1 if unlink_inside(row.path, folder) else 0
+                # A tool that wrote its result to disk recorded it here.
+                files_deleted += 1 if unlink_inside(row.result_path, media_root) else 0
                 row.delete()
             files_deleted += sweep_uploads(folder, cutoff)
+            # The result cache (1-hour TTL) is swept in the same pass: without
+            # it, ``media/file_cache`` grew for as long as the rows lived.
+            from apps.files.cache import purge_expired
+
+            cache_rows = purge_expired()
 
         verb = "would delete" if dry_run else "deleted"
         self.stdout.write(
             f"cleanup_temp_files: {verb} {row_count} row(s), {files_deleted} file(s) "
-            f"older than {hours:g}h"
+            f"older than {hours:g}h, {cache_rows} cache row(s)"
         )

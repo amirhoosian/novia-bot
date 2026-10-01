@@ -134,28 +134,59 @@ def ai_ikb() -> dict:
 
 
 def files_ikb() -> dict:
-    """Offline file-tools menu (grouped by what the user must send next)."""
+    """Offline file-tools menu, grouped by section (PDF / images / text).
+
+    The row order mirrors the section headers of the screen text
+    (:mod:`apps.bridge.nav`), so the message and the keyboard read the same
+    way. Every label here is one of :data:`apps.files.commands.MENU_LABELS`
+    exactly once — ``test_every_menu_label_matches_the_keyboard`` enforces it.
+
+    Returns:
+        An ``InlineKeyboardMarkup`` with all the offline tools plus home.
+    """
     return build_inline_markup(
         [
+            # 📄 PDF
+            [act_button("🧩 ادغام", "f:merge"), act_button("✂️ تقسیم", "f:split")],
             [
+                act_button("🗜 فشرده‌سازی", "f:compress"),
                 act_button("📄 استخراج متن", "f:extract"),
+            ],
+            [act_button("🔄 تبدیل", "f:convert"), act_button("🔒 قفل PDF", "f:pdf_lock")],
+            [
+                act_button("🔓 باز کردن قفل", "f:pdf_unlock"),
+                act_button("💧 واترمارک", "f:pdf_watermark"),
+            ],
+            [
+                act_button("🔄 چرخاندن صفحات", "f:pdf_rotate"),
+                act_button("🗑 حذف صفحات", "f:pdf_delete_pages"),
+            ],
+            [act_button("✂️ استخراج صفحات", "f:pdf_extract_pages")],
+            # 🖼️ عکس
+            [
+                act_button("🖼️ عکس به PDF", "f:img2pdf"),
+                act_button("🔍 تایپ نوری (OCR)", "f:ocr"),
+            ],
+            [
+                act_button("🖼️ PDF به عکس", "f:pdf2img"),
+                act_button("🎛 تغییر اندازه", "f:resize"),
+            ],
+            [act_button("🗜️ فشرده‌سازی عکس", "f:compress_img")],
+            # 📝 متن
+            [
                 act_button("🔢 شمارش کلمات", "f:wordcount"),
+                act_button("🔢 شمارش عبارت", "f:count"),
+            ],
+            [act_button("🧹 حذف تکراری", "f:dedupe"), act_button("✂️ حذف فاصله", "f:trim")],
+            [act_button("🔠 بزرگ", "f:upper"), act_button("🔡 کوچک", "f:lower")],
+            [
+                act_button("🔤 مرتب‌سازی خطوط", "f:sort_lines"),
+                act_button("✏️ تصحیح حروف فارسی", "f:fix_persian"),
             ],
             [
-                act_button("🔄 تبدیل", "f:convert"),
-                act_button("✂️ تقسیم", "f:split"),
+                act_button("🔢 شماره‌گذاری خطوط", "f:add_numbers"),
+                act_button("↩️ وارونه‌سازی متن", "f:reverse_text"),
             ],
-            [act_button("🧩 ادغام", "f:merge"), act_button("🗜 فشرده‌سازی", "f:compress")],
-            [act_button("🔍 تایپ نوری (OCR)", "f:ocr")],
-            [
-                act_button("🔠 بزرگ", "f:upper"),
-                act_button("🔡 کوچک", "f:lower"),
-            ],
-            [
-                act_button("✂️ حذف فاصله", "f:trim"),
-                act_button("🧹 حذف تکراری", "f:dedupe"),
-            ],
-            [act_button("🔢 شمارش عبارت", "f:count")],
             back_home(),
         ]
     )
@@ -185,11 +216,15 @@ def filetool_data(action: str, ref: str) -> str | None:
 def file_tools_ikb(ref: str) -> dict:
     """Tool picker shown the moment a file arrives with no tool chosen yet.
 
+    The first rows are the tools that make sense for any upload; ``🔙 بازگشت``
+    leaves the picker for the full, sectioned tool menu, and the home row is
+    always the last one.
+
     Args:
         ref: Handle of the stored file, embedded in every button.
 
     Returns:
-        An ``InlineKeyboardMarkup`` with the seven file tools plus home.
+        An ``InlineKeyboardMarkup`` with the fast-path tools plus navigation.
     """
 
     def tool(label: str, action: str) -> tuple[str, str] | None:
@@ -200,7 +235,8 @@ def file_tools_ikb(ref: str) -> dict:
         [tool("📄 استخراج متن", "extract"), tool("📊 شمارش کلمات", "wordcount")],
         [tool("🔄 تبدیل", "convert"), tool("✂️ تقسیم", "split")],
         [tool("🔗 ادغام", "merge"), tool("🗜️ فشرده‌سازی", "compress")],
-        [tool("🔍 OCR", "ocr"), nav_button("🏠 منوی اصلی", HOME)],
+        [tool("🔍 OCR", "ocr"), nav_button("🔙 بازگشت", FILES)],
+        [nav_button("🏠 منوی اصلی", HOME)],
     ]
     kept = [[button for button in row if button is not None] for row in rows]
     return build_inline_markup([row for row in kept if row])

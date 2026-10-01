@@ -7,7 +7,9 @@ imported lazily and reported through :class:`FileToolError` when missing.
 
 from __future__ import annotations
 
+import hashlib
 import io
+import logging
 import os
 import re
 import zlib
@@ -15,9 +17,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PIL import Image
-
 from .vision import should_try, transcribe_image
+
+logger = logging.getLogger(__name__)
 
 
 class FileToolError(Exception):
@@ -306,6 +308,213 @@ def _decode_text(data: bytes) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Magic-byte type detection (bytes beat extensions) + small derived caches
+# ---------------------------------------------------------------------------
+
+#: Image types Pillow can open.
+IMAGE_TYPES = frozenset({"jpg", "png", "webp", "gif", "bmp"})
+
+#: Extensions accepted when the bytes carry no signature at all.
+SUPPORTED_EXTENSIONS = frozenset({"pdf", "docx", "txt", "jpg", "png", "webp", "gif", "bmp"})
+
+#: Detected type → mime type, for results that keep the input's type.
+_MIME_BY_TYPE = {
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "txt": "text/plain",
+    "jpg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+    "gif": "image/gif",
+    "bmp": "image/bmp",
+}
+
+#: TTL (seconds) for cheap-to-read, expensive-to-compute values: the type of a
+#: payload, a PDF's page count, the OCR languages installed on this machine.
+DERIVED_TTL = 3600
+
+
+def _derived_get(key: str):
+    """Read a derived value from Django's cache.
+
+    Args:
+        key: Cache key.
+
+    Returns:
+        The cached value, or ``None`` on a miss (or when no backend answers).
+    """
+    try:
+        from django.core.cache import cache
+
+        return cache.get(key)
+    except Exception:  # pragma: no cover - a cache backend must never fail a run
+        return None
+
+
+def _derived_set(key: str, value: object) -> None:
+    """Write a derived value to Django's cache (best effort).
+
+    Args:
+        key: Cache key.
+        value: Value to remember for :data:`DERIVED_TTL` seconds.
+    """
+    try:
+        from django.core.cache import cache
+
+        cache.set(key, value, DERIVED_TTL)
+    except Exception:  # pragma: no cover - a cache backend must never fail a run
+        pass
+
+
+def _head_bytes(source: bytes | bytearray | str | Path, size: int) -> tuple[bytes, str]:
+    """Return the first ``size`` bytes of a payload plus its file name.
+
+    Args:
+        source: Raw bytes, or a path to read them from.
+        size: How many bytes to take.
+
+    Returns:
+        ``(head, name)`` — ``name`` is empty when ``source`` was already bytes.
+    """
+    if isinstance(source, (bytes, bytearray)):
+        return bytes(source[:size]), ""
+    path = Path(source)
+    try:
+        with path.open("rb") as handle:
+            return handle.read(size), path.name
+    except OSError:  # pragma: no cover - an unreadable path is simply unknown
+        return b"", path.name
+
+
+def _sniff_magic(head: bytes) -> str | None:
+    """Classify a payload from its leading bytes, or ``None`` when unknown.
+
+    Args:
+        head: First bytes of the payload (a few kilobytes at most).
+
+    Returns:
+        A type id such as ``"pdf"`` / ``"jpg"``, or ``None`` when no known
+        signature matched (plain text has no magic number).
+    """
+    if head.startswith(b"%PDF"):
+        return "pdf"
+    if head.startswith(b"PK\x03\x04"):
+        return "docx"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if head.startswith(b"\x89PNG"):
+        return "png"
+    if head.startswith(b"RIFF") and b"WEBP" in head[:16]:
+        return "webp"
+    if head.startswith(b"GIF8"):
+        return "gif"
+    if head.startswith(b"BM"):
+        return "bmp"
+    return None
+
+
+def detect_file_type(source: bytes | bytearray | str | Path, filename: str = "") -> str:
+    """Detect what a file really is — from its bytes, not its name.
+
+    Signature first (``%PDF``, ``PK\\x03\\x04``, JPEG/PNG/WEBP/GIF/BMP markers),
+    then a plain-text heuristic, and only as a last resort the extension: a
+    ``.pdf`` that is really a JPG must open as a JPG.
+
+    Args:
+        source: Raw bytes, or a path to read the bytes from.
+        filename: Original file name (used only when the bytes say nothing).
+
+    Returns:
+        ``"pdf"``, ``"docx"``, ``"txt"``, an image type, or ``"unknown"``.
+    """
+    head, derived = _head_bytes(source, 4096)
+    name = filename or derived
+    if not head:
+        return "unknown"
+    magic = _sniff_magic(head)
+    if magic is not None:
+        key = "files:type:" + hashlib.sha256(head[:64]).hexdigest()
+        cached = _derived_get(key)
+        if cached is None:
+            _derived_set(key, magic)
+            return magic
+        return str(cached)
+    # No signature: only a payload that decodes as text with almost no
+    # control characters counts as text; the extension is the last resort.
+    text = _decode_text(head)
+    if text is not None and _control_ratio(text) <= 0.02:
+        return "txt"
+    extension = Path(name or "").suffix.lower().lstrip(".")
+    if extension == "jpeg":
+        return "jpg"
+    if extension in {"md", "csv", "json"}:
+        return "txt"
+    return extension if extension in SUPPORTED_EXTENSIONS else "unknown"
+
+
+def file_group(kind: str) -> str:
+    """Fold a detected type into the group the ``/convert`` picker knows.
+
+    Args:
+        kind: Result of :func:`detect_file_type`.
+
+    Returns:
+        ``"pdf"``, ``"docx"``, ``"txt"``, ``"img"`` or ``"unknown"``.
+    """
+    if kind in IMAGE_TYPES:
+        return "img"
+    if kind in {"pdf", "docx", "txt"}:
+        return kind
+    return "unknown"
+
+
+def file_type_label(kind: str) -> str:
+    """Persian/ASCII label shown to the user for a detected type.
+
+    Args:
+        kind: Result of :func:`detect_file_type`.
+
+    Returns:
+        A short human label such as ``PDF`` or ``عکس JPG``.
+    """
+    labels = {
+        "pdf": "PDF",
+        "docx": "Word",
+        "txt": "متن ساده",
+        "jpg": "عکس JPG",
+        "png": "عکس PNG",
+        "webp": "عکس WEBP",
+        "gif": "عکس GIF",
+        "bmp": "عکس BMP",
+    }
+    return labels.get(kind, "نامشخص")
+
+
+def cleanup_temp_file(path: str | Path | None) -> bool:
+    """Delete one temporary file, swallowing (but logging) every failure.
+
+    Called from ``finally`` blocks after the upload: whatever happened to the
+    run — success, tool error, upload error — the bytes leave the disk.
+
+    Args:
+        path: File to remove (``None``/empty is a no-op).
+
+    Returns:
+        ``True`` when the file was removed (or was already gone).
+    """
+    if not path:
+        return False
+    target = Path(path)
+    try:
+        if target.is_file():
+            target.unlink()
+        return True
+    except OSError as exc:
+        logger.warning("Failed to delete %s: %s", target, exc)
+        return False
+
+
 def compress_text(text: str) -> bytes:
     """Compress a text with zlib so it can be sent back as a file."""
     return zlib.compress(text.encode("utf-8"), 9)
@@ -395,6 +604,186 @@ def convert_text(text: str, target: str) -> FileResult:
     raise FileToolError(f"فرمت مقصد پشتیبانی نمی‌شود. گزینه‌ها: {', '.join(CONVERT_TARGETS)}")
 
 
+def image_to_pdf(data: bytes, filename: str = "") -> FileResult:
+    """Render one image into a single-page PDF (offline, via Pillow).
+
+    Args:
+        data: Image bytes (any format Pillow reads, incl. HEIC).
+        filename: Original file name (its stem names the result).
+
+    Returns:
+        A :class:`FileResult` carrying the PDF bytes.
+
+    Raises:
+        FileToolError: When the image cannot be opened or written.
+    """
+    image = open_image(data)
+    try:
+        width, height = image.size
+        if image.mode not in {"RGB", "L"}:
+            image = image.convert("RGB")
+        buffer = io.BytesIO()
+        image.save(buffer, format="PDF")
+        payload = buffer.getvalue()
+    except Exception as exc:
+        raise FileToolError(f"ساخت PDF از تصویر ممکن نشد: {exc}") from exc
+    finally:
+        try:
+            image.close()
+        except Exception:  # pragma: no cover - Pillow always tolerates close()
+            pass
+    stem = Path(filename or "image").stem or "image"
+    return FileResult(
+        data=payload,
+        filename=f"{stem}.pdf",
+        mime_type="application/pdf",
+        summary=f"🖼️ تصویر به PDF تبدیل شد ({width}×{height} پیکسل).",
+        stats={"width": width, "height": height},
+    )
+
+
+def pdf_page_count(data: bytes) -> int:
+    """Number of pages in a PDF (cached — the parse is the expensive part).
+
+    Args:
+        data: Raw PDF bytes.
+
+    Returns:
+        Page count (``0`` when the file cannot be read).
+
+    Raises:
+        FileToolError: If ``pypdf`` is missing.
+    """
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:  # pragma: no cover - dependency missing
+        raise FileToolError("کتابخانه pypdf نصب نیست (pip install pypdf).") from exc
+    key = "files:pages:" + hashlib.sha256(data).hexdigest()
+    cached = _derived_get(key)
+    if cached is not None:
+        return int(cached)
+    try:
+        pages = len(PdfReader(io.BytesIO(data)).pages)
+    except Exception:
+        return 0
+    _derived_set(key, pages)
+    return pages
+
+
+def pdf_to_png(data: bytes, filename: str = "", scale: float = 2.0) -> FileResult:
+    """Rasterise PDF pages to PNG with ``pypdfium2`` (no system dependencies).
+
+    One page is sent as a single PNG; several pages are zipped, because a chat
+    of ten photos is unusable.
+
+    Args:
+        data: Raw PDF bytes.
+        filename: Original file name (its stem names the result).
+        scale: Render scale (``2.0`` ≈ 144 DPI).
+
+    Returns:
+        A :class:`FileResult` with one PNG or a ZIP of them.
+
+    Raises:
+        FileToolError: When the renderer is missing or the PDF cannot be read.
+    """
+    try:
+        import pypdfium2 as pdfium
+    except ImportError as exc:  # pragma: no cover - dependency missing
+        raise FileToolError(
+            "کتابخانه pypdfium2 نصب نیست (pip install pypdfium2) تا صفحات PDF به عکس تبدیل شوند."
+        ) from exc
+
+    try:
+        document = pdfium.PdfDocument(data)
+    except Exception as exc:
+        raise FileToolError(f"خواندن فایل PDF ممکن نشد: {exc}") from exc
+
+    pages: list[bytes] = []
+    try:
+        for index in range(len(document)):
+            image = document[index].render(scale=scale).to_pil()
+            try:
+                buffer = io.BytesIO()
+                image.save(buffer, format="PNG")
+                pages.append(buffer.getvalue())
+            finally:
+                image.close()
+    except Exception as exc:
+        raise FileToolError(f"تبدیل صفحات PDF به PNG ممکن نشد: {exc}") from exc
+    finally:
+        try:
+            document.close()
+        except Exception:  # pragma: no cover - pdfium tolerates a double close
+            pass
+
+    if not pages:
+        raise FileToolError("فایل PDF هیچ صفحه‌ای ندارد.")
+    stem = Path(filename or "document").stem or "document"
+    if len(pages) == 1:
+        return FileResult(
+            data=pages[0],
+            filename=f"{stem}.png",
+            mime_type="image/png",
+            summary="🖼️ صفحه PDF به PNG تبدیل شد.",
+            stats={"pages": 1},
+        )
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for number, page in enumerate(pages, start=1):
+            archive.writestr(f"{stem}-{number}.png", page)
+    return FileResult(
+        data=buffer.getvalue(),
+        filename=f"{stem}.zip",
+        mime_type="application/zip",
+        summary=f"🖼️ {len(pages)} صفحه PDF به PNG تبدیل شد (فایل ZIP).",
+        stats={"pages": len(pages)},
+    )
+
+
+def convert_file(data: bytes, filename: str = "", target: str = "") -> FileResult:
+    """Convert a file to ``target``, dispatching on what the bytes really are.
+
+    The source type comes from :func:`detect_file_type`, so a PDF renamed to
+    ``.txt`` is still handled as a PDF — and an image can become a PDF or go
+    through OCR instead of silently turning into garbage text.
+
+    Args:
+        data: Source file bytes.
+        filename: Source file name.
+        target: Destination format (``txt``, ``pdf``, ``docx``, ``md``,
+            ``csv`` or ``png``).
+
+    Returns:
+        A :class:`FileResult` carrying the converted bytes or text.
+
+    Raises:
+        FileToolError: For an unknown target or an impossible combination.
+    """
+    target = (target or "").strip().lower().lstrip(".")
+    if not target:
+        raise FileToolError("فرمت مقصد انتخاب نشده است.")
+    group = file_group(detect_file_type(data, filename))
+
+    if target == "png":
+        if group != "pdf":
+            raise FileToolError("تبدیل به PNG فقط از فایل PDF ممکن است.")
+        return pdf_to_png(data, filename)
+
+    if group == "img":
+        if target == "pdf":
+            return image_to_pdf(data, filename)
+        if target == "txt":
+            return ocr_image(data, language=resolve_ocr_language(""), filename=filename)
+        raise FileToolError("از تصویر فقط می‌شود به PDF یا متن (OCR) تبدیل کرد.")
+
+    if target not in CONVERT_TARGETS:
+        raise FileToolError(f"فرمت مقصد پشتیبانی نمی‌شود. گزینه‌ها: {', '.join(CONVERT_TARGETS)}")
+    return convert_text(extract_text(data, filename), target)
+
+
 def merge_pdfs(files: list[tuple[str, bytes]]) -> FileResult:
     """Merge several PDFs into one, using ``pypdf``.
 
@@ -413,11 +802,26 @@ def merge_pdfs(files: list[tuple[str, bytes]]) -> FileResult:
         raise FileToolError("کتابخانه pypdf نصب نیست.") from exc
     if not files:
         raise FileToolError("فایلی برای ادغام ارسال نشده است.")
+
+    def _parse(item: tuple[str, bytes]):
+        """Parse one input PDF — the expensive half of a merge, and it does not
+        depend on its neighbours, so it runs on worker threads."""
+        name, data = item
+        try:
+            return name, PdfReader(io.BytesIO(data))
+        except Exception as exc:
+            raise FileToolError(f"ادغام فایل {name} ممکن نشد: {exc}") from exc
+
+    if len(files) > 1:
+        with ThreadPoolExecutor(max_workers=min(len(files), 8)) as pool:
+            parsed = list(pool.map(_parse, files))
+    else:
+        parsed = [_parse(files[0])]
+
     writer = PdfWriter()
     total = 0
-    for name, data in files:
+    for name, reader in parsed:
         try:
-            reader = PdfReader(io.BytesIO(data))
             for page in reader.pages:
                 writer.add_page(page)
             total += len(reader.pages)
@@ -515,6 +919,8 @@ def compress_pdf(
                         jpeg_bytes = _decode_ascii85_jpeg(raw)
                         if jpeg_bytes is None:
                             continue
+                        from PIL import Image  # lazy: keeps startup cheap
+
                         pil_image = Image.open(io.BytesIO(jpeg_bytes))
                         pil_image = _downscale(pil_image, max_image_dimension)
                         new_bytes = _to_jpeg_bytes(pil_image, jpeg_quality)
@@ -849,6 +1255,13 @@ def available_ocr_languages() -> list[str]:
     """
     global _TESSERACT_LANGS
     if _TESSERACT_LANGS is None:
+        # Cross-process cache: the fallback below spawns ``tesseract
+        # --list-langs`` (≈266 ms), which every worker would otherwise pay
+        # on its first OCR. 1 hour matches the other derived-value caches.
+        cached = _derived_get("files:ocr_langs")
+        if isinstance(cached, list):
+            _TESSERACT_LANGS = list(cached)
+            return list(_TESSERACT_LANGS)
         names = _languages_on_disk()
         if not names:  # pragma: no cover - only on machines without tessdata
             try:
@@ -858,6 +1271,7 @@ def available_ocr_languages() -> list[str]:
             except Exception:
                 names = []
         _TESSERACT_LANGS = [name for name in names if name and name != "osd"]
+        _derived_set("files:ocr_langs", _TESSERACT_LANGS)
     return list(_TESSERACT_LANGS)
 
 
@@ -981,3 +1395,574 @@ def ocr_image(data: bytes, language: str = "fas+eng", filename: str = "") -> Fil
             "source": source,
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Image tools (Pillow)
+# ---------------------------------------------------------------------------
+
+
+def _with_white_background(image: object) -> object:
+    """Flatten an image onto white so JPEG encoding keeps the colours right.
+
+    Args:
+        image: Pillow image (possibly with an alpha channel or a palette).
+
+    Returns:
+        An RGB image ready to be saved as JPEG.
+    """
+    from PIL import Image
+
+    mode = str(getattr(image, "mode", "RGB"))
+    if mode in {"RGBA", "LA"}:
+        image = image.convert("RGBA")  # type: ignore[attr-defined]
+        background = Image.new("RGB", image.size, (255, 255, 255))  # type: ignore[attr-defined]
+        background.paste(image, mask=image.split()[-1])  # type: ignore[attr-defined]
+        return background
+    if mode != "RGB":
+        return image.convert("RGB")  # type: ignore[attr-defined]
+    return image
+
+
+def resize_image(data: bytes, spec: str = "") -> FileResult:
+    """Resize an image to the dimensions the user asked for.
+
+    Two shapes are accepted: ``800`` scales the longest side to 800 pixels
+    keeping the ratio, ``800x600`` forces exactly those dimensions.
+
+    Args:
+        data: Image bytes.
+        spec: Target size, e.g. ``800`` or ``800x600``.
+
+    Returns:
+        A :class:`FileResult` with the resized image.
+
+    Raises:
+        FileToolError: When the spec is missing/invalid or the image is bad.
+    """
+    from PIL import Image  # noqa: F401 - imported here so startup stays lazy
+
+    cleaned = (spec or "").strip().lower().replace("×", "x").replace("*", "x")
+    if not cleaned:
+        raise FileToolError("ابعاد مورد نظر را بفرستید، مثلاً 800 یا 800x600.")
+    width = height = 0
+    if "x" in cleaned:
+        raw_w, _, raw_h = cleaned.partition("x")
+        if not raw_w.strip().isdigit() or not raw_h.strip().isdigit():
+            raise FileToolError("قالب ابعاد نامفهوم است — مثلاً 800x600.")
+        width, height = int(raw_w), int(raw_h)
+    elif cleaned.isdigit():
+        width = height = int(cleaned)
+    else:
+        raise FileToolError("قالب ابعاد نامفهوم است — مثلاً 800 یا 800x600.")
+    if not (1 <= width <= 10000 and 1 <= height <= 10000):
+        raise FileToolError("ابعاد باید بین ۱ تا ۱۰۰۰۰ پیکسل باشد.")
+
+    image = open_image(data)
+    original_format = str(getattr(image, "format", "") or "")
+    try:
+        old_width, old_height = image.size
+        if "x" in cleaned:
+            box = (width, height)
+        else:
+            longest = max(old_width, old_height)
+            ratio = width / longest if longest else 1
+            box = (max(1, int(old_width * ratio)), max(1, int(old_height * ratio)))
+        resized = image.resize(box, getattr(Image, "LANCZOS", 1))
+        if original_format == "PNG":
+            buffer = io.BytesIO()
+            resized.save(buffer, format="PNG")
+            payload, output_name, mime = buffer.getvalue(), "resized.png", "image/png"
+        else:
+            payload = _to_jpeg_bytes(_with_white_background(resized), 90) or b""
+            output_name, mime = "resized.jpg", "image/jpeg"
+        if not payload:
+            raise FileToolError("ذخیره تصویر تغییریافته ممکن نشد.")
+    except FileToolError:
+        raise
+    except Exception as exc:
+        raise FileToolError(f"تغییر اندازه تصویر ممکن نشد: {exc}") from exc
+    finally:
+        try:
+            image.close()
+        except Exception:  # pragma: no cover - Pillow tolerates close()
+            pass
+
+    return FileResult(
+        data=payload,
+        filename=output_name,
+        mime_type=mime,
+        summary=f"🎛 اندازه تصویر از {old_width}×{old_height} به {box[0]}×{box[1]} تغییر کرد.",
+        stats={"width": box[0], "height": box[1]},
+    )
+
+
+def compress_image(data: bytes, quality: str | int = "70", filename: str = "") -> FileResult:
+    """Re-encode an image as JPEG so it gets much smaller.
+
+    A re-encode is not always a win (flat graphics, already-compressed files):
+    when the JPEG comes out no smaller than the input, the **original** bytes
+    are returned instead of handing the user a bigger file than they sent.
+
+    Args:
+        data: Image bytes.
+        quality: JPEG quality (10–95); anything unparseable means 70.
+        filename: Original name, kept when the input is returned unchanged.
+
+    Returns:
+        A :class:`FileResult` with the smaller JPEG — or the original image.
+
+    Raises:
+        FileToolError: When the image cannot be opened or saved.
+    """
+    try:
+        value = int(str(quality).strip())
+    except (TypeError, ValueError):
+        value = 70
+    value = max(10, min(95, value))
+
+    image = open_image(data)
+    try:
+        old_width, old_height = image.size
+        payload = _to_jpeg_bytes(_with_white_background(image), value)
+    finally:
+        try:
+            image.close()
+        except Exception:  # pragma: no cover - Pillow tolerates close()
+            pass
+    if not payload:
+        raise FileToolError("فشرده‌سازی تصویر ممکن نشد.")
+
+    if len(payload) >= len(data):
+        # Nothing to gain: the input is already the smaller file.
+        kind = detect_file_type(data, filename)
+        return FileResult(
+            data=data,
+            filename=Path(filename).name if filename else f"image.{kind}",
+            mime_type=_MIME_BY_TYPE.get(kind, "application/octet-stream"),
+            summary=(
+                f"🗜️ حجم تصویر {old_width}×{old_height} با کیفیت {value} کم نشد "
+                f"({human_size(len(data))}) — فایل اصلی برگردانده شد."
+            ),
+            stats={"quality": value, "saved": 0},
+        )
+
+    saved = len(data) - len(payload)
+    return FileResult(
+        data=payload,
+        filename="compressed.jpg",
+        mime_type="image/jpeg",
+        summary=(
+            f"🗜️ حجم تصویر {old_width}×{old_height} با کیفیت {value} — "
+            f"کاهش {human_size(saved)} ({human_size(len(data))} ← {human_size(len(payload))})."
+        ),
+        stats={"quality": value, "saved": saved},
+    )
+
+
+# ---------------------------------------------------------------------------
+# PDF tools (pypdf + reportlab)
+# ---------------------------------------------------------------------------
+
+
+def _parse_pages(spec: str, total: int) -> list[int]:
+    """Turn a user page spec (``1-3,5``) into sorted zero-based indices.
+
+    Args:
+        spec: Page numbers as typed by the user (1-based, comma separated).
+        total: Number of pages in the document.
+
+    Returns:
+        Zero-based page indices in the order the user asked for.
+
+    Raises:
+        FileToolError: For a malformed spec or a page outside the document.
+    """
+    cleaned = (spec or "").strip().replace("،", ",").replace(" ", "")
+    if not cleaned:
+        raise FileToolError("شماره صفحات را بفرستید، مثلاً 1-3 یا 2,5.")
+    picked: list[int] = []
+    for chunk in cleaned.split(","):
+        if not chunk:
+            continue
+        if "-" in chunk:
+            raw_start, _, raw_end = chunk.partition("-")
+            if not raw_start.isdigit() or not raw_end.isdigit():
+                raise FileToolError(f"قالب شماره صفحه نامفهوم است: {chunk}")
+            start, end = int(raw_start), int(raw_end)
+            if start > end:
+                start, end = end, start
+            numbers = list(range(start, end + 1))
+        elif chunk.isdigit():
+            numbers = [int(chunk)]
+        else:
+            raise FileToolError(f"قالب شماره صفحه نامفهوم است: {chunk}")
+        for number in numbers:
+            if number < 1 or number > total:
+                raise FileToolError(f"صفحه {number} خارج از محدوده است (۱ تا {total}).")
+            if number not in picked:
+                picked.append(number)
+    if not picked:
+        raise FileToolError("هیچ صفحه‌ای انتخاب نشده است.")
+    return [number - 1 for number in picked]
+
+
+def _open_pdf(data: bytes):
+    """Open a PDF for reading, translating every failure into a tool error.
+
+    Args:
+        data: Raw PDF bytes.
+
+    Returns:
+        A ``pypdf`` reader.
+
+    Raises:
+        FileToolError: When pypdf is missing or the file is not a readable PDF.
+    """
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:  # pragma: no cover - dependency missing
+        raise FileToolError("کتابخانه pypdf نصب نیست (pip install pypdf).") from exc
+    try:
+        return PdfReader(io.BytesIO(data))
+    except Exception as exc:
+        raise FileToolError(f"خواندن فایل PDF ممکن نشد: {exc}") from exc
+
+
+def _write_pdf(reader, *, password: str = "") -> bytes:
+    """Copy every page of ``reader`` into a fresh PDF.
+
+    Args:
+        reader: Source reader (already decrypted when it was encrypted).
+        password: When non-empty, the result is encrypted with it.
+
+    Returns:
+        The new PDF bytes.
+
+    Raises:
+        FileToolError: When the writer cannot produce the file.
+    """
+    try:
+        from pypdf import PdfWriter
+    except ImportError as exc:  # pragma: no cover - dependency missing
+        raise FileToolError("کتابخانه pypdf نصب نیست.") from exc
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    if password:
+        writer.encrypt(user_password=password)
+    buffer = io.BytesIO()
+    try:
+        writer.write(buffer)
+    except Exception as exc:
+        raise FileToolError(f"ساخت فایل PDF ممکن نشد: {exc}") from exc
+    return buffer.getvalue()
+
+
+def pdf_set_password(data: bytes, password: str = "", remove: bool = False) -> FileResult:
+    """Lock a PDF with a password, or unlock one.
+
+    Args:
+        data: Raw PDF bytes.
+        password: Password to set (lock) or to open the file with (unlock).
+        remove: ``True`` strips the protection instead of adding it.
+
+    Returns:
+        A :class:`FileResult` with the protected/unprotected PDF.
+
+    Raises:
+        FileToolError: For a missing password, a wrong password or a file that
+            is already in the other state.
+    """
+    secret = (password or "").strip()
+    if not secret:
+        raise FileToolError("رمز عبور را بفرستید (مثلاً /pdf_lock رمز_من).")
+    reader = _open_pdf(data)
+    if reader.is_encrypted:
+        if not remove:
+            raise FileToolError("این فایل از قبل قفل است؛ ابتدا /pdf_unlock بزنید.")
+        if not reader.decrypt(secret):
+            raise FileToolError("رمز عبور اشتباه است.")
+    elif remove:
+        raise FileToolError("این فایل قفل نیست.")
+    payload = _write_pdf(reader, password="" if remove else secret)
+    if remove:
+        return FileResult(
+            data=payload,
+            filename="unprotected.pdf",
+            mime_type="application/pdf",
+            summary="🔓 رمز عبور از فایل PDF برداشته شد.",
+        )
+    return FileResult(
+        data=payload,
+        filename="protected.pdf",
+        mime_type="application/pdf",
+        summary="🔒 فایل PDF با رمز عبور محافظت شد.",
+        stats={"pages": len(reader.pages)},
+    )
+
+
+def _watermark_page(width: float, height: float, text: str):
+    """Build one diagonal watermark page sized exactly like a target page.
+
+    Args:
+        width: Target page width in points.
+        height: Target page height in points.
+        text: Watermark text.
+
+    Returns:
+        A ``pypdf`` page carrying the text.
+
+    Raises:
+        FileToolError: When reportlab is missing.
+    """
+    try:
+        from pypdf import PdfReader
+        from reportlab.lib.colors import Color
+        from reportlab.pdfgen import canvas
+    except ImportError as exc:  # pragma: no cover - dependency missing
+        raise FileToolError("کتابخانه reportlab/pypdf نصب نیست.") from exc
+    buffer = io.BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=(width, height))
+    pdf.saveState()
+    pdf.translate(width / 2, height / 2)
+    pdf.rotate(45)
+    pdf.setFillColor(Color(0.4, 0.4, 0.4, alpha=0.25))
+    font_size = max(14.0, min(width, height) / max(4, len(text)))
+    pdf.setFont("Helvetica", font_size)
+    pdf.drawCentredString(0, 0, text[:80])
+    pdf.restoreState()
+    pdf.save()
+    return PdfReader(io.BytesIO(buffer.getvalue())).pages[0]
+
+
+def pdf_watermark(data: bytes, text: str = "") -> FileResult:
+    """Stamp a diagonal text watermark over every page of a PDF.
+
+    Args:
+        data: Raw PDF bytes.
+        text: Watermark text (Persian is written with a Latin font fallback).
+
+    Returns:
+        A :class:`FileResult` with the watermarked PDF.
+
+    Raises:
+        FileToolError: For an empty watermark or an unreadable PDF.
+    """
+    stamp = (text or "").strip()
+    if not stamp:
+        raise FileToolError("متن واترمارک را بفرستید (مثلاً /pdf_watermark DRAFT).")
+    reader = _open_pdf(data)
+    try:
+        from pypdf import PdfWriter
+    except ImportError as exc:  # pragma: no cover - dependency missing
+        raise FileToolError("کتابخانه pypdf نصب نیست.") from exc
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    count = len(writer.pages)
+    # Merge onto the writer's own pages: pypdf's ``replace_contents`` warns
+    # (and becomes unreliable) for pages that are still only in the reader.
+    for page in writer.pages:
+        box = page.mediabox
+        overlay = _watermark_page(float(box.width), float(box.height), stamp)
+        page.merge_page(overlay, over=True)
+    buffer = io.BytesIO()
+    try:
+        writer.write(buffer)
+    except Exception as exc:
+        raise FileToolError(f"افزودن واترمارک ممکن نشد: {exc}") from exc
+    return FileResult(
+        data=buffer.getvalue(),
+        filename="watermarked.pdf",
+        mime_type="application/pdf",
+        summary=f"💧 واترمارک «{stamp[:40]}» روی {count} صفحه اعمال شد.",
+        stats={"pages": len(reader.pages)},
+    )
+
+
+def pdf_rotate(data: bytes, degrees: str | int = "90") -> FileResult:
+    """Rotate every page of a PDF by a multiple of 90 degrees.
+
+    Args:
+        data: Raw PDF bytes.
+        degrees: Rotation angle (``90``, ``180``, ``270``); defaults to 90.
+
+    Returns:
+        A :class:`FileResult` with the rotated PDF.
+
+    Raises:
+        FileToolError: When the angle is not a number or the PDF is unreadable.
+    """
+    raw = str(degrees or "90").strip()
+    if not raw:
+        raw = "90"
+    try:
+        angle = int(round(float(raw)))
+    except ValueError as exc:
+        raise FileToolError("زاویه باید عدد باشد، مثلاً 90 یا 180.") from exc
+    if angle % 90:
+        raise FileToolError("زاویه چرخش باید مضربی از ۹۰ باشد (۹۰، ۱۸۰، ۲۷۰).")
+    angle %= 360
+    if angle == 0:
+        raise FileToolError("چرخش ۰ درجه معنایی ندارد — عدد دیگری بفرستید.")
+    reader = _open_pdf(data)
+    try:
+        from pypdf import PdfWriter
+    except ImportError as exc:  # pragma: no cover - dependency missing
+        raise FileToolError("کتابخانه pypdf نصب نیست.") from exc
+    writer = PdfWriter()
+    for page in reader.pages:
+        page.rotate(angle)
+        writer.add_page(page)
+    buffer = io.BytesIO()
+    try:
+        writer.write(buffer)
+    except Exception as exc:
+        raise FileToolError(f"چرخاندن صفحات ممکن نشد: {exc}") from exc
+    return FileResult(
+        data=buffer.getvalue(),
+        filename="rotated.pdf",
+        mime_type="application/pdf",
+        summary=f"🔄 {len(reader.pages)} صفحه {angle} درجه چرخانده شد.",
+        stats={"pages": len(reader.pages), "angle": angle},
+    )
+
+
+def pdf_edit_pages(data: bytes, spec: str = "", keep: bool = True) -> FileResult:
+    """Keep only some pages of a PDF, or drop exactly those pages.
+
+    Args:
+        data: Raw PDF bytes.
+        spec: Page numbers (1-based), e.g. ``1-3,5``.
+        keep: ``True`` keeps the listed pages, ``False`` removes them.
+
+    Returns:
+        A :class:`FileResult` with the edited PDF.
+
+    Raises:
+        FileToolError: For a bad spec or when no page would be left.
+    """
+    reader = _open_pdf(data)
+    total = len(reader.pages)
+    chosen = set(_parse_pages(spec, total))
+    wanted = (
+        [index for index in range(total) if index in chosen]
+        if keep
+        else [index for index in range(total) if index not in chosen]
+    )
+    if not wanted:
+        raise FileToolError("بعد از این عملیات هیچ صفحه‌ای باقی نمی‌ماند.")
+    try:
+        from pypdf import PdfWriter
+    except ImportError as exc:  # pragma: no cover - dependency missing
+        raise FileToolError("کتابخانه pypdf نصب نیست.") from exc
+    writer = PdfWriter()
+    for index in wanted:
+        writer.add_page(reader.pages[index])
+    buffer = io.BytesIO()
+    try:
+        writer.write(buffer)
+    except Exception as exc:
+        raise FileToolError(f"ویرایش صفحات ممکن نشد: {exc}") from exc
+    if keep:
+        summary = f"✂️ {len(wanted)} صفحه از {total} صفحه استخراج شد."
+        name = "pages.pdf"
+    else:
+        summary = f"🗑 {len(chosen)} صفحه حذف شد؛ {len(wanted)} صفحه باقی ماند."
+        name = "removed-pages.pdf"
+    return FileResult(
+        data=buffer.getvalue(),
+        filename=name,
+        mime_type="application/pdf",
+        summary=summary,
+        stats={"pages": len(wanted), "total": total},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Line tools (pure standard library)
+# ---------------------------------------------------------------------------
+
+
+def _is_number(line: str) -> bool:
+    """Whether a line is a plain number (``3``, ``-2.5``, ``۴`` excluded).
+
+    Args:
+        line: One line of text.
+
+    Returns:
+        ``True`` when it parses as a float.
+    """
+    try:
+        float(line)
+    except ValueError:
+        return False
+    return True
+
+
+def sort_lines_text(text: str) -> str:
+    """Sort the lines of a text — numerically when they all are numbers.
+
+    Args:
+        text: Source text.
+
+    Returns:
+        The sorted text (empty lines are dropped).
+    """
+    lines = [line for line in text.splitlines() if line.strip()]
+    if lines and all(_is_number(line.strip()) for line in lines):
+        return "\n".join(sorted(lines, key=lambda line: float(line.strip())))
+    return "\n".join(sorted(lines, key=str.casefold))
+
+
+def fix_persian_text(text: str) -> str:
+    """Replace the Arabic characters that break Persian typography.
+
+    ``ي`` → ``ی`` and ``ك`` → ``ک`` (the two letters every copy-paste from an
+    Arabic source gets wrong), plus the Persian/Arabic digit forms.
+
+    Args:
+        text: Source text.
+
+    Returns:
+        The corrected text.
+    """
+    table = str.maketrans(
+        {
+            "ي": "ی",
+            "ك": "ک",
+            "ى": "ی",
+            "٤": "۴",
+            "٥": "۵",
+            "٦": "۶",
+            "٧": "۷",
+            "٨": "۸",
+            "٩": "۹",
+        }
+    )
+    return text.translate(table)
+
+
+def number_lines_text(text: str) -> str:
+    """Prefix every line with its number (``1.``, ``2.`` …).
+
+    Args:
+        text: Source text.
+
+    Returns:
+        The numbered text.
+    """
+    return "\n".join(f"{index}. {line}" for index, line in enumerate(text.splitlines(), 1))
+
+
+def reverse_lines_text(text: str) -> str:
+    """Reverse the order of the lines (the text of every line stays intact).
+
+    Args:
+        text: Source text.
+
+    Returns:
+        The text with its lines in reverse order.
+    """
+    return "\n".join(reversed(text.splitlines()))
