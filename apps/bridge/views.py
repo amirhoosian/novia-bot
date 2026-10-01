@@ -115,17 +115,47 @@ class BasePlatformWebhookAPIView(APIView):
         incoming = request.META.get(self.secret_header, "").strip()
         return incoming == expected
 
-    def _handle_webhook_text(self, request, chat_id: str, user_id: str, text: str):
+    def _handle_webhook_text(self, request, chat_id: str, user_id: str, text: str, sender=None):
         """
         Handle text content from webhook (commands, admin menu buttons).
         Override in subclasses to add platform-specific behavior.
+
+        Args:
+            request: The webhook request (unused here, kept for subclasses).
+            chat_id: Chat the text arrived in.
+            user_id: Sender id.
+            text: The message body.
+            sender: The platform's ``from`` object, used to name support
+                tickets (``username`` / ``first_name``).
         """
         if text and text.startswith("/"):
             return handle_command(self.source_platform, chat_id, user_id, text)
+        # Support is a pending state: the *next* message is the ticket or the
+        # admin's answer, so it must be matched before any menu label.
+        if FEATURE_FLAGS["SUPPORT"] and text:
+            from apps.support.commands import handle_support_text
+
+            handler = get_command_handler(self.source_platform)
+            if handler is not None and handle_support_text(
+                handler,
+                chat_id,
+                user_id,
+                text,
+                username=str((sender or {}).get("username") or ""),
+                first_name=str((sender or {}).get("first_name") or ""),
+            ):
+                return True
         # Admin menu reply-keyboard labels are plain text, not commands.
         if FEATURE_FLAGS["ADMIN_PANEL"] and text:
             handler = get_command_handler(self.source_platform)
             if handler is not None and handler.handle_admin_menu_text(chat_id, user_id, text):
+                return True
+        # The hard main menu (🏠 / 📚 / 📩 ...) is plain text too.
+        if text:
+            from apps.bridge.menu import handle_main_menu_text
+
+            handler = get_command_handler(self.source_platform)
+            if handler is not None and handle_main_menu_text(handler, chat_id, user_id, text):
                 return True
         # A pending AI text command (e.g. "/summarize" then a message).
         if FEATURE_FLAGS["AI_ASK"] and text:
@@ -192,6 +222,21 @@ class BasePlatformWebhookAPIView(APIView):
             upsert_from_update(sender, platform=self.source_platform, when=when)
         except Exception:  # pragma: no cover - never break a webhook on bookkeeping
             logger.debug("Could not record sender", exc_info=True)
+
+    def _sender_of(self, data: dict) -> dict:
+        """Return the ``from`` object of an update, or an empty dict.
+
+        Used to name a support ticket after the person who wrote it.
+
+        Args:
+            data: Raw webhook JSON body.
+
+        Returns:
+            The sender object (``username`` / ``first_name`` / ...).
+        """
+        message = data.get("message") or data.get("edited_message") or {}
+        sender = message.get("from") or message.get("sender") if isinstance(message, dict) else None
+        return sender if isinstance(sender, dict) else {}
 
     def _handle_document(self, data: dict, chat_id: str, user_id: str) -> bool:
         """Run a pending offline file action on an uploaded document or photo.
@@ -337,6 +382,9 @@ class BasePlatformWebhookAPIView(APIView):
         # Registers filetool: — the buttons of the file-first flow (idempotent).
         from apps.files import callbacks as _file_callbacks  # noqa: F401
 
+        # Registers sup: — the support ticket buttons (idempotent).
+        from apps.support import callbacks as _support_callbacks  # noqa: F401
+
         # Importing the nav module registers the nav:/act: handlers (idempotent).
         from . import nav as _nav  # noqa: F401
         from .callbacks import dispatch_callback
@@ -445,7 +493,13 @@ class BasePlatformWebhookAPIView(APIView):
             if self._handle_document(data, *self._extract_sender(data)):
                 return Response({"ok": True, "event": "document"}, status=200)
 
-            handled = bool(extracted) and self._handle_webhook_text(request, chat_id, user_id, text)
+            handled = bool(extracted) and self._handle_webhook_text(
+                request,
+                chat_id,
+                user_id,
+                text,
+                sender=self._sender_of(data),
+            )
             return Response(
                 {"ok": True, "command_handled": bool(handled)},
                 status=status.HTTP_200_OK,

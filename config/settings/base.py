@@ -35,6 +35,7 @@ INSTALLED_APPS = [
     "apps.adminpanel",
     "apps.users",
     "apps.files",
+    "apps.support",
 ]
 
 MIDDLEWARE = [

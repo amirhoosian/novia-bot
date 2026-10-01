@@ -59,10 +59,42 @@ class CommandHandler(ABC):
             logger.exception("Inline keyboard failed for screen %s; sending plain text", target)
             self.send_message(chat_id, text)
 
+    def send_keyboard(
+        self, chat_id: str, text: str, keyboard: list[list[str]], placeholder: str = ""
+    ) -> None:
+        """Send ``text`` together with a hard (reply) keyboard.
+
+        The hard keyboard is how the main menu stays under the user's thumbs
+        during every "now send me something" state, so a failure to attach it
+        must never swallow the message itself.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message body.
+            keyboard: Rows of button labels.
+            placeholder: Optional placeholder for the text input field.
+        """
+        try:
+            from apps.platforms.registry import get_connector
+
+            # Not every connector declares the hard keyboard on the base
+            # class; it is detected at runtime like the other extras.
+            get_connector(self.platform_name).send_message_with_keyboard(  # type: ignore[attr-defined]
+                str(chat_id), text, keyboard, placeholder=placeholder
+            )
+        except Exception:  # pragma: no cover - the glass menu below still lands
+            logger.debug("Could not attach the reply keyboard", exc_info=True)
+
     def handle_start(self, chat_id: str, user_id: str, _command: str = "") -> None:
-        """Handle /start command."""
+        """Handle /start command.
+
+        The welcome goes out with the inline menu (as always), followed by one
+        message carrying the persistent hard keyboard — Telegram keeps it
+        visible for the rest of the conversation (``is_persistent``).
+        """
         welcome_msg = self.get_welcome_message(user_id)
         self.send_screen(chat_id, welcome_msg, kb.HOME)
+        self.send_keyboard(chat_id, kb.MENU_INTRO, kb.MENU_KEYBOARD)
 
     def handle_help(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /help command."""

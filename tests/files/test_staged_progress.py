@@ -1,8 +1,9 @@
 """The staged progress UI and the menu-label → tool flow.
 
 The file menu is a keyboard of Persian labels; every tool must be reachable
-from that label, and every run must walk the same four stages of **one**
-status message: 📥 20 % → ⚙️ 50 % → ⬆️ 80 % → ✅ 100 %.
+from that label, and every run must walk the same stages of **one** status
+message: ⬇️ live download % → ⚙️ animated processing → ⬆️ upload estimate →
+✅ a headline with the elapsed time (and no bar at all).
 """
 
 from unittest.mock import patch
@@ -40,11 +41,12 @@ def stages_of(stub) -> list[str]:
 
 
 def test_progress_bar_stages(flow, stub_connector) -> None:
-    """20 % → 50 % → 80 % → 100 % on a single edited message."""
+    """⬇️ 0→100 % → ⚙️ animated → ⬆️ estimate → ✅ headline without a bar."""
     handler, sent = flow
     assert progress_bar(0) == "░░░░░░░░░░ ۰٪"
     assert progress_bar(20) == "▓▓░░░░░░░░ ۲۰٪"
     assert progress_bar(50) == "▓▓▓▓▓░░░░░ ۵۰٪"
+    assert progress_bar(60) == "▓▓▓▓▓▓░░░░ ۶۰٪"
     assert progress_bar(80) == "▓▓▓▓▓▓▓▓░░ ۸۰٪"
     assert progress_bar(100) == "▓▓▓▓▓▓▓▓▓▓ ۱۰۰٪"
 
@@ -62,18 +64,18 @@ def test_progress_bar_stages(flow, stub_connector) -> None:
 
     stages = stages_of(stub_connector)
     assert "📥 فایل دریافت شد: a.txt" in stages[0]
-    assert "در حال دریافت فایل" in stages[0]
-    assert progress_bar(20) in stages[0]
-    # 50 % — the Persian name of the running tool, not a bare id.
-    assert progress_bar(50) in stages[1]
-    assert "تبدیل" in stages[1]
-    # 80 % — the result is on its way back.
-    assert progress_bar(80) in stages[2]
-    assert "آپلود" in stages[2]
-    # 100 % — completion carries the elapsed time.
-    assert "✅ انجام شد در" in stages[3]
-    assert progress_bar(100) in stages[3]
-    assert "فایل نتیجه ارسال شد" in stages[3]
+    assert "در حال دانلود از تلگرام" in stages[0]
+    # The download starts empty and is closed at 100 % before the tool runs.
+    assert progress_bar(0) in stages[0]
+    assert any(progress_bar(100) in s for s in stages[1:3])
+    # ⚙️ the Persian name of the running tool, on an animated bar.
+    assert any("تبدیل" in s and "در حال اجرا" in s for s in stages)
+    # ⬆️ the upload estimate is a percentage again.
+    assert any(progress_bar(60) in s and "آپلود" in s for s in stages)
+    # ✅ completion is a headline with the elapsed time — and never a bar.
+    done = next(m for m in sent if "✅ انجام شد در" in m)
+    assert progress_bar(100) not in done, "the final line must not show a bar"
+    assert "فایل نتیجه ارسال شد" in done
     # "done" must never precede the delivery it announces.
     upload_index = next(i for i, m in enumerate(sent) if m.startswith("[file]"))
     done_index = next(i for i, m in enumerate(sent) if "✅ انجام شد در" in m)
@@ -120,11 +122,13 @@ def test_extract_long_text_is_uploaded_as_a_file(flow, stub_connector) -> None:
     uploads = [m for m in sent if m.startswith("[file]")]
     assert uploads, "the full text was never delivered"
     assert uploads[0].endswith(".txt")
-    assert any("فایل TXT" in e for e in stub_connector.edits)
+    # A file result retires the status line: the closing sentence is sent as
+    # its own message, carrying the follow-up buttons.
+    assert any("فایل TXT" in m for m in stub_connector.messages)
 
 
 def test_convert_flow(flow, stub_connector) -> None:
-    """convert → the converted file is uploaded after the 80 % stage."""
+    """convert → the converted file is uploaded after the upload stage."""
     handler, sent = flow
     handler.handle_command("1", "2", "/convert pdf")
     with patch(
@@ -136,7 +140,7 @@ def test_convert_flow(flow, stub_connector) -> None:
     assert any(m.startswith("[file]") for m in sent), "converted file was not uploaded"
     stages = stages_of(stub_connector)
     assert any("آپلود" in stage for stage in stages)
-    assert "✅ انجام شد" in stages[-1]
+    assert any("✅ انجام شد" in m for m in sent)
 
 
 def test_ocr_flow(flow, stub_connector) -> None:
@@ -321,8 +325,9 @@ def test_merge_flow_walks_every_stage(flow, stub_connector) -> None:
     handler.handle_command("1", "2", "/merge")
 
     stages = stages_of(stub_connector)
-    assert progress_bar(20) in stages[0]
-    assert any(progress_bar(50) in s and "ادغام" in s for s in stages)
-    assert any(progress_bar(80) in s for s in stages)
-    assert "✅ انجام شد در" in stages[-1] and progress_bar(100) in stages[-1]
+    assert progress_bar(0) in stages[0]
+    assert any("ادغام" in s and "در حال اجرا" in s for s in stages)
+    assert any(progress_bar(60) in s for s in stages)
+    done = next(m for m in sent if "✅ انجام شد در" in m)
+    assert progress_bar(100) not in done, "the final line must not show a bar"
     assert any(m.startswith("[file]") for m in sent), "merged PDF was not delivered"

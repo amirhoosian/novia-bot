@@ -33,6 +33,10 @@ class _StubConnector:
         self.markups: list[dict | None] = []
         #: Keyboard of each in-place edit (same order as ``edits``).
         self.edit_markups: list[dict | None] = []
+        #: Ids of the messages the bot deleted (a retired progress line).
+        self.deletes: list[str] = []
+        #: Keyboard-only edits (a pressed button being stripped).
+        self.markup_edits: list[dict] = []
 
     def keyboard_after(self, needle: str) -> dict | None:
         """Inline keyboard attached to the message/edit carrying ``needle``.
@@ -57,6 +61,18 @@ class _StubConnector:
         self.edits.clear()
         self.markups.clear()
         self.edit_markups.clear()
+        self.deletes.clear()
+        self.markup_edits.clear()
+
+    def delete_message(self, chat_id, message_id):
+        """Record the deletion (the message itself stays in the log)."""
+        self.deletes.append(str(message_id))
+        return {"ok": True}
+
+    def edit_message_reply_markup(self, chat_id, message_id, markup):
+        """Record a keyboard-only edit (buttons stripped after a press)."""
+        self.markup_edits.append(markup)
+        return {"message_id": message_id}
 
     def send_message(self, chat_id: str, text: str) -> dict:
         self.messages.append(text)

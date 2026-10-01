@@ -166,6 +166,27 @@ def show_screen(
     )
 
 
+def clear_inline_buttons(platform: str, chat_id: str, message_id: str) -> None:
+    """Strip the glass keyboard off a message whose buttons were just used.
+
+    Pressing a tool button starts a new state, so the keyboard of the message
+    that started it must not stay behind offering the same buttons again.
+
+    Args:
+        platform: Platform name.
+        chat_id: Chat the message lives in.
+        message_id: Id of the message to strip; empty or non-numeric is a no-op.
+    """
+    if not message_id or not str(message_id).isdigit():
+        return
+    try:
+        _connector(platform).edit_message_reply_markup(
+            chat_id, int(message_id), {"inline_keyboard": []}
+        )
+    except Exception:  # pragma: no cover - a stale keyboard is cosmetic
+        logger.debug("Could not clear the inline keyboard", exc_info=True)
+
+
 def handle_nav_callback(
     *,
     platform: str,
@@ -210,8 +231,13 @@ def handle_act_callback(
     callback_query_id: str,
     user_id: str,
     chat_id: str,
+    message_id: str = "",
 ) -> None:
     """Handle a pressed action button by running the matching command.
+
+    The keyboard of the pressed message is removed first: the button starts a
+    new state, and a keyboard left behind would offer actions the chat has
+    already moved past.
 
     Args:
         platform: Platform name.
@@ -219,6 +245,7 @@ def handle_act_callback(
         callback_query_id: Id used to acknowledge the press.
         user_id: Id of the user who pressed.
         chat_id: Chat the button belongs to.
+        message_id: Message carrying the pressed button, when known.
     """
     action = callback_data[len(ACT_PREFIX) :]
     from .commands import get_command_handler
@@ -240,6 +267,7 @@ def handle_act_callback(
     if command is None:
         handler.send_message(target, "این دکمه هنوز فعال نشده است.")
         return
+    clear_inline_buttons(platform, target, message_id)
     try:
         handler.handle_command(target, user_id, command)
     except Exception:  # pragma: no cover
@@ -287,6 +315,7 @@ register()
 
 __all__ = [
     "ACTION_COMMANDS",
+    "clear_inline_buttons",
     "handle_act_callback",
     "handle_nav_callback",
     "register",

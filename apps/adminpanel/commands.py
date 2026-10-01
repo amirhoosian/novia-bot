@@ -7,6 +7,7 @@ the command layer in ``apps/bridge`` thin.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from apps.core.permissions import is_main_admin, main_admin_id
@@ -97,7 +98,13 @@ def handle_admin_menu_text(handler: CommandHandler, chat_id: str, user_id: str, 
     section = ADMIN_SECTIONS.get(key)
     if section is None:
         return True
-    handler.send_message(chat_id, section(chat_id, user_id, key))
+    result = section(chat_id, user_id, key)
+    if isinstance(result, tuple):
+        # The section brings its own glass buttons (the ticket list does).
+        text, markup = result
+        handler.send_screen(chat_id, text, None, markup=markup)
+    else:
+        handler.send_message(chat_id, result)
     return True
 
 
@@ -190,7 +197,14 @@ def _section_settings(chat_id: str, _user_id: str, _key: str) -> str:
     return "⚙️ تنظیمات و وضعیت سرویس‌ها\n\n" + "\n".join(status_lines())
 
 
-ADMIN_SECTIONS = {
+def _section_tickets(_chat_id: str, _user_id: str, _key: str) -> tuple[str, dict]:
+    """Counts plus the open tickets, each with a button to open it."""
+    from apps.support.commands import admin_tickets_panel
+
+    return admin_tickets_panel()
+
+
+ADMIN_SECTIONS: dict[str, Callable[..., str | tuple[str, dict]]] = {
     "stats": _section_stats,
     "users": _section_users,
     "wallet": _section_wallet,
@@ -200,6 +214,7 @@ ADMIN_SECTIONS = {
     "admins": _section_admins,
     "broadcast": _section_broadcast,
     "settings": _section_settings,
+    "tickets": _section_tickets,
 }
 
 

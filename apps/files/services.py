@@ -29,6 +29,26 @@ class FileToolError(Exception):
 #: early with a friendly message instead of dying mid-request.
 MAX_FILE_SIZE = 20 * 1024 * 1024
 
+
+def uploads_dir() -> Path:
+    """Directory where downloads are parked until the cleanup removes them.
+
+    ``MEDIA_ROOT/uploads`` when ``MEDIA_ROOT`` is configured, ``media/uploads``
+    under the project root otherwise — Django's own default for ``MEDIA_ROOT``
+    is an empty string, which would resolve against the current directory.
+
+    Returns:
+        The directory, created when it did not exist yet.
+    """
+    from django.conf import settings
+
+    root = str(getattr(settings, "MEDIA_ROOT", "") or "").strip()
+    base = Path(root) if root else Path(settings.BASE_DIR) / "media"
+    path = base / "uploads"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 #: Friendly Persian labels for file sizes.
 _UNITS = ("بایت", "کیلوبایت", "مگابایت", "گیگابایت")
 

@@ -51,6 +51,9 @@ DEFAULT_FLAGS: dict[str, bool] = {
     "PAYMENTS": True,  # Bale Wallet invoices (Bale wallet is the only method)
     "ADMIN_PANEL": True,  # in-bot admin panel with approvals
     "FILES": True,  # offline file features (no AI required)
+    "SUPPORT": True,  # support tickets (user <-> admin) + ticket list
+    "FILE_CLEANUP": True,  # auto-delete temporary uploads after 3 hours
+    "REALTIME_PROGRESS": True,  # live download % / animated processing / upload %
 }
 
 

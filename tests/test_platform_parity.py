@@ -39,6 +39,8 @@ class Outbox:
         self.keyboards: list[list[list[str]]] = []
         self.uploads: list[str] = []
         self.keys: list[str] = []
+        #: Ids of the messages the bot deleted (a retired progress line).
+        self.deletes: list[str] = []
 
     def send_message(self, chat_id, text):
         self.messages.append(text)
@@ -73,6 +75,10 @@ class Outbox:
 
     def edit_message_reply_markup(self, chat_id, message_id, markup):
         return {"message_id": message_id}
+
+    def delete_message(self, chat_id, message_id):
+        self.deletes.append(str(message_id))
+        return {"ok": True}
 
     def answer_callback_query(self, callback_query_id, text=""):
         self.callbacks.append(text)
@@ -331,7 +337,8 @@ class TestFileParity:
                 return_value=("سلام دنیا".encode(), "a.txt", "text/plain"),
             ):
                 handle_document(handler, "1", "2", {"file_id": "f1"})
-            joined = " ".join(box.messages)
+            # The progress message *becomes* the answer (edited in place).
+            joined = " ".join([*box.messages, *box.edits])
             assert "استخراج شد" in joined, f"extract failed on {platform}"
             assert box.edits, f"no progress updates on {platform}"
             PendingActionStore._store.clear()
@@ -349,7 +356,9 @@ class TestFileParity:
         # The command replies first, then a status message that is edited.
         assert any(m.startswith("⏳") for m in box.messages), "no status message sent"
         assert len(box.edits) >= 1, "status was never edited in place"
-        assert box.edits[0].startswith("⏱️"), "first edit should be a progress update"
+        # First the download closes at 100 %, then the tool's own stage line.
+        assert box.edits[0].startswith("⏳"), "first edit should close the download"
+        assert any(e.startswith("⏱️") for e in box.edits), "no tool stage shown"
         PendingActionStore._store.clear()
 
     def test_binary_result_is_uploaded(self, box) -> None:

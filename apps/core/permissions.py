@@ -33,6 +33,7 @@ ALL_PERMISSIONS: tuple[str, ...] = (
     "admins",
     "broadcast",
     "settings",
+    "tickets",
 )
 
 

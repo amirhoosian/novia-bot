@@ -36,6 +36,10 @@ class PlatformConnector:
         """Acknowledge an inline-button press so the client stops its spinner."""
         raise NotImplementedError
 
+    def delete_message(self, chat_id: str, message_id: int) -> dict:
+        """Delete a message (used to retire a status message)."""
+        raise NotImplementedError
+
     # Common HTTP helper methods
 
     def _validate_json_response(self, response_json: dict, expected_ok_key: str = "ok") -> dict:

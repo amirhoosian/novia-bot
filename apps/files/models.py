@@ -78,3 +78,44 @@ class ProcessedFile(models.Model):
 
     def __str__(self) -> str:
         return f"{self.command}:{self.file_hash[:12]}"
+
+
+class TempFile(models.Model):
+    """A download parked on disk until the 3-hour cleanup removes it.
+
+    The bytes are copied out of memory so a run can be cleaned up
+    deterministically: whatever happens — success or failure, crash or
+    restart — the file must leave the disk within
+    :data:`TEMP_TTL_HOURS`. The row is created when the
+    upload lands and closed (``processed`` / ``error``) once the tool produced
+    its result.
+
+    Attributes:
+        path: Path of the parked copy under ``media/uploads/``.
+        user_id: Owner id.
+        platform: Platform the download came from.
+        created_at: When the bytes landed.
+        processed: Whether a result was produced from them.
+        error: Failure text when the run failed (empty otherwise).
+    """
+
+    path = models.CharField(max_length=500)
+    user_id = models.CharField(max_length=191, db_index=True)
+    platform = models.CharField(max_length=50, default="telegram", db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    processed = models.BooleanField(default=False)
+    error = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        db_table = "temp_files"
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        name = self.path.rsplit("/", 1)[-1]
+        state = "error" if self.error else ("done" if self.processed else "pending")
+        return f"{name} ({state})"
+
+
+#: Hours a parked upload may stay on disk before ``cleanup_temp_files``
+#: deletes it — success or failure, the file always leaves the disk.
+TEMP_TTL_HOURS = 3

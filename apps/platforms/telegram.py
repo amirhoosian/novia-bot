@@ -212,11 +212,19 @@ class TelegramConnector(PlatformConnector):
 
     # --- files -------------------------------------------------------------
 
-    def download_file(self, file_ref: str) -> PlatformFile:
+    #: Chunk size used while streaming a download (64 KB).
+    STREAM_CHUNK = 64 * 1024
+
+    def download_file(self, file_ref: str, progress_cb=None) -> PlatformFile:
         """Download a file previously sent to the bot.
 
         Args:
             file_ref: Telegram ``file_id``.
+            progress_cb: Optional ``(percent, received, total)`` callback. When
+                it is given, the body is streamed in 64 KB chunks and the
+                callback fires whenever the download crosses a 10 % boundary —
+                that is what the live ⬇️ progress bar is built on. Without a
+                callback the body is read in one go.
 
         Returns:
             The downloaded :class:`PlatformFile`.
@@ -228,14 +236,51 @@ class TelegramConnector(PlatformConnector):
         file_path = result.get("file_path")
         if not file_path:
             raise PlatformConnectorError("Telegram getFile returned no file_path.")
-        response = requests.get(f"{self.file_api_url}/{file_path}", timeout=self.timeout_seconds)
-        response.raise_for_status()
+        url = f"{self.file_api_url}/{file_path}"
+        if progress_cb is None:
+            response = requests.get(url, timeout=self.timeout_seconds)
+            response.raise_for_status()
+            content = response.content
+        else:
+            content, response = self._stream(url, progress_cb)
         filename = self._extract_filename(file_ref, file_path=file_path)
         return PlatformFile(
-            content=response.content,
+            content=content,
             filename=filename,
             mime_type=self._get_mime_type_from_response(response),
         )
+
+    def _stream(self, url: str, progress_cb) -> tuple[bytes, requests.Response]:
+        """Read a URL chunk by chunk, reporting every 10 % of the download.
+
+        Args:
+            url: Direct file URL returned by ``getFile``.
+            progress_cb: ``(percent, received, total)`` reporter.
+
+        Returns:
+            ``(body, the streaming response it came from)``.
+        """
+        response = requests.get(url, timeout=self.timeout_seconds, stream=True)
+        response.raise_for_status()
+        total = int(response.headers.get("Content-Length") or 0)
+        buffer = bytearray()
+        received = 0
+        bucket = -1
+        for chunk in response.iter_content(chunk_size=self.STREAM_CHUNK):
+            if not chunk:
+                continue
+            buffer.extend(chunk)
+            received += len(chunk)
+            if not total:
+                continue
+            percent = min(100, int(received * 100 / total))
+            if percent // 10 != bucket:
+                bucket = percent // 10
+                progress_cb(percent, received, total)
+        if bucket < 10:
+            # Finish the bar (also the only update when the size is unknown).
+            progress_cb(100, received, total or received)
+        return bytes(buffer), response
 
     def upload_file(self, file: PlatformFile, target_chat_ref: str, caption: str = "") -> dict:
         """Send a document to a chat.
@@ -493,6 +538,22 @@ class TelegramConnector(PlatformConnector):
             "editMessageReplyMarkup",
             {"chat_id": chat_id, "message_id": message_id, "reply_markup": markup},
         )
+
+    def delete_message(self, chat_id: str, message_id: int) -> dict:
+        """Delete a message outright.
+
+        Used when a status message has been replaced by real content (the
+        progress message once a file result arrives): leaving it behind would
+        put an orphan line above the file.
+
+        Args:
+            chat_id: Chat the message lives in.
+            message_id: Id of the message to delete.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        return self._post("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
 
     def answer_callback_query(self, callback_query_id: str, text: str = "") -> dict:
         """Acknowledge an inline button press.

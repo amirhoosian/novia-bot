@@ -15,6 +15,7 @@ MENU_LABELS: dict[str, str] = {
     "admins": "🛡 ادمین",
     "broadcast": "📣 پیام",
     "settings": "⚙️ تنظیمات",
+    "tickets": "📩 تیکت‌ها",
 }
 
 #: Order the buttons appear in the main admin menu.
@@ -28,6 +29,7 @@ MENU_ORDER: tuple[str, ...] = (
     "admins",
     "broadcast",
     "settings",
+    "tickets",
 )
 
 

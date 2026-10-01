@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from django.utils import timezone
 
+from config.feature_flags import FEATURE_FLAGS
+
 from .cache import file_digest
 from .cache import get as cache_get
 from .cache import store as cache_store
@@ -189,12 +191,38 @@ class PendingActionStore:
         return cls._merge.pop((platform, str(user_id)), [])
 
 
-def _download(handler: CommandHandler, file_ref: str) -> tuple[bytes, str, str]:
+def _supports_progress(connector) -> bool:
+    """Whether the connector can stream download percentages.
+
+    Args:
+        connector: The platform connector in use.
+
+    Returns:
+        ``True`` when ``download_file`` accepts a ``progress_cb`` argument.
+    """
+    import inspect
+
+    try:
+        return "progress_cb" in inspect.signature(connector.download_file).parameters
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return False
+
+
+def _download(
+    handler: CommandHandler,
+    file_ref: str,
+    progress: Progress | None = None,
+) -> tuple[bytes, str, str]:
     """Download an uploaded file through the platform connector.
+
+    When the connector supports it and a status message is attached, the body
+    is streamed and every 10 % of it is pushed to the progress message — that
+    is the live ⬇️ percentage.
 
     Args:
         handler: Command handler (provides the platform name).
         file_ref: Platform file reference.
+        progress: Status message to report the download on, when available.
 
     Returns:
         ``(bytes, filename, mime_type)``.
@@ -204,11 +232,90 @@ def _download(handler: CommandHandler, file_ref: str) -> tuple[bytes, str, str]:
     """
     from apps.platforms.registry import get_connector
 
+    progress_cb = None
+    if progress is not None and FEATURE_FLAGS["REALTIME_PROGRESS"]:
+        progress_cb = lambda percent, received, total: progress.download_progress(  # noqa: E731
+            percent, received, total
+        )
     try:
-        platform_file = get_connector(handler.platform_name).download_file(file_ref)
+        connector = get_connector(handler.platform_name)
+        if progress_cb is not None and _supports_progress(connector):
+            # The streaming overload is a connector extra the base class does
+            # not declare; ``_supports_progress`` verified it is there.
+            platform_file = connector.download_file(
+                file_ref, progress_cb=progress_cb  # type: ignore[call-arg]
+            )
+        else:
+            platform_file = connector.download_file(file_ref)
     except Exception as exc:
         raise FileToolError(f"دریافت فایل ممکن نشد: {exc}") from exc
     return platform_file.content, platform_file.filename, platform_file.mime_type
+
+
+def _safe_upload_name(name: str) -> str:
+    """Strip everything but letters, digits, dots and dashes from a filename.
+
+    Args:
+        name: The original (possibly hostile) file name.
+
+    Returns:
+        A name that cannot escape ``media/uploads/``.
+    """
+    import re
+
+    cleaned = re.sub(r"[^\w.\-]+", "_", name or "file", flags=re.UNICODE).strip("._")
+    return (cleaned or "file")[:120]
+
+
+def _track_temp(handler: CommandHandler, user_id: str, name: str, data: bytes):
+    """Park the download on disk and remember it for the 3-hour cleanup.
+
+    Args:
+        handler: Command handler (provides the platform name).
+        user_id: Owner of the upload.
+        name: Original file name.
+        data: The downloaded bytes.
+
+    Returns:
+        The :class:`apps.files.models.TempFile` row, or ``None`` when cleanup
+        is switched off or writing failed (a copy of the file is a
+        convenience, never a reason to fail the run).
+    """
+    if not FEATURE_FLAGS["FILE_CLEANUP"]:
+        return None
+    try:
+        from uuid import uuid4
+
+        from .models import TempFile
+        from .services import uploads_dir
+
+        path = uploads_dir() / f"{uuid4().hex[:10]}_{_safe_upload_name(name)}"
+        path.write_bytes(data)
+        return TempFile.objects.create(
+            path=str(path),
+            user_id=str(user_id),
+            platform=handler.platform_name,
+        )
+    except Exception:  # pragma: no cover - disk full, read-only volume, ...
+        logger.debug("Could not park the download for cleanup", exc_info=True)
+        return None
+
+
+def _finish_temp(row, error: str = "") -> None:
+    """Close a temporary-file row once its run produced a result.
+
+    Args:
+        row: The row returned by :func:`_track_temp`, or ``None``.
+        error: Error text when the run failed; empty marks it processed.
+    """
+    if row is None:
+        return
+    try:
+        row.error = (error or "")[:255]
+        row.processed = not error
+        row.save(update_fields=["processed", "error"])
+    except Exception:  # pragma: no cover - the row is cleaned up regardless
+        logger.debug("Could not close the temporary-file row", exc_info=True)
 
 
 def _prompt(
@@ -235,16 +342,18 @@ def _prompt(
 
 
 def _ask(handler: CommandHandler, chat_id: str, text: str) -> None:
-    """Send a prompt that waits for the user, with a way back on the glass row.
+    """Send the prompt that waits for the user's file or text — bare.
+
+    Deliberately **no** inline buttons: the hard keyboard at the bottom of the
+    chat already carries the way back, and a glass row here would outlive the
+    state it belongs to the moment the user sends the file.
 
     Args:
         handler: Command handler.
         chat_id: Chat id.
         text: Prompt text.
     """
-    from apps.bridge import keyboards as kb
-
-    _prompt(handler, chat_id, text, markup=kb.file_prompt_ikb())
+    handler.send_message(chat_id, text)
 
 
 @dataclass(frozen=True)
@@ -612,12 +721,17 @@ def _run_stored(
     )
     progress.start(filename=stored.filename, size=stored.size)
     try:
-        data, downloaded_name, downloaded_mime = _download(handler, stored.file_ref)
+        data, downloaded_name, downloaded_mime = _download(
+            handler, stored.file_ref, progress=progress
+        )
     except FileToolError as exc:
         progress.fail(str(exc))
         return
+    # Stage 1 is over: close the bar at 100 % (live streams already did).
+    progress.download_finished()
     # Only now is the file really consumed: a failed download keeps it stored.
     PendingActionStore.pop(handler.platform_name, user_id)
+    temp = _track_temp(handler, user_id, stored.filename or downloaded_name or "file", data)
     _process(
         handler,
         chat_id,
@@ -629,6 +743,7 @@ def _run_stored(
         mime_type=stored.mime_type or downloaded_mime or "application/octet-stream",
         data=data,
         progress=progress,
+        temp=temp,
     )
 
 
@@ -801,15 +916,18 @@ def handle_document(
     )
     progress.start(filename=declared_name, size=declared)
     try:
-        data, downloaded_name, downloaded_mime = _download(handler, file_ref)
+        data, downloaded_name, downloaded_mime = _download(handler, file_ref, progress=progress)
     except FileToolError as exc:
         progress.fail(str(exc))
         return True
+    # Stage 1 is over: close the bar at 100 % (live streams already did).
+    progress.download_finished()
 
     # The platform's own name is authoritative: the download path often carries
     # no extension at all, and every tool dispatches on the name and mime type.
     name = declared_name or downloaded_name or "file"
     mime_type = declared_mime or downloaded_mime or "application/octet-stream"
+    temp = _track_temp(handler, user_id, name, data)
 
     pending = (
         PendingActionStore.get(handler.platform_name, user_id)
@@ -844,6 +962,7 @@ def handle_document(
         mime_type=mime_type,
         data=data,
         progress=progress,
+        temp=temp,
     )
     return True
 
@@ -997,6 +1116,7 @@ def _process(
     mime_type: str,
     data: bytes,
     progress: Progress,
+    temp=None,
 ) -> bool:
     """Run one tool on an already downloaded file and deliver the result.
 
@@ -1014,16 +1134,17 @@ def _process(
         mime_type: Source mime type.
         data: The downloaded bytes.
         progress: Status message to walk through the four stages.
+        temp: Temporary-file row to close (processed / error) once the run
+            produced its result — ``None`` when cleanup is switched off.
 
     Returns:
         ``True`` when the run was handled (successfully or not).
     """
-    from apps.bridge import keyboards as kb
-
     progress.processing(_action_name(action))
     if action == FileAction.MERGE:
         progress.done("🧩 فایل برای ادغام ثبت شد")
         _handle_merge(handler, chat_id, user_id, name, data)
+        _finish_temp(temp)
         return True
 
     digest = file_digest(data)
@@ -1035,12 +1156,6 @@ def _process(
     )
     if cached is not None:
         progress.cached()
-        _replay(
-            handler,
-            chat_id,
-            cached,
-            filename=name,
-        )
         # A replay is still an operation on this file: recording it is what
         # stops the receipt from serving the same upload to the next command.
         saved = _record(
@@ -1059,10 +1174,17 @@ def _process(
             if saved is not None
             else _handle_for(handler.platform_name, user_id, file_ref)
         )
-        progress.done(
-            "⚡ از حافظه موقت خوانده شد",
-            markup=kb.after_result_ikb(action, handle),
+        _deliver(
+            handler,
+            chat_id,
+            progress,
+            action=action,
+            handle=handle,
+            result=cached.to_result(),
+            name=name,
+            note="⚡ از حافظه موقت خوانده شد",
         )
+        _finish_temp(temp)
         return True
 
     try:
@@ -1070,10 +1192,12 @@ def _process(
         result = run_file_action(action, data, name, argument)
     except FileToolError as exc:
         progress.fail(str(exc))
+        _finish_temp(temp, str(exc))
         return True
     except Exception as exc:  # pragma: no cover
         logger.exception("File action %s failed", action)
         progress.fail(f"خطا در پردازش فایل: {exc}")
+        _finish_temp(temp, str(exc))
         return True
 
     cache_store(
@@ -1100,23 +1224,80 @@ def _process(
         if saved is not None
         else _handle_for(handler.platform_name, user_id, file_ref)
     )
-    after = kb.after_result_ikb(action, handle)
+    _deliver(handler, chat_id, progress, action=action, handle=handle, result=result, name=name)
+    _finish_temp(temp)
+    return True
 
-    # Deliver first, then close the status line: "done" must never precede it.
+
+def _deliver(
+    handler: CommandHandler,
+    chat_id: str,
+    progress: Progress,
+    *,
+    action: str,
+    handle: str,
+    result: FileResult,
+    name: str,
+    note: str = "",
+) -> bool:
+    """Hand the result over and retire the status line.
+
+    Two shapes, and the message has to end up clean in both of them:
+
+    * **text** — the status message *becomes* the answer (edited in place), so
+      the chat keeps one message with the follow-up buttons on it.
+    * **file** — the status message is **deleted** and the file is sent as a
+      new message, followed by the ``✅ انجام شد`` line carrying the buttons.
+      A lingering status line would only orphan above the file.
+
+    Args:
+        handler: Command handler.
+        chat_id: Chat id to answer in.
+        progress: Status message to walk through its last stages.
+        action: Action id that ran (enables ``🔁 دوباره``).
+        handle: Row id of the stored file the buttons point back to.
+        result: The tool result.
+        name: Source file name.
+        note: Optional extra line (used by the cache replay).
+
+    Returns:
+        ``True`` when something reached the user.
+    """
+    from apps.bridge import keyboards as kb
+
+    after = kb.after_result_ikb(action, handle)
+    # Deliver, then close the status line: "done" must never precede it.
     progress.uploading()
+
+    payload = None
     if result.data:
-        _send_binary(handler, chat_id, result, name)
-        progress.done("📄 فایل نتیجه ارسال شد", markup=after)
+        payload, delivered = result, "📄 فایل نتیجه ارسال شد"
+        if not payload.filename:
+            # A cached binary carries no name of its own.
+            payload.filename = f"cached_{name}"
     elif len(result.text) > MAX_INLINE_TEXT:
         # A long extraction would be cut mid-sentence: send it as a .txt file.
-        _send_binary(handler, chat_id, _as_text_file(result, name), name)
-        progress.done("📄 متن کامل به صورت فایل TXT ارسال شد", markup=after)
-    elif result.text:
-        handler.send_message(chat_id, f"{result.summary}\n\n{result.text}")
-        progress.done(result.summary or "✅ انجام شد.", markup=after)
+        payload, delivered = _as_text_file(result, name), "📄 متن کامل به صورت فایل TXT ارسال شد"
     else:
-        handler.send_message(chat_id, result.summary or "✅ انجام شد.")
-        progress.done(result.summary or "✅ انجام شد.", markup=after)
+        delivered = ""
+
+    closing = note or delivered
+    headline = progress.done_line()
+    if payload is not None:
+        removed = progress.delete()
+        _send_binary(handler, chat_id, payload, name)
+        body = f"{headline}\n{closing}"
+        if removed:
+            handler.send_screen(chat_id, body, kb.HOME, markup=after)
+        else:  # the status message survived: it becomes the closing line
+            progress.finish(body, after)
+        return True
+
+    body = f"{headline}\n{closing}\n" if closing else f"{headline}\n"
+    body += (
+        f"{result.summary}\n\n{result.text}" if result.text else (result.summary or "✅ انجام شد.")
+    )
+    progress.finish(body, after)
     return True
 
 
@@ -1141,38 +1322,17 @@ def _as_text_file(result: FileResult, original_name: str) -> FileResult:
     )
 
 
-def _replay(handler, chat_id, cached, filename: str = "") -> None:
-    """Send a cached result to the user.
-
-    Args:
-        handler: Command handler.
-        chat_id: Target chat.
-        cached: The :class:`apps.files.cache.CacheEntry` to replay.
-        filename: Original file name (fallback name for cached binaries).
-    """
-    if cached.data:
-        result = cached.to_result()
-        if not result.filename:
-            result.filename = f"cached_{filename}"
-        _send_binary(handler, chat_id, result, filename)
-        return
-    body = cached.text or cached.summary
-    if not body:
-        return
-    if len(body) > MAX_INLINE_TEXT:
-        # Same rule as the first run: the full answer goes out as a file.
-        _send_binary(handler, chat_id, _as_text_file(cached.to_result(), filename), filename)
-        return
-    handler.send_message(chat_id, f"⚡ {cached.summary}\n\n{body}")
-
-
 def _send_binary(
     handler: CommandHandler,
     chat_id: str,
     result,
     original_name: str,
 ) -> None:
-    """Upload a binary result back to the user."""
+    """Upload a binary result back to the user.
+
+    The summary rides along as the file's caption, so no separate text line is
+    needed: the closing message sent by :func:`_deliver` is the only one.
+    """
     from apps.platforms.base import PlatformFile
     from apps.platforms.registry import get_connector
 
@@ -1189,8 +1349,6 @@ def _send_binary(
     except Exception:
         logger.exception("Could not upload result file")
         handler.send_message(chat_id, "⚠️ ارسال فایل خروجی ممکن نشد.")
-        return
-    handler.send_message(chat_id, result.summary or "✅ فایل آماده شد.")
 
 
 def _handle_merge(
@@ -1235,7 +1393,6 @@ def handle_merge_finalize(handler: CommandHandler, chat_id: str, user_id: str, _
         progress.fail(str(exc))
         return
 
-    progress.uploading()
     save_result(
         user_id=user_id,
         platform=handler.platform_name,
@@ -1246,7 +1403,13 @@ def handle_merge_finalize(handler: CommandHandler, chat_id: str, user_id: str, _
         action=FileAction.MERGE,
         result=result,
     )
-    from apps.bridge import keyboards as kb
-
-    _send_binary(handler, chat_id, result, "merged.pdf")
-    progress.done("📄 فایل ادغام‌شده ارسال شد", markup=kb.after_result_ikb(str(FileAction.MERGE)))
+    _deliver(
+        handler,
+        chat_id,
+        progress,
+        action=str(FileAction.MERGE),
+        handle="",
+        result=result,
+        name="merged.pdf",
+        note="📄 فایل ادغام‌شده ارسال شد",
+    )

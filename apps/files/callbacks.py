@@ -21,6 +21,7 @@ import logging
 
 from apps.bridge import keyboards as kb
 from apps.bridge.callbacks import register_callback
+from apps.bridge.nav import clear_inline_buttons
 
 from .models import FileAction
 
@@ -118,13 +119,28 @@ def handle_filetool_callback(
     stored = _resolve(platform, user_id, ref)
 
     if action == PICKER_ACTION or action not in FileAction.values:
+        # The picker re-renders in place: its own keyboard is the new state.
         _show_picker(handler, platform, target, stored, ref, message_id)
         return
+
+    # A tool was chosen: the buttons that offered it are history now, and a
+    # second press must not bring them back over whatever comes next.
+    clear_inline_buttons(platform, target, message_id)
+
     if stored is None:
-        handler.send_message(
-            target,
-            "⏳ این فایل دیگر در دسترس نیست — دوباره آن را بفرستید.",
+        from .commands import PendingActionStore, _ask, _file_hint
+
+        # The stored file expired — but the *choice* did not: arm the tool so
+        # the next upload runs it instead of asking all over again.
+        PendingActionStore.set(
+            platform,
+            user_id,
+            action,
+            "",
+            PendingActionStore.STAGE_READY,
+            chat_id=target,
         )
+        _ask(handler, target, _file_hint(action))
         return
     from .commands import _run_stored
 

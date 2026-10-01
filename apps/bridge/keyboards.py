@@ -64,6 +64,35 @@ def back_home() -> list[tuple[str, str]]:
     return [nav_button("🏠 منوی اصلی", HOME)]
 
 
+#: The always-visible hard (reply) keyboard — the main menu at the bottom of
+#: the chat. Sent once on ``/start``; Telegram keeps it because the connector
+#: marks it ``is_persistent``. Row order and labels are the product spec, so
+#: :func:`apps.bridge.menu.handle_main_menu_text` must know every label here.
+MENU_KEYBOARD: list[list[str]] = [
+    ["📚 خدمات دانشجویی", "🤖 هوش مصنوعی"],
+    ["💎 اشتراک من", "💰 کیف پول"],
+    ["👤 حساب کاربری", "📩 پشتیبانی"],
+    ["📋 تیکت‌های من", "ℹ️ راهنما"],
+]
+
+#: Text sent together with :data:`MENU_KEYBOARD` (one line explains why the
+#: hard keys are there; the rest introduces the two new sections).
+MENU_INTRO = (
+    "👇 دکمه‌های زیر همیشه در پایین صفحه در دسترس شما هستند:\n"
+    "📩 پشتیبانی — پیام مستقیم به ادمین\n"
+    "📋 تیکت‌های من — پیگیری پاسخ‌ها"
+)
+
+
+def menu_labels() -> list[str]:
+    """Every label of the hard main menu (flat order).
+
+    Returns:
+        The Persian button labels the user can tap.
+    """
+    return [label for row in MENU_KEYBOARD for label in row]
+
+
 def main_menu_ikb() -> dict:
     """Main menu shown after /start and on the home screen.
 

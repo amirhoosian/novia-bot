@@ -85,7 +85,7 @@ class TestFileCommands:
 
         with patch("apps.files.commands._download", return_value=(b"hi", "a.txt", "text/plain")):
             assert handle_document(handler, "1", "2", {"file_id": "f1"}) is True
-        assert "در حال دریافت فایل" in sent[0]
+        assert "در حال دانلود از تلگرام" in sent[0]
         assert "دریافت شد" in " ".join(sent)
         assert UploadedFile.objects.filter(user_id="2").count() == 1
 
