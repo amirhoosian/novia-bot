@@ -295,7 +295,7 @@ def _looks_like_text(data: bytes) -> bool:
     return True
 
 
-@api_view(["GET"])
+@api_view(["GET", "POST"])
 @permission_classes([permissions.AllowAny])
 def webapp_wallet(request):
     """Wallet balance, plans and transaction history for the signed-in user."""
@@ -306,7 +306,7 @@ def webapp_wallet(request):
     return Response({"ok": True, **svc.wallet(user_id=user_id, platform=PLATFORM)})
 
 
-@api_view(["GET"])
+@api_view(["GET", "POST"])
 @permission_classes([permissions.AllowAny])
 def webapp_admin_overview(request):
     """Admin KPI dashboard (owner/admin only)."""

@@ -431,7 +431,7 @@
   }
 
   function loadAdmin() {
-    call(API.adminOverview).then(function (res) {
+    call(API.adminOverview, { method: "POST" }).then(function (res) {
       if (res.ok && res.data.ok) { renderAdminData(res.data); }
       else { toast(res.data.error || "دسترسی ندارید", "err"); }
     });
