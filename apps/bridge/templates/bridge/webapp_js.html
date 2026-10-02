@@ -706,7 +706,7 @@
   }
 
   function refreshState() {
-    return call(API.state).then(function (res) {
+    return call(API.state, { method: "POST" }).then(function (res) {
       if (!res.ok || !res.data.ok) { return; }
       S.dashboard = res.data.dashboard;
       S.wallet = res.data.wallet;

@@ -140,17 +140,27 @@ class WebAppVerifyView(APIView):
 
 
 class WebAppStateView(APIView):
-    """Bootstrap payload: dashboard + wallet + tool catalog in one call."""
+    """Bootstrap payload: dashboard + wallet + tool catalog in one call.
+
+    Accepts both GET (with ``init_data`` query param) and POST (with
+    ``init_data`` in JSON body) so the Mini App can use whichever transport
+    works through the reverse proxy.
+    """
 
     permission_classes = [permissions.AllowAny]
 
     def get(self, request, *args, **kwargs):
-        """Return the first-paint state for the signed-in user."""
+        return self._handle(request)
+
+    def post(self, request, *args, **kwargs):
+        return self._handle(request)
+
+    def _handle(self, request):
         try:
             user_id = _authenticate(request)
         except MiniAppError as exc:
             return Response({"ok": False, "error": str(exc)}, status=status.HTTP_403_FORBIDDEN)
-        return Response({"ok": True, **svc.state(user_id=user_id, platform="telegram")})
+        return Response({"ok": True, **svc.state(user_id=user_id, platform=PLATFORM)})
 
 
 class WebAppConvertView(APIView):
