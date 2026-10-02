@@ -2,7 +2,16 @@ from django.contrib import admin
 from django.urls import include, path
 
 from apps.bridge.views import health_check
-from apps.bridge.webapp_views import WebAppPageView, WebAppVerifyView
+from apps.bridge.webapp_views import (
+    WebAppConvertView,
+    WebAppPageView,
+    WebAppStateView,
+    WebAppVerifyView,
+    webapp_admin_overview,
+    webapp_ask,
+    webapp_set_role,
+    webapp_wallet,
+)
 from config.feature_flags import FEATURE_FLAGS
 
 urlpatterns = [
@@ -24,5 +33,27 @@ urlpatterns = [
     # Mini App URL to be a top-level https origin).
     path("webapp/", WebAppPageView.as_view(), name="webapp"),
     path("api/v1/webapp/verify/", WebAppVerifyView.as_view(), name="webapp-verify"),
+    # [DISABLED:WEBAPP] the Mini App's JSON API (dashboard, wallet, tools,
+    # admin). Re-enable: FEATURE_WEBAPP=true
+    *(
+        [
+            path("api/v1/webapp/state/", WebAppStateView.as_view(), name="webapp-state"),
+            path(
+                "api/v1/webapp/tools/convert/",
+                WebAppConvertView.as_view(),
+                name="webapp-tools-convert",
+            ),
+            path("api/v1/webapp/wallet/", webapp_wallet, name="webapp-wallet"),
+            path("api/v1/webapp/ask/", webapp_ask, name="webapp-ask"),
+            path(
+                "api/v1/webapp/admin/overview/",
+                webapp_admin_overview,
+                name="webapp-admin-overview",
+            ),
+            path("api/v1/webapp/admin/role/", webapp_set_role, name="webapp-admin-role"),
+        ]
+        if FEATURE_FLAGS["WEBAPP"]
+        else []
+    ),
     path("api/v1/bridge/", include("apps.bridge.urls")),
 ]

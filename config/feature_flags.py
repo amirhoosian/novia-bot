@@ -13,6 +13,7 @@ variable in ``.env``::
     FEATURE_TELEGRAM_RUBIKA=true
     FEATURE_FILE_LOG=true
     FEATURE_CUSTOM_USER=true
+    FEATURE_WEBAPP=true
 
 Disabled blocks in the codebase are tagged with ``# [DISABLED:FEATURE_NAME]``
 (see ``docs/DISABLED_FEATURES.md``). Never delete a disabled block.
@@ -54,6 +55,7 @@ DEFAULT_FLAGS: dict[str, bool] = {
     "SUPPORT": True,  # support tickets (user <-> admin) + ticket list
     "FILE_CLEANUP": True,  # auto-delete temporary uploads after 3 hours
     "REALTIME_PROGRESS": True,  # live download % / animated processing / upload %
+    "WEBAPP": True,  # Telegram Mini App pages + JSON API (tools, wallet, admin)
 }
 
 

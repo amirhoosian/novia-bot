@@ -129,10 +129,14 @@ def test_webapp_returns_html_not_json(client, admin_env):
     assert not body.startswith(b'"')
     assert b'"<!doctype html>' not in body
     assert b'\n<html lang="fa" dir="rtl">' in body
-    assert b"window.Telegram.WebApp.ready();" in body
-    assert b"window.Telegram.WebApp.expand();" in body
-    assert b"const initData = window.Telegram.WebApp.initData;" in body
-    assert b"fetch('/api/v1/webapp/verify/', {" in body
+    # The page still boots Telegram's WebApp and still takes its identity from
+    # Telegram: ``TG`` is the ``window.Telegram.WebApp`` handle (with a browser
+    # fallback stub), and every API call carries the signed initData.
+    assert b"TG.ready();" in body
+    assert b"TG.expand();" in body
+    assert b"TG.initData" in body
+    assert b'"X-Init-Data"' in body
+    assert b"/api/v1/webapp/" in body
     # The Mini App page is HTML; the verification API stays JSON.
     api = client.post(
         "/api/v1/webapp/verify/",

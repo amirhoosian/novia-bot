@@ -1,0 +1,733 @@
+<script>
+/* Mini App front-end.
+ *
+ * No framework: the app is five views and one modal, and a 40 KB dependency
+ * would cost more than it saves on a phone. State lives in one object, every
+ * view is a pure render() of that state, and the API layer always sends
+ * Telegram's initData so the server can re-verify it on every call.
+ */
+(function () {
+  "use strict";
+
+  var TG = (window.Telegram && window.Telegram.WebApp) || {};
+  if (typeof TG.ready !== "function") {
+    TG.ready = function () {};
+    TG.expand = function () {};
+    TG.initData = "";
+  }
+  TG.ready();
+  TG.expand();
+  if (TG.setHeaderColor) { TG.setHeaderColor("#0B0F17"); }
+  if (TG.setBackgroundColor) { TG.setBackgroundColor("#0B0F17"); }
+
+  var FALLBACK_BADGES = {
+    owner: "👑 مدیر اصلی", admin: "🛡️ ادمین",
+    premium: "⚡ کاربر ویژه", free: "👤 کاربر عادی"
+  };
+
+  var INIT = TG.initData || "";
+  var API = {
+    state: "/api/v1/webapp/state/",
+    convert: "/api/v1/webapp/tools/convert/",
+    wallet: "/api/v1/webapp/wallet/",
+    ask: "/api/v1/webapp/ask/",
+    adminOverview: "/api/v1/webapp/admin/overview/",
+    adminRole: "/api/v1/webapp/admin/role/"
+  };
+
+  var S = {
+    route: "home",
+    dashboard: null,
+    wallet: null,
+    tools: [],
+    category: "all",
+    modalTool: null,
+    selectedFile: null,
+    detected: "",
+    chat: []
+  };
+
+  // ---------------------------------------------------------------- utils
+  function el(id) { return document.getElementById(id); }
+
+  function esc(value) {
+    return String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+    });
+  }
+
+  var FA_DIGITS = ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"];
+
+  function fa(value) {
+    return String(value === null || value === undefined ? "" : value)
+      .replace(/\d/g, function (d) { return FA_DIGITS[+d]; })
+      .replace(/\B(?=(\d{3})+(?!\d))/g, "٬");
+  }
+
+  function size(bytes) {
+    if (bytes >= 1048576) { return fa((bytes / 1048576).toFixed(1)) + " مگابایت"; }
+    if (bytes >= 1024) { return fa(Math.round(bytes / 1024)) + " کیلوبایت"; }
+    return fa(bytes) + " بایت";
+  }
+
+  function when(iso) {
+    if (!iso) { return "—"; }
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) { return "—"; }
+    try {
+      return d.toLocaleDateString("fa-IR", { year: "numeric", month: "long", day: "numeric" });
+    } catch (err) { return d.toISOString().slice(0, 10); }
+  }
+
+  function toast(message, tone) {
+    var box = el("toast");
+    box.textContent = message;
+    box.style.color = tone === "err" ? "#FCA5A5" : (tone === "ok" ? "#86EFAC" : "#F9FAFB");
+    box.style.opacity = "1";
+    clearTimeout(box._t);
+    box._t = setTimeout(function () { box.style.opacity = "0"; }, 2600);
+  }
+
+  // ------------------------------------------------------------ api layer
+  function call(url, options) {
+    var opts = options || {};
+    var headers = { "X-Init-Data": INIT };
+    var body = opts.body;
+    if (body && !(body instanceof FormData)) {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify(body);
+    }
+    return fetch(url, { method: opts.method || "GET", headers: headers, body: body })
+      .then(function (response) {
+        return response.json().catch(function () { return {}; }).then(function (data) {
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      });
+  }
+
+  // ------------------------------------------------------- magic bytes
+  /* Magic bytes beat the extension: a .pdf that is really a JPG opens as a
+     JPG. Written with explicit \u escapes — raw control bytes inside an HTML
+     template are invisible and trivially corrupted by an editor. */
+  var MAGIC = {
+    "%PDF": { type: "pdf", label: "PDF", icon: "\u{1F4C4}" },
+    "PK\u0003\u0004": { type: "docx", label: "Word", icon: "\u{1F4C4}" },
+    "\u00FF\u00D8\u00FF": { type: "jpg", label: "JPEG", icon: "\u{1F5BC}" },
+    "\u0089PNG": { type: "png", label: "PNG", icon: "\u{1F5BC}" },
+    "GIF8": { type: "gif", label: "GIF", icon: "\u{1F5BC}" },
+    "BM": { type: "bmp", label: "BMP", icon: "\u{1F5BC}" }
+  };
+
+  function sniff(buffer) {
+    var bytes = new Uint8Array(buffer);
+    var head = "";
+    for (var i = 0; i < bytes.length && i < 4; i += 1) {
+      head += String.fromCharCode(bytes[i]);
+    }
+    var keys = Object.keys(MAGIC);
+    for (var k = 0; k < keys.length; k += 1) {
+      // Prefix, not equality: BMP is "BM" and JPEG is three bytes, so the
+      // 4-byte head never equals the signature — it only starts with it.
+      if (head.indexOf(keys[k]) === 0) { return MAGIC[keys[k]]; }
+    }
+    // RIFF is a container: only WEBP inside it is an image we can show.
+    if (head.indexOf("RIFF") === 0) { return { type: "webp", label: "WebP", icon: "\u{1F5BC}" }; }
+    return null;
+  }
+
+  function detect(file) {
+    // Magic bytes beat the extension: a .pdf that is really a JPG opens as a JPG.
+    return file.slice(0, 8).arrayBuffer().then(function (buffer) {
+      var found = sniff(buffer);
+      if (found) { return found; }
+      var name = (file.name || "").toLowerCase();
+      var ext = name.split(".").pop();
+      if (ext === "txt" || ext === "md" || ext === "csv") { return { type: "txt", label: "متن", icon: "📝" }; }
+      if (ext === "docx") { return { type: "docx", label: "Word", icon: "📄" }; }
+      if (ext === "pdf") { return { type: "pdf", label: "PDF", icon: "📄" }; }
+      return { type: "unknown", label: "نامشخص", icon: "❔" };
+    });
+  }
+
+  // ------------------------------------------------------------- helpers
+  /* Badges are injected by the server (see ROLE_BADGES); the literal below is
+     only a safety net so the shell still renders if that include is dropped. */
+  var BADGES = (function () {
+    try {
+      var node = document.getElementById("role-badges");
+      var parsed = JSON.parse(node ? node.textContent : "{}");
+      return parsed && parsed.free ? parsed : FALLBACK_BADGES;
+    } catch (err) { return FALLBACK_BADGES; }
+  })();
+
+  function badgeFor(name) { return BADGES[name] || BADGES.free; }
+
+  function role() {
+    return (S.dashboard && S.dashboard.role) || {
+      role: "free", badge: badgeFor("free"), max_file_bytes: 5242880,
+      unlimited: false, is_staff: false
+    };
+  }
+  function limit() { return role().max_file_bytes || 5242880; }
+  function isFree() { return role().role === "free"; }
+
+  function statCard(label, value, icon) {
+    return '<div class="glass p-3 text-center">' +
+      '<div class="text-xl">' + icon + "</div>" +
+      '<p class="font-extrabold text-lg num mt-1">' + esc(value) + "</p>" +
+      '<p class="text-[11px] text-muted">' + esc(label) + "</p>" +
+      "</div>";
+  }
+
+  // --------------------------------------------------------------- home
+  function renderHome() {
+    var d = S.dashboard;
+    if (!d) { return skeleton(); }
+    var user = d.user, r = d.role;
+    var quota = r.unlimited
+      ? '<span class="text-[12px] text-ok font-bold">بدون محدودیت حجم</span>'
+      : '<span class="text-[12px] num">سقف تبدیل: ' + size(r.max_file_bytes) + "</span>";
+
+    return '<section class="view-enter space-y-4">' +
+      '<div class="glass p-4">' +
+        '<p class="text-[12px] text-muted">' + greeting() + "</p>" +
+        '<h1 class="text-xl font-extrabold mt-1">' + esc(user.name) + "</h1>" +
+        '<div class="flex items-center gap-2 mt-3 flex-wrap">' +
+          '<span class="text-[12px] px-2.5 py-1 rounded-full glass-soft font-bold">' + esc(r.badge) + "</span>" +
+          quota +
+        "</div>" +
+        '<p class="text-[11px] text-muted mt-3">عضویت از ' + when(user.member_since) + "</p>" +
+      "</div>" +
+      '<div class="grid grid-cols-3 gap-2">' +
+        statCard("فایل‌ها", fa(d.stats.files), "📁") +
+        statCard("تبدیل‌ها", fa(d.stats.conversions), "🔁") +
+        statCard("پیام‌ها", fa(d.stats.messages), "💬") +
+      "</div>" +
+      '<div class="grid grid-cols-2 gap-2">' +
+        quickAction("#/tools", "🛠", "ابزارهای فایل", "تبدیل آفلاین و بدون نیاز به اینترنت") +
+        quickAction("#/ai", "🤖", "دستیار هوش مصنوعی", "پرسش، خلاصه‌سازی و ترجمه") +
+      "</div>" +
+      (d.recent.length
+        ? '<div class="glass p-4">' +
+            '<p class="font-bold text-sm mb-3">آخرین تبدیل‌ها</p>' +
+            '<div class="space-y-2">' + d.recent.map(function (row) {
+              return '<div class="glass-soft px-3 py-2 flex items-center gap-3">' +
+                '<span class="text-lg">🔁</span>' +
+                '<div class="min-w-0 flex-1">' +
+                  '<p class="text-[13px] truncate">' + esc(row.summary || row.action) + "</p>" +
+                  '<p class="text-[11px] text-muted">' + when(row.at) + "</p>" +
+                "</div></div>";
+            }).join("") + "</div>" +
+          "</div>"
+        : "") +
+      "</section>";
+  }
+
+  function greeting() {
+    var hour = new Date().getHours();
+    if (hour < 12) { return "صبح بخیر 👋"; }
+    if (hour < 18) { return "ظهر بخیر 👋"; }
+    return "شب بخیر 👋";
+  }
+
+  function quickAction(href, icon, title, sub) {
+    return '<a href="' + href + '" class="glass card-hover p-3 flex items-center gap-3">' +
+      '<span class="text-2xl">' + icon + "</span>" +
+      '<span class="min-w-0"><span class="block font-bold text-[13px]">' + esc(title) + "</span>" +
+      '<span class="block text-[11px] text-muted truncate">' + esc(sub) + "</span></span>" +
+      "</a>";
+  }
+
+  // -------------------------------------------------------------- tools
+  var CATEGORIES = [
+    ["all", "✨ همه"],
+    ["docs", "📄 اسناد"],
+    ["images", "🖼️ تصاویر"],
+    ["text", "📝 ابزارهای متن"]
+  ];
+
+  function renderTools() {
+    var cards = S.tools.filter(function (tool) {
+      return S.category === "all" || tool.category === S.category;
+    });
+
+    return '<section class="view-enter space-y-4">' +
+      '<div><h1 class="text-lg font-extrabold">🛠 ابزارهای فایل</h1>' +
+      '<p class="text-[12px] text-muted">همه پردازش‌ها آفلاین و روی سرور خودمان انجام می‌شود.</p></div>' +
+      '<div class="scroll-x -mx-1 px-1 flex gap-2">' +
+        CATEGORIES.map(function (pair) {
+          return '<button class="chip' + (S.category === pair[0] ? " is-active" : "") +
+            '" data-cat="' + pair[0] + '">' + pair[1] + "</button>";
+        }).join("") +
+      "</div>" +
+      '<div class="grid grid-cols-2 gap-2">' +
+        cards.map(function (tool) {
+          return '<button class="glass card-hover p-3 text-right" data-tool="' + esc(tool.action) + '">' +
+            '<div class="text-xl">' + tool.icon + "</div>" +
+            '<p class="text-[12px] font-bold mt-1.5 leading-snug">' + esc(tool.label) + "</p>" +
+            "</button>";
+        }).join("") +
+      "</div>" +
+      (cards.length ? "" : '<p class="text-center text-muted text-sm py-8">ابزاری در این دسته نیست.</p>') +
+      "</section>";
+  }
+
+  // ----------------------------------------------------------- AI view
+  function renderAI() {
+    var turns = S.chat.map(function (item) {
+      return item.me
+        ? '<div class="bubble-me px-3 py-2 text-[13px] max-w-[85%]">' + esc(item.text) + "</div>"
+        : '<div class="bubble-ai px-3 py-2 text-[13px] max-w-[85%] whitespace-pre-wrap">' + esc(item.text) + "</div>";
+    }).join('<div class="h-2"></div>');
+
+    return '<section class="view-enter space-y-3">' +
+      '<div><h1 class="text-lg font-extrabold">🤖 دستیار هوش مصنوعی</h1>' +
+      '<p class="text-[12px] text-muted">سؤالتان را بپرسید؛ پاسخ کوتاه و مستقیم می‌گیرید.</p></div>' +
+      '<div id="chat" class="glass p-3 min-h-[9rem] space-y-2">' +
+        (turns || '<p class="text-[12px] text-muted text-center py-6">هنوز پیامی نفرستاده‌اید.</p>') +
+      "</div>" +
+      '<div class="glass p-2 flex items-end gap-2">' +
+        '<textarea id="ask-input" rows="1" placeholder="سؤالتان را بنویسید…" ' +
+          'class="flex-1 bg-transparent outline-none text-[13px] px-2 py-2 max-h-32 resize-none"></textarea>' +
+        '<button id="ask-send" class="btn-primary w-10 h-10 grid place-items-center shrink-0">➤</button>' +
+      "</div>" +
+      "</section>";
+  }
+
+  // -------------------------------------------------------- wallet view
+  function renderWallet() {
+    var w = S.wallet;
+    if (!w) { return skeleton(); }
+    var sub = w.subscription;
+
+    return '<section class="view-enter space-y-4">' +
+      '<div><h1 class="text-lg font-extrabold">💳 کیف پول و اشتراک</h1></div>' +
+      '<div class="glass p-4 space-y-2">' +
+        row("شناسه کاربری", fa(w.user_id || (S.dashboard && S.dashboard.user.user_id) || "—")) +
+        row("نام", (S.dashboard && S.dashboard.user.name) || "—") +
+        row("نقش", esc(w.role.badge || badgeFor(w.role.role))) +
+        row("انقضای اشتراک", sub.active ? when(sub.expires_at) + " (" + fa(sub.remaining_days) + " روز)" : "ندارد") +
+      "</div>" +
+      '<div class="glass p-4 grad-ring" style="border:none">' +
+        '<div class="glass p-4 flex items-center justify-between">' +
+          '<div><p class="text-[11px] text-muted">موجودی کیف پول</p>' +
+          '<p class="text-2xl font-extrabold num mt-0.5">' + fa(w.balance) + ' <span class="text-sm font-semibold text-muted">تومان</span></p></div>' +
+          '<button class="btn-primary px-4 py-2 text-[13px]" data-recharge>شارژ حساب</button>' +
+        "</div>" +
+      "</div>" +
+      '<div class="grid gap-2">' +
+        planCard("پلن رایگان", "۵ مگابایت", "دسترسی استاندارد به ابزارها", false, sub.plan) +
+        planCard("پلن ویژه", "نامحدود", "اولویت در صف پردازش و ابزارهای پیشرفته", true, sub.plan) +
+      "</div>" +
+      '<div class="glass p-4">' +
+        '<p class="font-bold text-sm mb-3">تاریخچه تراکنش‌ها</p>' +
+        (w.transactions.length
+          ? '<div class="space-y-2">' + w.transactions.map(function (tx) {
+              var positive = tx.amount >= 0;
+              return '<div class="glass-soft px-3 py-2 flex items-center gap-3">' +
+                '<span class="text-lg">' + (positive ? "➕" : "➖") + "</span>" +
+                '<div class="min-w-0 flex-1"><p class="text-[13px] font-semibold">' + esc(tx.label) + "</p>" +
+                '<p class="text-[11px] text-muted truncate">' + esc(tx.description || when(tx.at)) + "</p></div>" +
+                '<span class="text-[13px] font-bold num ' + (positive ? "text-ok" : "") + '">' +
+                  (positive ? "+" : "") + fa(tx.amount) + "</span></div>";
+            }).join("") + "</div>"
+          : '<p class="text-[12px] text-muted text-center py-4">تراکنشی ثبت نشده است.</p>') +
+      "</div>" +
+      "</section>";
+  }
+
+  function row(key, value) {
+    return '<div class="flex items-center justify-between gap-3 border-b border-white/5 pb-2 last:border-0">' +
+      '<span class="text-[12px] text-muted">' + esc(key) + "</span>" +
+      '<span class="text-[13px] font-bold text-left">' + value + "</span></div>";
+  }
+
+  function planCard(title, size, sub, featured, current) {
+    return '<div class="glass p-4' + (featured ? " grad-ring" : "") + '" style="' + (featured ? "border:none" : "") + '">' +
+      '<div class="glass p-4">' +
+        '<div class="flex items-center justify-between">' +
+          '<p class="font-bold text-[14px]">' + title + "</p>" +
+          (featured ? '<span class="text-[10px] px-2 py-0.5 rounded-full grad-fill font-bold">پیشنهادی</span>' : "") +
+        "</div>" +
+        '<p class="text-[12px] mt-1"><span class="num font-bold">' + size + "</span> حجم هر فایل</p>" +
+        '<p class="text-[11px] text-muted mt-1">' + sub + "</p>" +
+        (current ? '<p class="text-[11px] text-cyan mt-2">اشتراک فعلی شما</p>' : "") +
+      "</div></div>";
+  }
+
+  // --------------------------------------------------------- admin view
+  function renderAdmin() {
+    if (!role().is_staff) {
+      return '<section class="view-enter">' +
+        '<div class="glass p-8 text-center">' +
+          '<div class="text-4xl">🔒</div>' +
+          '<p class="font-bold mt-3">دسترسی مدیریتی لازم است</p>' +
+          '<p class="text-[12px] text-muted mt-1">این بخش فقط برای مدیران نمایش داده می‌شود.</p>' +
+        "</div></section>";
+    }
+    return '<section class="view-enter space-y-4" id="admin-panel">' +
+      '<div><h1 class="text-lg font-extrabold">⚙️ پنل مدیریت</h1></div>' +
+      '<div id="admin-kpis" class="grid grid-cols-2 gap-2">' +
+        '<div class="skeleton h-20"></div><div class="skeleton h-20"></div>' +
+      "</div>" +
+      '<div class="glass p-4">' +
+        '<div class="flex items-center justify-between mb-3">' +
+          '<p class="font-bold text-sm">مدیریت نقش کاربران</p>' +
+          '<span class="text-[11px] text-muted">سقف رایگان: <span id="limit-mb" class="num">۵</span> مگابایت</span>' +
+        "</div>" +
+        '<input id="admin-search" placeholder="جستجوی نام یا شناسه…" ' +
+          'class="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-[13px] outline-none mb-3 focus:border-violet">' +
+        '<div id="admin-users" class="space-y-2"></div>' +
+      "</div>" +
+      "</section>";
+  }
+
+  function renderAdminData(data) {
+    var k = data.kpis;
+    el("admin-kpis").innerHTML =
+      statCard("کل کاربران", fa(k.total_users), "👥") +
+      statCard("فعال ۷ روزه", fa(k.active_users), "⚡") +
+      statCard("تبدیل امروز", fa(k.conversions_today), "🔁") +
+      statCard("درآمد کل", fa(k.revenue), "💰");
+    if (el("limit-mb")) { el("limit-mb").textContent = fa(data.file_limit_mb); }
+
+    el("admin-users").innerHTML = data.users.map(function (user) {
+      return '<div class="glass-soft px-3 py-2 flex items-center gap-2" data-uid="' + esc(user.user_id) + '">' +
+        '<div class="min-w-0 flex-1"><p class="text-[13px] font-bold truncate">' + esc(user.name) + "</p>" +
+        '<p class="text-[11px] text-muted num">@' + esc(user.username || user.user_id) + "</p></div>" +
+        '<select data-role-for="' + esc(user.user_id) + '" class="bg-white/5 border border-white/10 rounded-lg px-2 py-1 text-[11px] outline-none">' +
+          data.roles.map(function (role) {
+            return '<option value="' + role.value + '"' + (role.value === user.role ? " selected" : "") + ">" + esc(badgeFor(role.value)) + "</option>";
+          }).join("") +
+        "</select></div>";
+    }).join("") || '<p class="text-[12px] text-muted text-center py-4">کاربری یافت نشد.</p>';
+  }
+
+  function skeleton() {
+    return '<section class="view-enter space-y-3">' +
+      '<div class="skeleton h-28"></div><div class="skeleton h-20"></div><div class="skeleton h-20"></div>' +
+      "</section>";
+  }
+
+  // ------------------------------------------------------------- router
+  function render() {
+    var view = el("view");
+    if (S.route === "tools") { view.innerHTML = renderTools(); }
+    else if (S.route === "ai") { view.innerHTML = renderAI(); }
+    else if (S.route === "wallet") { view.innerHTML = renderWallet(); }
+    else if (S.route === "admin") { view.innerHTML = renderAdmin(); if (role().is_staff) { loadAdmin(); } }
+    else { view.innerHTML = renderHome(); }
+
+    Array.prototype.forEach.call(document.querySelectorAll(".nav-item"), function (item) {
+      item.classList.toggle("is-active", item.getAttribute("data-route") === S.route);
+    });
+    window.scrollTo({ top: 0, behavior: "instant" in window ? "instant" : "auto" });
+  }
+
+  function navigate() {
+    var hash = (location.hash || "#/home").replace("#/", "");
+    S.route = ["home", "tools", "ai", "wallet", "admin"].indexOf(hash) >= 0 ? hash : "home";
+    render();
+  }
+
+  function loadAdmin() {
+    call(API.adminOverview).then(function (res) {
+      if (res.ok && res.data.ok) { renderAdminData(res.data); }
+      else { toast(res.data.error || "دسترسی ندارید", "err"); }
+    });
+  }
+
+  // ------------------------------------------------------- upload modal
+  var TEXT_TOOLS = { wordcount: 1, fix_persian: 1, sort_lines: 1, add_numbers: 1, reverse_text: 1, upper: 1, lower: 1, trim: 1, count: 1, dedupe: 1 };
+  var ARGUMENTS = {
+    convert: { label: "فرمت مقصد", placeholder: "pdf یا txt یا docx" },
+    pdf_lock: { label: "رمز عبور", placeholder: "رمز دلخواه" },
+    pdf_unlock: { label: "رمز عبور", placeholder: "رمز فایل" },
+    pdf_watermark: { label: "متن واترمارک", placeholder: "مثلاً DRAFT" },
+    pdf_rotate: { label: "زاویه", placeholder: "90 یا 180" },
+    pdf_delete_pages: { label: "صفحات", placeholder: "2-3 یا 2,5" },
+    pdf_extract_pages: { label: "صفحات", placeholder: "1-2" },
+    resize: { label: "عرض تصویر", placeholder: "800" },
+    compress_img: { label: "کیفیت", placeholder: "70" },
+    ocr: { label: "زبان", placeholder: "fas+eng" },
+    count: { label: "واژه/عبارت", placeholder: "متنی برای شمارش" }
+  };
+
+  function openTool(action) {
+    var tool = S.tools.filter(function (t) { return t.action === action; })[0] || { icon: "🛠", label: action };
+    S.modalTool = tool;
+    S.selectedFile = null;
+    S.detected = "";
+    el("modal-icon").textContent = tool.icon;
+    el("modal-title").textContent = tool.label;
+    el("modal-hint").textContent = TEXT_TOOLS[action] ? "متن را بنویسید یا فایل انتخاب کنید" : "فایل را بکشید یا انتخاب کنید";
+    el("modal-body").innerHTML = modalBody(tool);
+    el("modal").classList.remove("hidden");
+    bindModal();
+    var textArea = el("m-text");
+    if (textArea) { textArea.focus(); }
+  }
+
+  function modalBody(tool) {
+    var arg = ARGUMENTS[tool.action];
+    return '<div class="dropzone p-6 text-center" id="dz">' +
+        '<div class="text-3xl">📥</div>' +
+        '<p class="font-bold text-[13px] mt-2">فایل را اینجا رها کنید</p>' +
+        '<p class="text-[11px] text-muted mt-1">یا برای انتخاب فایل کلیک کنید</p>' +
+        '<input type="file" id="m-file" class="hidden">' +
+      "</div>" +
+      '<div id="m-preview" class="hidden mt-3 space-y-2">' +
+        '<div class="glass-soft p-3">' +
+          '<div class="flex items-center gap-3">' +
+            '<span class="text-xl" id="m-icon">📄</span>' +
+            '<div class="min-w-0 flex-1"><p class="text-[13px] font-bold truncate" id="m-name">—</p>' +
+            '<p class="text-[11px] text-muted" id="m-meta">—</p></div>' +
+            '<button class="btn-ghost w-8 h-8 grid place-items-center text-xs" id="m-clear">✕</button>' +
+          "</div>" +
+          '<div class="mt-2" id="m-status"></div>' +
+        "</div>" +
+        (TEXT_TOOLS[tool.action] ? '<textarea id="m-text" rows="4" placeholder="متن را اینجا بنویسید…" class="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-[13px] outline-none focus:border-violet"></textarea>' : "") +
+        (arg ? '<input id="m-arg" placeholder="' + esc(arg.placeholder) + '" class="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-[13px] outline-none focus:border-violet"><p class="text-[11px] text-muted mt-1">' + esc(arg.label) + "</p>" : "") +
+        '<div class="bar hidden" id="m-bar"><i></i></div>' +
+        '<p class="text-[12px] text-muted text-center hidden" id="m-phase"></p>' +
+        '<button class="btn-primary w-full py-3 text-[14px]" id="m-go">شروع تبدیل</button>' +
+        '<div id="m-result" class="hidden"></div>' +
+      "</div>";
+  }
+
+  function bindModal() {
+    var dz = el("dz"), input = el("m-file"), tool = S.modalTool;
+    if (!dz) { return; }
+
+    dz.addEventListener("click", function () { input.click(); });
+    ["dragenter", "dragover"].forEach(function (name) {
+      dz.addEventListener(name, function (event) { event.preventDefault(); dz.classList.add("is-over"); });
+    });
+    ["dragleave", "drop"].forEach(function (name) {
+      dz.addEventListener(name, function (event) { event.preventDefault(); dz.classList.remove("is-over"); });
+    });
+    dz.addEventListener("drop", function (event) {
+      var files = event.dataTransfer && event.dataTransfer.files;
+      if (files && files[0]) { pick(files[0]); }
+    });
+    input.addEventListener("change", function () { if (input.files[0]) { pick(input.files[0]); } });
+
+    el("m-clear").addEventListener("click", function () { closeModal(); });
+    el("m-go").addEventListener("click", function () { convert(); });
+  }
+
+  function pick(file) {
+    S.selectedFile = file;
+    detect(file).then(function (found) {
+      S.detected = found.type;
+      el("dz").classList.add("hidden");
+      el("m-preview").classList.remove("hidden");
+      el("m-icon").textContent = found.icon;
+      el("m-name").textContent = file.name;
+      el("m-meta").textContent = found.label + " · " + size(file.size);
+      renderQuota(file);
+    });
+  }
+
+  /* The free/premium gate, mirrored exactly from RoleService.check_size so the
+     button and the server agree. The server is still the authority — this only
+     saves the user a round trip. */
+  function renderQuota(file) {
+    var box = el("m-status"), go = el("m-go");
+    var over = file.size > limit();
+    if (over && isFree()) {
+      box.innerHTML = '<div class="rounded-xl px-3 py-2 text-[12px] font-semibold" style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);color:#FCD34D">' +
+        "⚠️ حجم فایل بیش از ۵ مگابایت است. جهت تبدیل فایل‌های بزرگتر اشتراک ویژه تهیه کنید" +
+        '<button class="btn-primary w-full py-2 mt-2 text-[12px]" data-upgrade>ارتقا به ویژه</button></div>';
+      go.disabled = true;
+      go.classList.add("opacity-60");
+    } else if (over) {
+      box.innerHTML = '<div class="rounded-xl px-3 py-2 text-[12px] font-semibold text-err" style="background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35)">حجم فایل از سقف سرور بیشتر است.</div>';
+      go.disabled = true;
+    } else {
+      box.innerHTML = '<div class="rounded-xl px-3 py-2 text-[12px] font-semibold text-ok" style="background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.3)">✅ آماده تبدیل رایگان</div>';
+      go.disabled = false;
+      go.classList.remove("opacity-60");
+    }
+    var up = box.querySelector("[data-upgrade]");
+    if (up) { up.addEventListener("click", function () { closeModal(); location.hash = "#/wallet"; }); }
+  }
+
+  function phase(text, percent) {
+    var bar = el("m-bar"), line = el("m-phase");
+    if (!bar) { return; }
+    bar.classList.remove("hidden");
+    line.classList.remove("hidden");
+    line.textContent = text;
+    if (percent === null) { bar.classList.add("is-indeterminate"); }
+    else { bar.classList.remove("is-indeterminate"); bar.firstElementChild.style.width = percent + "%"; }
+  }
+
+  function convert() {
+    var tool = S.modalTool;
+    var text = el("m-text") ? el("m-text").value : "";
+    var argument = el("m-arg") ? el("m-arg").value : "";
+    var file = S.selectedFile;
+    if (!file && !text.trim()) { toast("فایل یا متنی انتخاب کنید", "err"); return; }
+
+    var body = new FormData();
+    body.append("init_data", INIT);
+    body.append("action", tool.action);
+    if (argument) { body.append("argument", argument); }
+    if (file) { body.append("file", file); }
+    else { body.append("file", new Blob([text], { type: "text/plain" }), "note.txt"); }
+
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", API.convert);
+    xhr.setRequestHeader("X-Init-Data", INIT);
+    phase("در حال ارسال فایل…", 0);
+    el("m-go").disabled = true;
+
+    xhr.upload.onprogress = function (event) {
+      if (event.lengthComputable) { phase("در حال ارسال فایل…", Math.round((event.loaded / event.total) * 90)); }
+    };
+    xhr.onload = function () {
+      el("m-go").disabled = false;
+      var contentType = xhr.getResponseHeader("Content-Type") || "";
+      if (xhr.status === 403) {
+        var blocked = JSON.parse(xhr.responseText || "{}");
+        phase("متوقف شد", 100);
+        showResult('<div class="rounded-xl px-3 py-3 text-[12px] font-semibold" style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);color:#FCD34D">' +
+          esc(blocked.error || "دسترسی ندارید") +
+          '<button class="btn-primary w-full py-2 mt-2" data-upgrade2>مشاهده پلن ویژه</button></div>');
+        return;
+      }
+      if (xhr.status >= 400) {
+        var failed = JSON.parse(xhr.responseText || "{}");
+        phase("خطا", 100);
+        showResult('<div class="rounded-xl px-3 py-3 text-[12px] text-err" style="background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.3)">' +
+          esc(failed.error || "پردازش ممکن نشد") + "</div>");
+        return;
+      }
+      phase("در حال پردازش…", null);
+      if (contentType.indexOf("application/json") >= 0) {
+        var payload = JSON.parse(xhr.responseText || "{}");
+        phase("انجام شد", 100);
+        showResult('<div class="glass-soft p-3 text-[12px] leading-relaxed max-h-56 overflow-y-auto">' +
+          esc(payload.text || payload.summary || "") + "</div>" +
+          '<p class="text-[11px] text-ok mt-2">✅ ' + esc(payload.summary || "انجام شد") + "</p>");
+        refreshState();
+      } else {
+        var summary = xhr.getResponseHeader("X-Result-Summary") || "";
+        var name = (xhr.getResponseHeader("Content-Disposition") || "").match(/filename="([^"]+)"/);
+        var url = URL.createObjectURL(xhr.response);
+        phase("انجام شد", 100);
+        showResult('<a class="btn-primary w-full py-3 text-[13px] block text-center" href="' + url + '" download="' +
+          esc(name ? name[1] : "result") + '">⬇️ دریافت فایل نتیجه</a>' +
+          (summary ? '<p class="text-[11px] text-ok mt-2 text-center">✅ ' + esc(summary) + "</p>" : ""));
+        refreshState();
+      }
+    };
+    xhr.onerror = function () { phase("خطای شبکه", 100); el("m-go").disabled = false; };
+    xhr.send(body);
+  }
+
+  function showResult(html) {
+    var box = el("m-result");
+    box.classList.remove("hidden");
+    box.className = "mt-3 space-y-2";
+    box.innerHTML = html;
+    var up = box.querySelector("[data-upgrade2]");
+    if (up) { up.addEventListener("click", function () { closeModal(); location.hash = "#/wallet"; }); }
+  }
+
+  function closeModal() { el("modal").classList.add("hidden"); }
+
+  // --------------------------------------------------------- AI actions
+  function ask(question) {
+    if (!question.trim()) { return; }
+    S.chat.push({ me: true, text: question });
+    render();
+    call(API.ask, { method: "POST", body: { init_data: INIT, question: question } }).then(function (res) {
+      S.chat.push({ me: false, text: res.data.answer || res.data.error || "پاسخی دریافت نشد." });
+      render();
+    });
+  }
+
+  // ------------------------------------------------------------- events
+  document.addEventListener("click", function (event) {
+    var target = event.target.closest("[data-close], [data-cat], [data-tool], [data-route], [data-recharge], [data-role-for]");
+    if (!target) { return; }
+
+    if (target.hasAttribute("data-close")) { closeModal(); }
+    if (target.hasAttribute("data-cat")) { S.category = target.getAttribute("data-cat"); render(); }
+    if (target.hasAttribute("data-tool")) { openTool(target.getAttribute("data-tool")); }
+    if (target.hasAttribute("data-route")) { location.hash = "#/" + target.getAttribute("data-route"); }
+    if (target.hasAttribute("data-recharge")) {
+      toast("برای شارژ، از بخش اشتراک پلن بخرید", "ok");
+    }
+  });
+
+  document.addEventListener("change", function (event) {
+    var select = event.target.closest("[data-role-for]");
+    if (!select) { return; }
+    var userId = select.getAttribute("data-role-for");
+    call(API.adminRole, { method: "POST", body: { init_data: INIT, user_id: userId, role: select.value } })
+      .then(function (res) {
+        if (res.ok && res.data.ok) { toast("نقش کاربر به‌روزرسانی شد", "ok"); loadAdmin(); }
+        else { toast(res.data.error || "تغییر نقش ممکن نشد", "err"); }
+      });
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") { closeModal(); }
+    if (event.key === "Enter" && event.target.id === "ask-input") {
+      event.preventDefault();
+      ask(event.target.value);
+      event.target.value = "";
+    }
+  });
+
+  document.addEventListener("input", function (event) {
+    if (event.target.id === "admin-search") {
+      var term = event.target.value.trim().toLowerCase();
+      Array.prototype.forEach.call(document.querySelectorAll("#admin-users > div"), function (row) {
+        row.style.display = row.textContent.toLowerCase().indexOf(term) >= 0 ? "" : "none";
+      });
+    }
+  });
+
+  window.addEventListener("hashchange", navigate);
+
+  // --------------------------------------------------------------- boot
+  function paintHeader() {
+    var d = S.dashboard;
+    if (!d) { return; }
+    el("user-name").textContent = d.user.name;
+    el("avatar").textContent = d.user.avatar_initial || "ن";
+    el("role-badge").textContent = d.role.badge;
+    el("user-handle").textContent = d.user.username ? "@" + d.user.username : fa(d.user.user_id);
+    el("balance").textContent = fa(S.wallet ? S.wallet.balance : d.balance);
+  }
+
+  function refreshState() {
+    return call(API.state).then(function (res) {
+      if (!res.ok || !res.data.ok) { return; }
+      S.dashboard = res.data.dashboard;
+      S.wallet = res.data.wallet;
+      S.tools = res.data.tools || [];
+      paintHeader();
+    });
+  }
+
+  function boot() {
+    navigate();
+    refreshState().then(function () {
+      render();
+      var adminTab = document.querySelector('[data-route="admin"]');
+      if (adminTab && !role().is_staff) { adminTab.style.display = "none"; }
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();
+</script>

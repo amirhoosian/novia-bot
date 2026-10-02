@@ -1,10 +1,14 @@
-"""The Telegram Mini App page and the signed ``initData`` verification API.
+"""The Telegram Mini App page and its JSON API.
 
 The page is served from this host (no purchased domain needed — a
 ``*.nip.io`` hostname with a real certificate is enough). The browser never
 gets to assert who the user is: it POSTs Telegram's signed ``initData`` to
 :func:`WebAppVerifyView`, which re-computes the HMAC with the bot token and
-only then returns any account data.
+only then returns any account data. Every other endpoint repeats that check
+before serving anything.
+
+Views here stay thin — auth, then a call into
+:mod:`apps.bridge.webapp_services` or :mod:`apps.core.roles`, then a response.
 """
 
 from __future__ import annotations
@@ -12,17 +16,27 @@ from __future__ import annotations
 import logging
 import os
 
+from django.core.files.uploadedfile import UploadedFile
 from django.http import HttpResponse
+from django.shortcuts import render
 from rest_framework import permissions, status
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.bridge import webapp_services as svc
 from apps.bridge.miniapp import MiniAppError, verify_init_data
 from apps.core.permissions import is_main_admin
+from apps.core.roles import ROLE_BADGES, RoleError, RoleFacts, RoleService
+from apps.files.services import FileResult, FileToolError
 
 logger = logging.getLogger(__name__)
 
 VERIFY_PATH = "/api/v1/webapp/verify/"
+
+#: The Mini App is a Telegram surface, so its users are Telegram users.
+PLATFORM = "telegram"
 
 
 def _user_facts(user_id: str, platform: str = "telegram") -> dict:
@@ -67,6 +81,33 @@ def _user_facts(user_id: str, platform: str = "telegram") -> dict:
     }
 
 
+def _authenticate(request) -> str:
+    """Verify the ``initData`` on a request and return the caller's id.
+
+    Args:
+        request: Incoming DRF request carrying ``init_data`` in the body, the
+            ``X-Init-Data`` header, or the query string.
+
+    Returns:
+        The verified platform user id.
+
+    Raises:
+        MiniAppError: When the signature is missing or invalid.
+    """
+    init_data = ""
+    body = getattr(request, "data", None) or {}
+    if isinstance(body, dict):
+        init_data = body.get("init_data") or body.get("initData") or ""
+    if not init_data:
+        init_data = request.headers.get("X-Init-Data", "")
+    if not init_data:
+        init_data = request.query_params.get("init_data", "")
+
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    user = verify_init_data(init_data, token)
+    return str(user.get("id", ""))
+
+
 class WebAppVerifyView(APIView):
     """Validate Telegram's ``initData`` and return the account facts."""
 
@@ -93,7 +134,249 @@ class WebAppVerifyView(APIView):
             return Response({"ok": False, "error": str(exc)}, status=status.HTTP_403_FORBIDDEN)
 
         user_id = str(user.get("id", ""))
-        return Response({"ok": True, "user": _user_facts(user_id)})
+        facts = _user_facts(user_id)
+        facts["role"] = RoleService.facts(user_id=user_id, platform="telegram").as_dict()
+        return Response({"ok": True, "user": facts})
+
+
+class WebAppStateView(APIView):
+    """Bootstrap payload: dashboard + wallet + tool catalog in one call."""
+
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, *args, **kwargs):
+        """Return the first-paint state for the signed-in user."""
+        try:
+            user_id = _authenticate(request)
+        except MiniAppError as exc:
+            return Response({"ok": False, "error": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        return Response({"ok": True, **svc.state(user_id=user_id, platform="telegram")})
+
+
+class WebAppConvertView(APIView):
+    """Run one offline tool on an uploaded file (or pasted text).
+
+    This is the WebApp's twin of the bot's file pipeline: same
+    :func:`run_file_action`, same magic-byte detection, but the per-role size
+    gate from :class:`RoleService` is enforced *before* any bytes are decoded.
+    """
+
+    permission_classes = [permissions.AllowAny]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request, *args, **kwargs):
+        """Convert a file and stream the result back.
+
+        Returns:
+            ``200`` with the converted bytes (binary) or the transformed text,
+            ``403`` for an over-limit file, ``400`` for a bad tool request.
+        """
+        try:
+            user_id = _authenticate(request)
+        except MiniAppError as exc:
+            return _rejected(str(exc))
+
+        upload = request.data.get("file")
+        if not isinstance(upload, UploadedFile):
+            return Response(
+                {"ok": False, "error": "فایلی ارسال نشده است."}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # The per-role size gate runs on the raw upload length — before decode
+        # or processing — so an oversized free-tier file is rejected at once.
+        try:
+            facts = RoleService.check_size(user_id=user_id, platform=PLATFORM, size=upload.size)
+        except RoleError as exc:
+            role = RoleService.facts(user_id=user_id, platform=PLATFORM).as_dict()
+            return Response(
+                {"ok": False, "error": str(exc), "role": role},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        data = upload.read()
+        try:
+            result = _run_action(
+                action=str(request.data.get("action", "")),
+                data=data,
+                filename=upload.name or "file",
+                argument=str(request.data.get("argument", "") or ""),
+            )
+        except FileToolError as exc:
+            logger.info("WebApp convert rejected: %s", exc)
+            return Response({"ok": False, "error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:  # pragma: no cover - defensive: never leak a traceback
+            logger.warning("WebApp convert failed", exc_info=True)
+            return Response(
+                {"ok": False, "error": "پردازش فایل ممکن نشد."}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        return _tool_response(result, facts)
+
+
+def _rejected(error: str) -> Response:
+    """Return the 403 body every unauthenticated endpoint shares."""
+    return Response({"ok": False, "error": error}, status=status.HTTP_403_FORBIDDEN)
+
+
+def _tool_response(result: FileResult, facts: RoleFacts) -> HttpResponse:
+    """Serialise a :class:`FileResult` as a download or as JSON.
+
+    Binary results are streamed as a file so the browser saves them under the
+    right name; text results come back as JSON for the inline viewer.
+    """
+    if result.data:
+        response = HttpResponse(
+            result.data, content_type=result.mime_type or "application/octet-stream"
+        )
+        response["Content-Disposition"] = f'attachment; filename="{result.filename or "result"}"'
+        # Headers are latin-1 on the wire: keep the Persian summary readable.
+        response["X-Result-Summary"] = _latin1(result.summary)
+        return response
+    return Response(
+        {
+            "ok": True,
+            "text": result.text,
+            "summary": result.summary,
+            "stats": result.stats,
+            "role": facts.as_dict(),
+        }
+    )
+
+
+def _latin1(value: str) -> str:
+    """Make a Persian string safe to put in an HTTP header."""
+    return value.encode("utf-8", "ignore").decode("latin-1", "ignore")
+
+
+def _run_action(*, action: str, data: bytes, filename: str, argument: str) -> FileResult:
+    """Dispatch to the offline tool layer with the given bytes.
+
+    Text-only tools accept pasted text as well as a text file; the rest are
+    handed straight to :func:`run_file_action`, which detects the real format
+    from the magic bytes.
+
+    Args:
+        action: Tool id.
+        data: Raw file bytes.
+        filename: Original name.
+        argument: Optional argument.
+
+    Returns:
+        A :class:`~apps.files.services.FileResult`.
+
+    Raises:
+        FileToolError: For an unknown action or a failed tool.
+    """
+    from apps.files.services import extract_text
+    from apps.files.tools import run_file_action, run_text_action
+
+    if svc.is_text_only(action):
+        text = data.decode("utf-8") if _looks_like_text(data) else extract_text(data, filename)
+        return run_text_action(action, text, argument)
+    return run_file_action(action, data, filename, argument)
+
+
+def _looks_like_text(data: bytes) -> bool:
+    """Whether a payload should be treated as pasted text rather than a file."""
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+@api_view(["GET"])
+@permission_classes([permissions.AllowAny])
+def webapp_wallet(request):
+    """Wallet balance, plans and transaction history for the signed-in user."""
+    try:
+        user_id = _authenticate(request)
+    except MiniAppError as exc:
+        return _rejected(str(exc))
+    return Response({"ok": True, **svc.wallet(user_id=user_id, platform=PLATFORM)})
+
+
+@api_view(["GET"])
+@permission_classes([permissions.AllowAny])
+def webapp_admin_overview(request):
+    """Admin KPI dashboard (owner/admin only)."""
+    try:
+        user_id = _authenticate(request)
+    except MiniAppError as exc:
+        return _rejected(str(exc))
+    try:
+        overview = svc.admin_overview(user_id=user_id, platform=PLATFORM)
+    except PermissionError as exc:
+        return _rejected(str(exc))
+    return Response({"ok": True, **overview})
+
+
+@api_view(["POST"])
+@permission_classes([permissions.AllowAny])
+def webapp_set_role(request):
+    """Change a user's role (owner/admin only)."""
+    try:
+        caller = _authenticate(request)
+    except MiniAppError as exc:
+        return _rejected(str(exc))
+    if not RoleService.is_staff(user_id=caller, platform=PLATFORM):
+        return _rejected("دسترسی مدیریتی لازم است.")
+
+    body = request.data or {}
+    target = str(body.get("user_id", "")).strip()
+    role = str(body.get("role", "")).strip()
+    if not target or not role:
+        return Response(
+            {"ok": False, "error": "user_id و role الزامی است."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        facts = RoleService.set_role(user_id=target, platform=PLATFORM, role=role)
+    except RoleError as exc:
+        return Response({"ok": False, "error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({"ok": True, "role": facts.as_dict()})
+
+
+@api_view(["POST"])
+@permission_classes([permissions.AllowAny])
+def webapp_ask(request):
+    """Ask the AI assistant from the Mini App.
+
+    The browser sends ``{"init_data": …, "question": …}``; the answer comes
+    from the same :func:`apps.ai_services.answer` the bot's ``/ask`` uses, so
+    both surfaces always agree.
+
+    Returns:
+        ``200`` with the answer, ``403`` for a bad signature or when the AI
+        feature is off, ``400`` for an empty question.
+    """
+    from config.feature_flags import FEATURE_FLAGS
+
+    if not FEATURE_FLAGS["AI_ASK"]:
+        return _rejected("دستیار هوش مصنوعی غیرفعال است.")
+    try:
+        _authenticate(request)
+    except MiniAppError as exc:
+        return _rejected(str(exc))
+
+    from apps.ai_services import AICommandError, answer
+
+    question = str((request.data or {}).get("question", "")).strip()
+    if not question:
+        return Response(
+            {"ok": False, "error": "سؤالتان را بنویسید."}, status=status.HTTP_400_BAD_REQUEST
+        )
+    try:
+        text = answer(question)
+    except AICommandError as exc:
+        return Response({"ok": False, "error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except Exception:  # pragma: no cover - provider/network failures
+        logger.warning("WebApp AI ask failed", exc_info=True)
+        return Response(
+            {"ok": False, "error": "پاسخی دریافت نشد. دوباره تلاش کنید."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return Response({"ok": True, "answer": text})
 
 
 class WebAppPageView(APIView):
@@ -102,126 +385,21 @@ class WebAppPageView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def get(self, request, *args, **kwargs):
-        """Render the page shell (data is fetched from the verify endpoint).
+        """Render the full dark-themed WebApp shell.
 
-        The page is plain HTML, so it leaves DRF untouched: handing
-        ``Response`` a string makes ``JSONRenderer`` quote the whole document
-        (``"<!doctype html>…"``) and the Browsable API wraps it again — the
-        browser then shows JSON instead of the Mini App. ``HttpResponse``
-        bypasses content negotiation entirely and keeps ``text/html``.
+        The page is real HTML (not JSON) so the browser renders it directly and
+        the JS inside can boot against the API. It carries no user data — the
+        SPA fetches that from ``/api/v1/webapp/state/`` after verifying
+        ``initData``.
 
         Returns:
             The HTML document as a ``text/html`` response.
         """
-        return HttpResponse(_PAGE, content_type="text/html; charset=utf-8")
-
-
-_PAGE = """<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>نویدیا</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;700&display=swap" rel="stylesheet">
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
-<style>
- :root{--bg:#0f172a;--fg:#e2e8f0;--muted:#94a3b8;--card:#1e293b;--line:#334155;--accent:#38bdf8;--on-accent:#0f172a;--err:#7f1d1d}
- *{box-sizing:border-box}
- body{font-family:Vazirmatn,system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);margin:0;padding:20px;min-height:100vh}
- .head{text-align:center;margin-bottom:16px}
- .avatar{width:76px;height:76px;border-radius:50%;background:var(--accent);color:var(--on-accent);font-size:32px;font-weight:700;display:flex;align-items:center;justify-content:center;margin:0 auto 10px;box-shadow:0 6px 18px rgba(0,0,0,.35)}
- .name{font-weight:700;font-size:17px;margin:6px 0 0}
- .muted{color:var(--muted);font-size:13px;margin-top:4px}
- .badge{display:inline-block;background:var(--accent);color:var(--on-accent);border-radius:999px;padding:2px 12px;font-size:12px;font-weight:700;margin-top:8px}
- .card{background:var(--card);border-radius:14px;padding:4px 14px;margin-bottom:10px}
- .row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
- .row:last-child{border-bottom:0}
- .k{color:var(--muted);white-space:nowrap}
- .v{font-weight:600;text-align:end}
- .spinner{width:36px;height:36px;border:4px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;margin:26px auto}
- @keyframes spin{to{transform:rotate(360deg)}}
- .err{display:none;background:var(--err);padding:12px 14px;border-radius:12px;margin-bottom:10px}
- .hidden{display:none}
-</style>
-</head>
-<body>
-<div class="head">
- <div class="avatar" id="avatar">؟</div>
- <p class="name" id="name">در حال بارگذاری…</p>
- <div class="muted" id="handle">—</div>
- <div class="muted" id="uid">—</div>
- <div class="badge hidden" id="badge">⭐ اشتراک فعال</div>
-</div>
-<div class="spinner" id="spinner"></div>
-<div class="err" id="err"></div>
-<div id="out"></div>
-<script>
-(function () {
-  var stub = {ready: function () {}, expand: function () {}, initData: "", initDataUnsafe: {}, themeParams: {}};
-  window.Telegram = window.Telegram || {};
-  window.Telegram.WebApp = window.Telegram.WebApp || stub;
-  var tg = window.Telegram.WebApp;
-  window.Telegram.WebApp.ready();
-  window.Telegram.WebApp.expand();
-  const initData = window.Telegram.WebApp.initData;
-
-  var tp = tg.themeParams || {};
-  var root = document.documentElement.style;
-  var map = {bg_color: "--bg", text_color: "--fg", hint_color: "--muted",
-             button_color: "--accent", button_text_color: "--on-accent",
-             section_bg_color: "--card", secondary_bg_color: "--card"};
-  Object.keys(map).forEach(function (key) { if (tp[key]) root.setProperty(map[key], tp[key]); });
-
-  function esc(value) {
-    return String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, function (ch) {
-      return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch];
-    });
-  }
-  function fail(message) {
-    document.getElementById("spinner").classList.add("hidden");
-    var box = document.getElementById("err");
-    box.textContent = message;
-    box.style.display = "block";
-  }
-  function fill(u) {
-    document.getElementById("spinner").classList.add("hidden");
-    var name = u.name || "کاربر نویدیا";
-    document.getElementById("name").textContent = name;
-    document.getElementById("handle").textContent = u.username ? "@" + u.username : "بدون یوزرنیم";
-    document.getElementById("uid").textContent = "شناسه: " + esc(u.user_id);
-    document.getElementById("avatar").textContent = (name.trim().charAt(0) || "?");
-    if (u.subscription_active) document.getElementById("badge").classList.remove("hidden");
-    var rows = [
-      ["💎 اشتراک", u.subscription || "ندارد"],
-      ["📅 انقضا", u.expires_at ? new Date(u.expires_at).toLocaleDateString("fa") : "—"],
-      ["💰 موجودی", Number(u.balance || 0).toLocaleString("fa") + " ریال"],
-      ["📅 عضویت از", u.first_seen_at ? new Date(u.first_seen_at).toLocaleDateString("fa") : "—"],
-      ["📊 پیام‌ها", u.message_count],
-      ["🛒 خریدها", u.purchase_count],
-      ["💵 مجموع پرداختی", Number(u.total_paid || 0).toLocaleString("fa") + " ریال"],
-      ["📄 فایل‌ها", u.file_count]
-    ];
-    document.getElementById("out").innerHTML = rows.map(function (pair) {
-      return '<div class="card"><div class="row"><span class="k">' + pair[0] +
-             '</span><span class="v">' + esc(pair[1]) + "</span></div></div>";
-    }).join("");
-  }
-
-  fetch('/api/v1/webapp/verify/', {
-    method: 'POST',
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({initData: initData, init_data: initData})
-  }).then(function (r) {
-    return r.json().then(function (d) { return {ok: r.ok, d: d}; });
-  }).then(function (res) {
-    if (!res.ok) { fail("❌ " + (res.d.error || "داده نامعتبر")); return; }
-    fill(res.d.user || {});
-  }).catch(function () {
-    fail("❌ خطای شبکه؛ دوباره تلاش کنید.");
-  });
-})();
-</script>
-</body>
-</html>"""
+        return HttpResponse(
+            render(
+                request,
+                "bridge/webapp.html",
+                {"role_badges": ROLE_BADGES},
+            ).content,
+            content_type="text/html; charset=utf-8",
+        )

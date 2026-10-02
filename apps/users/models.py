@@ -11,6 +11,33 @@ from django.db import models
 from django.utils import timezone
 
 
+class UserRole(models.TextChoices):
+    """Access level of a user inside the WebApp.
+
+    The ladder is strictly ordered — ``free`` < ``premium`` < ``admin`` <
+    ``owner`` — and every permission decision goes through
+    :class:`apps.core.roles.RoleService`, never through the field itself.
+    """
+
+    FREE = "free", "کاربر عادی"
+    PREMIUM = "premium", "کاربر ویژه"
+    ADMIN = "admin", "ادمین"
+    OWNER = "owner", "مدیر اصلی"
+
+
+#: Highest role first — the order the admin panel offers when promoting.
+#:
+#: Members are wrapped in ``str()`` on purpose: without the ``django-stubs``
+#: mypy plugin, ``TextChoices`` members are typed as their ``(value, label)``
+#: declaration tuples, and every lookup below is keyed by plain strings.
+ROLE_ORDER: tuple[str, ...] = (
+    str(UserRole.OWNER),
+    str(UserRole.ADMIN),
+    str(UserRole.PREMIUM),
+    str(UserRole.FREE),
+)
+
+
 class UserProfile(models.Model):
     """What we know about one person, per platform."""
 
@@ -20,6 +47,11 @@ class UserProfile(models.Model):
     first_name = models.CharField(max_length=128, blank=True)
     last_name = models.CharField(max_length=128, blank=True)
     language_code = models.CharField(max_length=16, blank=True)
+    # Set by an admin from the WebApp; see apps.core.roles.RoleService for the
+    # effective role (it also escalates the main admin to ``owner``).
+    role = models.CharField(
+        max_length=10, choices=UserRole.choices, default=UserRole.FREE, db_index=True
+    )
     is_premium = models.BooleanField(default=False)
     is_banned = models.BooleanField(default=False)
     ban_reason = models.CharField(max_length=255, blank=True)

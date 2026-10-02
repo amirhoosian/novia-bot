@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0F17">
+<title>نویدیا — دستیار هوش و فایل</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  // The palette is the single source of truth for both Tailwind utilities and
+  // the CSS custom properties, so a colour never drifts between the two.
+  window.tailwind = window.tailwind || {};
+  window.tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          ink: '#0B0F17',
+          surface: '#161F30',
+          fg: '#F9FAFB',
+          muted: '#9CA3AF',
+          violet: '#6366F1',
+          cyan: '#06B6D4',
+          ok: '#22C55E',
+          warn: '#F59E0B',
+          err: '#EF4444',
+        },
+        fontFamily: {
+          sans: ['Vazirmatn', 'system-ui', '-apple-system', 'sans-serif'],
+        },
+      },
+    },
+  };
+</script>
+{% include "bridge/webapp_css.html" %}
+</head>
+<body class="font-sans text-fg antialiased">
+{# The role badges come from the server so the UI can never show a label the
+   permission layer does not use. json_script escapes them safely. #}
+{{ role_badges|json_script:"role-badges" }}
+
+<div id="app" class="mx-auto w-full max-w-2xl">
+
+  <!-- ── Header ─────────────────────────────────────────────────────── -->
+  <header class="sticky top-0 z-30 px-4 pt-4 pb-3" style="backdrop-filter: blur(14px);">
+    <div class="glass px-4 py-3 flex items-center gap-3">
+      <div class="grad-ring shrink-0">
+        <div class="w-11 h-11 rounded-full bg-surface grid place-items-center text-lg font-extrabold" id="avatar">ن</div>
+      </div>
+      <div class="min-w-0 flex-1">
+        <p class="font-bold text-[15px] leading-tight truncate" id="user-name">در حال بارگذاری…</p>
+        <div class="flex items-center gap-2 mt-0.5">
+          <span class="text-[11px] px-2 py-[3px] rounded-full glass-soft font-semibold" id="role-badge">👤 کاربر عادی</span>
+          <span class="text-[11px] text-muted num truncate" id="user-handle">—</span>
+        </div>
+      </div>
+      <button id="wallet-chip" class="glass-soft px-3 py-1.5 text-[12px] font-bold num shrink-0 hover:bg-white/10 transition" title="کیف پول">
+        <span id="balance">۰</span>
+        <span class="text-muted font-medium"> تومان</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ── Views ───────────────────────────────────────────────────────── -->
+  <main id="view" class="px-4 pt-1 pb-4"></main>
+
+  <!-- ── Bottom navigation ───────────────────────────────────────────── -->
+  <nav class="fixed bottom-0 inset-x-0 z-30 px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2"
+       style="backdrop-filter: blur(16px);">
+    <div class="glass mx-auto w-full max-w-2xl px-1 py-1.5 flex items-stretch justify-between">
+      <a href="#/home"    class="nav-item is-active flex-1" data-route="home"><span class="nav-ico">🏠</span><span>خانه</span></a>
+      <a href="#/tools"   class="nav-item flex-1" data-route="tools"><span class="nav-ico">🛠</span><span>ابزارها</span></a>
+      <a href="#/ai"      class="nav-item flex-1" data-route="ai"><span class="nav-ico">🤖</span><span>دستیار</span></a>
+      <a href="#/wallet"  class="nav-item flex-1" data-route="wallet"><span class="nav-ico">💳</span><span>کیف پول</span></a>
+      <a href="#/admin"   class="nav-item flex-1" data-route="admin"><span class="nav-ico">⚙️</span><span>مدیریت</span></a>
+    </div>
+  </nav>
+</div>
+
+<!-- ── Upload / convert modal ───────────────────────────────────────── -->
+<div id="modal" class="hidden fixed inset-0 z-40">
+  <div class="absolute inset-0 bg-black/70 backdrop-blur-sm" data-close></div>
+  <div class="absolute inset-x-0 bottom-0 top-8 mx-auto w-full max-w-2xl glass modal-enter p-4 overflow-y-auto"
+       style="border-bottom-left-radius:0;border-bottom-right-radius:0">
+    <div class="flex items-start gap-3 mb-3">
+      <div class="text-2xl" id="modal-icon">🛠</div>
+      <div class="min-w-0 flex-1">
+        <p class="font-bold text-[15px]" id="modal-title">ابزار</p>
+        <p class="text-[12px] text-muted" id="modal-hint">فایل را انتخاب کنید</p>
+      </div>
+      <button class="btn-ghost w-9 h-9 grid place-items-center text-sm" data-close aria-label="بستن">✕</button>
+    </div>
+
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<!-- ── Toast ────────────────────────────────────────────────────────── -->
+<div id="toast" class="fixed z-50 top-3 inset-x-0 mx-auto w-fit max-w-[92%] glass px-4 py-2 text-[13px] font-semibold opacity-0 pointer-events-none transition-opacity duration-300"></div>
+
+{% include "bridge/webapp_js.html" %}
+</body>
+</html>
