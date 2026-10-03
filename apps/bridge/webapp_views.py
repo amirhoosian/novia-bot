@@ -35,6 +35,12 @@ logger = logging.getLogger(__name__)
 
 VERIFY_PATH = "/api/v1/webapp/verify/"
 
+#: Where a gateway sends the browser back after the payment attempt.
+TOPUP_CALLBACK_PATH = "/api/v1/payments/topup/callback/"
+
+#: The screen the callback lands on after verification.
+TOPUP_RESULT_PATH = "/webapp/#/topup"
+
 #: The Mini App is a Telegram surface, so its users are Telegram users.
 PLATFORM = "telegram"
 
@@ -228,6 +234,138 @@ def _rejected(error: str) -> Response:
     return Response({"ok": False, "error": error}, status=status.HTTP_403_FORBIDDEN)
 
 
+# --- wallet top-up (Task 2) ------------------------------------------------
+
+
+@api_view(["POST"])
+@permission_classes([permissions.AllowAny])
+def webapp_topup(request):
+    """Start a wallet top-up from the Mini App.
+
+    The browser posts ``{"init_data": …, "amount": <rials>, "method": …}``.
+    With a configured gateway the response carries ``payment_url`` and the
+    browser is sent straight to the bank page; without one the response
+    carries the card number and the row waits for a receipt.
+
+    Returns:
+        ``200`` with the top-up and the screen config, ``403`` for a bad
+        signature, ``400`` when the request cannot be served (paused sales,
+        bad amount, missing card/gateway), ``502`` when the gateway itself
+        refused the payment request.
+    """
+    from apps.payments import gateways as gw
+    from apps.payments.topup import TopUpError, TopUpService
+    from config.feature_flags import FEATURE_FLAGS
+
+    if not FEATURE_FLAGS["WALLET"]:
+        return _rejected("کیف پول غیرفعال است.")
+    try:
+        user_id = _authenticate(request)
+    except MiniAppError as exc:
+        return _rejected(str(exc))
+
+    body = request.data or {}
+    try:
+        topup = TopUpService.create(
+            user_id=user_id,
+            platform=PLATFORM,
+            amount=body.get("amount", 0),
+            method=str(body.get("method", "auto") or "auto"),
+            callback_url=request.build_absolute_uri(TOPUP_CALLBACK_PATH),
+            username=str(body.get("username", "") or ""),
+        )
+    except TopUpError as exc:
+        logger.info("WebApp top-up refused for %s: %s", user_id, exc)
+        return Response({"ok": False, "error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except gw.GatewayError as exc:
+        logger.warning("WebApp top-up gateway failure for %s: %s", user_id, exc)
+        return Response({"ok": False, "error": str(exc)}, status=status.HTTP_402_PAYMENT_REQUIRED)
+    except Exception:  # pragma: no cover - defensive: never leak a traceback
+        logger.exception("WebApp top-up failed for %s", user_id)
+        return Response(
+            {"ok": False, "error": "درخواست شارژ ثبت نشد. دوباره تلاش کنید."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return Response(
+        {
+            "ok": True,
+            "topup": TopUpService.as_dict(topup),
+            "config": TopUpService.config(),
+        }
+    )
+
+
+@api_view(["POST"])
+@permission_classes([permissions.AllowAny])
+def webapp_topup_list(request):
+    """Return the top-up screen config and the caller's recent top-ups.
+
+    Returns:
+        ``200`` with ``config`` + ``topups``, ``403`` for a bad signature.
+    """
+    from apps.payments.topup import TopUpService
+
+    try:
+        user_id = _authenticate(request)
+    except MiniAppError as exc:
+        return _rejected(str(exc))
+    return Response(
+        {
+            "ok": True,
+            "config": TopUpService.config(),
+            "topups": [TopUpService.as_dict(row) for row in TopUpService.recent(user_id, PLATFORM)],
+        }
+    )
+
+
+@api_view(["POST"])
+@permission_classes([permissions.AllowAny])
+def webapp_topup_receipt(request):
+    """Attach a card-to-card receipt to a pending top-up.
+
+    The upload must belong to the caller; approval stays with the owner —
+    this endpoint never credits the wallet by itself.
+
+    Returns:
+        ``200`` with the updated top-up, ``403`` for a bad signature,
+        ``400`` when the receipt is rejected (foreign row, oversized, already
+        decided).
+    """
+    from apps.payments.topup import MAX_RECEIPT_BYTES, TopUpError, TopUpService
+
+    try:
+        user_id = _authenticate(request)
+    except MiniAppError as exc:
+        return _rejected(str(exc))
+
+    upload = request.data.get("receipt")
+    if not isinstance(upload, UploadedFile):
+        return Response(
+            {"ok": False, "error": "تصویر رسید ارسال نشده است."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if upload.size and upload.size > MAX_RECEIPT_BYTES:
+        return Response(
+            {"ok": False, "error": "حجم تصویر رسید بیش از حد مجاز است."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        topup = TopUpService.attach_receipt(
+            topup_id=int(request.data.get("topup_id", 0) or 0),
+            user_id=user_id,
+            filename=upload.name or "receipt.jpg",
+            data=upload.read(),
+        )
+    except TopUpError as exc:
+        return Response({"ok": False, "error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except (TypeError, ValueError):
+        return Response(
+            {"ok": False, "error": "شناسه درخواست نامعتبر است."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return Response({"ok": True, "topup": TopUpService.as_dict(topup)})
+
+
 def _tool_response(result: FileResult, facts: RoleFacts) -> HttpResponse:
     """Serialise a :class:`FileResult` as a download or as JSON.
 
@@ -340,6 +478,13 @@ def webapp_set_role(request):
             {"ok": False, "error": "user_id و role الزامی است."},
             status=status.HTTP_400_BAD_REQUEST,
         )
+    # Hard boundary: an admin may never mint another admin (or an owner) —
+    # otherwise the first sub-admin who reaches this endpoint could promote
+    # themselves. See apps.adminpanel.rbac.
+    from apps.adminpanel import rbac
+
+    if not rbac.may_grant_role(caller, role, platform=PLATFORM):
+        return _rejected(rbac.deny_message("grant_role"))
     try:
         facts = RoleService.set_role(user_id=target, platform=PLATFORM, role=role)
     except RoleError as exc:

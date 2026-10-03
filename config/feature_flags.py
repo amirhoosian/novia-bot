@@ -56,6 +56,12 @@ DEFAULT_FLAGS: dict[str, bool] = {
     "FILE_CLEANUP": True,  # auto-delete temporary uploads after 3 hours
     "REALTIME_PROGRESS": True,  # live download % / animated processing / upload %
     "WEBAPP": True,  # Telegram Mini App pages + JSON API (tools, wallet, admin)
+    # Off until FORCE_JOIN_CHANNELS names at least one channel: gates the whole
+    # bot behind a "join our channel" screen verified with getChatMember.
+    "FORCE_JOIN": False,  # mandatory channel membership
+    # The offline direct-link downloader (/download <url>): a plain HTTP(S) GET
+    # with size checks, no credentials and no private-address access.
+    "URL_UPLOADER": True,  # download a public HTTP(S) file and deliver it here
 }
 
 

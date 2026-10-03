@@ -361,13 +361,14 @@ class TestAdminCommands:
         handler.handle_command("1", MAIN, f"/admin_add {SUB} stats")
         assert "از قبل مدیر" in sent[0]
 
-    def test_admin_add_by_sub_admin_queues_approval(self) -> None:
+    def test_admin_add_by_sub_admin_is_denied(self) -> None:
+        """A sub-admin can never create admins — not even by asking."""
         AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="admins")
         handler, sent = make_handler()
-        with patch("apps.platforms.registry.get_connector"):
-            handler.handle_command("1", SUB, "/admin_add 555 wallet")
-        assert PendingApproval.objects.filter(action=CriticalAction.ADMIN_ADD).count() == 1
-        assert "در انتظار تایید" in sent[-1]
+        handler.handle_command("1", SUB, "/admin_add 555 wallet")
+        assert PendingApproval.objects.filter(action=CriticalAction.ADMIN_ADD).count() == 0
+        assert AdminUser.objects.filter(user_id="555").exists() is False
+        assert "مدیر اصلی" in sent[-1]
 
     def test_admin_remove(self) -> None:
         AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
@@ -439,12 +440,16 @@ class TestAdminCommands:
         handler.handle_command("1", MAIN, "/admin_plan_create sem نیم‌سال 200000 180")
         assert Plan.objects.filter(code="sem").exists()
 
-    def test_admin_plan_create_by_sub_queues_approval(self) -> None:
+    def test_admin_plan_create_by_sub_is_denied(self) -> None:
+        """Pricing is owner-only: a sub-admin is refused outright."""
+        from apps.subscriptions.models import Plan
+
         AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="plans")
         handler, sent = make_handler()
-        with patch("apps.platforms.registry.get_connector"):
-            handler.handle_command("1", SUB, "/admin_plan_create sem نیم‌سال 200000 180")
-        assert PendingApproval.objects.filter(action=CriticalAction.PLAN_CREATE).count() == 1
+        handler.handle_command("1", SUB, "/admin_plan_create sem نیم‌سال 200000 180")
+        assert PendingApproval.objects.filter(action=CriticalAction.PLAN_CREATE).count() == 0
+        assert Plan.objects.filter(code="sem").exists() is False
+        assert "مدیر اصلی" in sent[-1]
 
     def test_admin_plan_create_bad_number(self) -> None:
         handler, sent = make_handler()
@@ -509,14 +514,25 @@ class TestAdminCommands:
 
         WalletService.deposit(user_id="42", amount=1000)
         handler, sent = make_handler()
-        handler.handle_command("1", MAIN, "/admin_wallet 42 500")
+        with patch("apps.platforms.registry.get_connector"):
+            handler.handle_command("1", MAIN, "/admin_wallet 42 500 شارژ دستی")
         assert WalletService.balance_of(user_id="42") == 1500
+
+    def test_admin_wallet_edit_without_reason_is_refused(self) -> None:
+        """Money cannot move anonymously: the reason is mandatory."""
+        from apps.wallet.services import WalletService
+
+        WalletService.deposit(user_id="42", amount=1000)
+        handler, sent = make_handler()
+        handler.handle_command("1", MAIN, "/admin_wallet 42 500")
+        assert WalletService.balance_of(user_id="42") == 1000
+        assert "دلیل" in sent[0]
 
     def test_admin_wallet_edit_by_sub_queues_approval(self) -> None:
         AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="wallet")
         handler, sent = make_handler()
         with patch("apps.platforms.registry.get_connector"):
-            handler.handle_command("1", SUB, "/admin_wallet 42 500")
+            handler.handle_command("1", SUB, "/admin_wallet 42 500 تصحیح موجودی")
         assert PendingApproval.objects.filter(action=CriticalAction.WALLET_EDIT).count() == 1
 
     def test_admin_broadcast(self) -> None:

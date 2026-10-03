@@ -20,3 +20,7 @@ pillow-heif>=0.16,<2.0   # HEIC/HEIF photos from iPhones (very common on Bale)
 pikepdf>=9.0,<11.0     # PDF compression
 pypdfium2>=5.0,<7.0    # /convert → PNG and /pdf2img: renders PDF pages without
                        # poppler/ImageMagick (pure wheel, no system packages)
+pyzipper>=0.3.6,<1.0   # /archive_lock /archive_unlock: AES-256 password ZIPs.
+                       # Justification: the stdlib zipfile can only *read*
+                       # encrypted archives, so Word/Excel/image password
+                       # protection needs a writer (pure Python, no system deps).

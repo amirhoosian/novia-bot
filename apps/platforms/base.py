@@ -32,12 +32,76 @@ class PlatformConnector:
         """Send a plain text message."""
         raise NotImplementedError
 
+    def get_chat_member(self, chat_id: str, user_id: str) -> dict | None:
+        """Return the membership record of ``user_id`` inside ``chat_id``.
+
+        Platforms without a membership API keep the base implementation, which
+        answers ``None``. Callers (the mandatory-join gate) treat ``None`` as
+        *cannot verify* and let the user through — a missing API must never
+        lock a whole platform out of the bot.
+
+        Args:
+            chat_id: Chat/channel id or ``@username``.
+            user_id: Member to look up.
+
+        Returns:
+            The raw membership payload (``{"status": "member", …}``) or
+            ``None`` when the platform cannot answer.
+        """
+        return None
+
     def answer_callback_query(self, callback_query_id: str, text: str = "") -> dict:
         """Acknowledge an inline-button press so the client stops its spinner."""
         raise NotImplementedError
 
     def delete_message(self, chat_id: str, message_id: int) -> dict:
         """Delete a message (used to retire a status message)."""
+        raise NotImplementedError
+
+    def send_message_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
+        """Send a message with an inline keyboard.
+
+        Every live platform (Bale, Telegram) implements this; the declaration
+        lives here so the rest of the code can type-check against one contract.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message body.
+            markup: The inline keyboard payload.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        raise NotImplementedError
+
+    def edit_message_text(
+        self, chat_id: str, message_id: int, text: str, markup: dict | None = None
+    ) -> dict:
+        """Edit a message in place, optionally replacing its keyboard.
+
+        Args:
+            chat_id: Chat the message lives in.
+            message_id: Id of the message to rewrite.
+            text: New message body.
+            markup: New keyboard, or ``None`` to keep the current one.
+
+        Returns:
+            The API ``result`` payload.
+        """
+        raise NotImplementedError
+
+    def send_webapp_button(self, chat_id: str, text: str, label: str, webapp_url: str) -> dict:
+        """Send a message carrying a Mini App button.
+
+        Args:
+            chat_id: Target chat id.
+            text: Message body.
+            label: Button label.
+            webapp_url: HTTPS URL of the Mini App.
+
+        Returns:
+            The API ``result`` payload.
+        """
         raise NotImplementedError
 
     # Common HTTP helper methods

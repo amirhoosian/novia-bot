@@ -185,3 +185,114 @@ class PaymentRequest(models.Model):
         self.admin_note = reason[:500]
         self.reviewed_at = timezone.now()
         self.save(update_fields=["status", "reviewed_by", "admin_note", "reviewed_at"])
+
+
+class TopUpStatus(models.TextChoices):
+    """Lifecycle of a wallet top-up."""
+
+    #: Gateway round trip started, the user has not paid yet.
+    PENDING = "pending", "در انتظار پرداخت"
+    #: Card-to-card receipt uploaded, waiting for an admin decision.
+    RECEIPT = "receipt", "در انتظار تایید مدیر"
+    #: Money is in the wallet (verified gateway or approved receipt).
+    PAID = "paid", "پرداخت شده"
+    #: Admin refused the receipt.
+    REJECTED = "rejected", "رد شده"
+    #: The user abandoned a gateway payment.
+    EXPIRED = "expired", "منقضی"
+
+
+class TopUpMethod(models.TextChoices):
+    """How the top-up is being paid for."""
+
+    ZARINPAL = "zarinpal", "زرین‌پال"
+    IDPAY = "idpay", "آیدی‌پی"
+    CARD = "card", "کارت به کارت"
+
+
+class TopUp(models.Model):
+    """A wallet top-up: online gateway payment or card-to-card receipt.
+
+    The row is the single source of truth for the whole flow. A gateway
+    payment is credited by the **server** after the gateway's own
+    verification call — never on the client's word — while a card-to-card
+    receipt is credited only when an admin presses ``[✅ تایید]``. Crediting
+    is guarded by :attr:`is_paid`, so a webhook that arrives twice credits
+    the wallet once.
+    """
+
+    platform = models.CharField(max_length=50, default="telegram", db_index=True)
+    user_id = models.CharField(max_length=191, db_index=True)
+    username = models.CharField(max_length=128, blank=True)
+    #: Amount in rials — the same unit as ``Plan.price`` and ``Wallet.balance``.
+    amount = models.BigIntegerField(default=0)
+    currency = models.CharField(max_length=10, default="IRR")
+    method = models.CharField(max_length=20, choices=TopUpMethod.choices, default=TopUpMethod.CARD)
+    status = models.CharField(
+        max_length=20,
+        choices=TopUpStatus.choices,
+        default=TopUpStatus.PENDING,
+        db_index=True,
+    )
+    #: Gateway reference: ZarinPal ``authority`` / IDPay payment ``id``.
+    authority = models.CharField(max_length=64, blank=True, db_index=True)
+    #: Where the user is sent to pay (empty for card-to-card).
+    start_url = models.CharField(max_length=512, blank=True)
+    #: Gateway's own id for the settled payment (``ref_id`` / ``track_id``).
+    gateway_ref = models.CharField(max_length=64, blank=True)
+    receipt_image = models.ImageField(upload_to="topups/", blank=True, null=True)
+    admin_note = models.CharField(max_length=500, blank=True)
+    reviewed_by = models.CharField(max_length=191, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "topups"
+        ordering = ("-created_at",)
+        indexes = [models.Index(fields=["platform", "user_id", "-created_at"])]
+
+    def __str__(self) -> str:
+        return f"#{self.pk} {self.user_id} {self.amount} {self.method} {self.status}"
+
+    @property
+    def is_paid(self) -> bool:
+        """Whether the money has already been credited."""
+        return self.status == TopUpStatus.PAID
+
+    @property
+    def is_decided(self) -> bool:
+        """Whether no further admin decision is possible."""
+        return self.status in {
+            TopUpStatus.PAID,
+            TopUpStatus.REJECTED,
+            TopUpStatus.EXPIRED,
+        }
+
+    def approve(self, *, reviewer: str = "", note: str = "") -> None:
+        """Mark the top-up as paid (admin decision or gateway verification).
+
+        Args:
+            reviewer: Id of the admin, or ``system`` for a gateway.
+            note: Optional note stored with the decision.
+        """
+        self.status = TopUpStatus.PAID
+        self.reviewed_by = str(reviewer)
+        self.admin_note = note[:500]
+        self.reviewed_at = timezone.now()
+        self.paid_at = timezone.now()
+        self.save(update_fields=["status", "reviewed_by", "admin_note", "reviewed_at", "paid_at"])
+
+    def reject(self, *, reviewer: str = "", reason: str = "") -> None:
+        """Mark the top-up as rejected.
+
+        Args:
+            reviewer: Id of the rejecting admin.
+            reason: Why it was rejected (shown to the user).
+        """
+        self.status = TopUpStatus.REJECTED
+        self.reviewed_by = str(reviewer)
+        self.admin_note = reason[:500]
+        self.reviewed_at = timezone.now()
+        self.save(update_fields=["status", "reviewed_by", "admin_note", "reviewed_at"])

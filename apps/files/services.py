@@ -1966,3 +1966,299 @@ def reverse_lines_text(text: str) -> str:
         The text with its lines in reverse order.
     """
     return "\n".join(reversed(text.splitlines()))
+
+
+# ---------------------------------------------------------------------------
+# Password protection for *any* file, image watermarking, steganography
+# ---------------------------------------------------------------------------
+
+
+def _split_name(filename: str) -> tuple[str, str]:
+    """Split an uploaded file name into ``(stem, extension)``.
+
+    Args:
+        filename: Name as sent by the user (``report.docx``).
+
+    Returns:
+        The stem without the dot and the lower-cased extension. Both parts may
+        be empty when the name carries neither.
+    """
+    name = (filename or "").strip() or "file"
+    if "." in name and not name.startswith("."):
+        stem, ext = name.rsplit(".", 1)
+        if stem and ext:
+            return stem, ext.lower()
+    return name, ""
+
+
+def _aes_zip():
+    """Import ``pyzipper`` (AES ZIP writer/reader) lazily.
+
+    Returns:
+        The imported module.
+
+    Raises:
+        FileToolError: When the dependency is not installed.
+    """
+    try:
+        import pyzipper
+    except ImportError as exc:  # pragma: no cover - dependency missing
+        raise FileToolError("کتابخانه pyzipper نصب نیست (pip install pyzipper).") from exc
+    return pyzipper
+
+
+def archive_lock(data: bytes, filename: str = "", password: str = "") -> FileResult:
+    """Protect any file with a password by wrapping it in an AES-256 ZIP.
+
+    ZIP, DOCX, XLSX, images and PDFs all arrive as plain bytes, so one tool
+    covers every "password-protect this document" request: the original file
+    is stored inside an encrypted archive that 7-Zip, WinRAR, Windows Explorer
+    and macOS Archive Utility all open natively.
+
+    Args:
+        data: Raw bytes of the file to protect.
+        filename: Original name, kept as the archive entry name.
+        password: Password required to open the archive.
+
+    Returns:
+        A :class:`FileResult` carrying the ``*_protected.zip`` bytes.
+
+    Raises:
+        FileToolError: For an empty file or a missing password.
+    """
+    check_size(data)
+    secret = (password or "").strip()
+    if not secret:
+        raise FileToolError("رمز عبور را بفرستید (مثلاً /archive_lock رمز_من).")
+    pyzipper = _aes_zip()
+    stem, ext = _split_name(filename)
+    entry = f"{stem}.{ext}" if ext else stem
+    buffer = io.BytesIO()
+    try:
+        with pyzipper.AESZipFile(
+            buffer, "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES
+        ) as zf:
+            zf.setpassword(secret.encode("utf-8"))
+            zf.writestr(entry, data)
+    except Exception as exc:
+        raise FileToolError(f"ساخت آرشیو قفل‌دار ممکن نشد: {exc}") from exc
+    return FileResult(
+        data=buffer.getvalue(),
+        filename=f"{stem}_protected.zip",
+        mime_type="application/zip",
+        summary=(
+            "🔒 فایل داخل یک آرشیو ZIP با رمز AES-256 قرار گرفت "
+            "(در ویندوز، مک و 7-Zip باز می‌شود)."
+        ),
+        stats={"protected": 1, "entry": entry},
+    )
+
+
+def archive_unlock(data: bytes, filename: str = "", password: str = "") -> FileResult:
+    """Open a password-protected archive and return the file inside it.
+
+    Args:
+        data: Raw bytes of the archive.
+        filename: Archive name (used to build the result name on failure paths).
+        password: Password the archive was created with.
+
+    Returns:
+        A :class:`FileResult` with the original file bytes.
+
+    Raises:
+        FileToolError: For a missing password, a wrong password, an empty
+            archive or bytes that are not an archive at all.
+    """
+    secret = (password or "").strip()
+    if not secret:
+        raise FileToolError("رمز عبور را بفرستید (مثلاً /archive_unlock رمز_من).")
+    pyzipper = _aes_zip()
+    try:
+        with pyzipper.AESZipFile(io.BytesIO(data), "r") as zf:
+            zf.setpassword(secret.encode("utf-8"))
+            names = zf.namelist()
+            if not names:
+                raise FileToolError("این آرشیو خالی است.")
+            entry = names[0]
+            payload = zf.read(entry)
+    except FileToolError:
+        raise
+    except Exception as exc:
+        raise FileToolError("رمز عبور اشتباه است یا این فایل یک آرشیو قفل‌دار نیست.") from exc
+    if not payload:
+        raise FileToolError("فایل داخل آرشیو خالی است.")
+    kind = detect_file_type(payload, entry)
+    return FileResult(
+        data=payload,
+        filename=entry,
+        mime_type=_MIME_BY_TYPE.get(kind, "application/octet-stream"),
+        summary=f"🔓 قفل آرشیو باز شد — «{entry}» آزاد شد.",
+        stats={"entries": len(names)},
+    )
+
+
+def image_watermark(data: bytes, text: str = "", filename: str = "") -> FileResult:
+    """Stamp a repeating text watermark over an image.
+
+    The text is tiled across the picture with a translucent light fill, so it
+    stays visible in a thumbnail yet does not destroy the picture — the usual
+    "sample / دسته‌کار" marking.
+
+    Args:
+        data: Raw image bytes.
+        text: Watermark text (Persian or Latin).
+        filename: Original name (kept for the result name).
+
+    Returns:
+        A :class:`FileResult` with the watermarked image (PNG for lossless
+        sources, JPEG otherwise).
+
+    Raises:
+        FileToolError: For a missing watermark text or an unreadable image.
+    """
+    watermark = (text or "").strip()
+    if not watermark:
+        raise FileToolError("متن واترمارک را بفرستید (مثلاً DRAFT یا نمونه).")
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = open_image(data)
+    try:
+        base = image.convert("RGBA")
+        overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        width, height = base.size
+        font_size = max(16, min(width, height) // 10)
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", font_size)
+        except OSError:  # pragma: no cover - font missing on some systems
+            font = ImageFont.load_default()
+        label = watermark[:60]
+        box = draw.textbbox((0, 0), label, font=font)
+        cell_w = max(box[2] - box[0], 1) + width // 6
+        cell_h = max(box[3] - box[1], 1) + height // 4
+        for top in range(-cell_h, height + cell_h, cell_h):
+            for left in range(-cell_w, width + cell_w, cell_w):
+                draw.text((left, top), label, font=font, fill=(255, 255, 255, 70))
+        merged = Image.alpha_composite(base, overlay)
+        stem, ext = _split_name(filename)
+        keep_png = ext in {"png", "webp", "gif", "bmp"}
+        buffer = io.BytesIO()
+        if keep_png:
+            merged.convert("RGB").save(buffer, format="PNG")
+            out_name, out_mime = f"{stem}_marked.png", "image/png"
+        else:
+            merged.convert("RGB").save(buffer, format="JPEG", quality=92)
+            out_name, out_mime = f"{stem}_marked.jpg", "image/jpeg"
+    finally:
+        image.close()
+    return FileResult(
+        data=buffer.getvalue(),
+        filename=out_name,
+        mime_type=out_mime,
+        summary=f"💧 واترمارک «{label[:30]}» روی تصویر اعمال شد.",
+        stats={"width": width, "height": height},
+    )
+
+
+#: Bytes holding the message length in :func:`steg_hide` (big-endian uint32).
+STEG_HEADER_BYTES = 4
+
+
+def steg_hide(data: bytes, text: str = "", filename: str = "") -> FileResult:
+    """Hide a short text message inside a picture (least-significant bits).
+
+    Each message byte overwrites the lowest bit of three consecutive RGB
+    values, so the visible difference is imperceptible and the file stays a
+    plain PNG that any viewer opens. The first four bytes store the message
+    length, which is what :func:`steg_reveal` reads back.
+
+    Args:
+        data: Raw image bytes (any format Pillow reads).
+        text: The message to hide.
+        filename: Original name (kept for the result name).
+
+    Returns:
+        A :class:`FileResult`` with the PNG carrying the hidden message.
+
+    Raises:
+        FileToolError: When no message is given or the image is too small.
+    """
+    message = (text or "").strip()
+    if not message:
+        raise FileToolError("متن مخفی را بفرستید (مثلاً /steg_hide راز_من).")
+    payload = message.encode("utf-8")
+    blob = len(payload).to_bytes(STEG_HEADER_BYTES, "big") + payload
+    image = open_image(data)
+    try:
+        rgb = image.convert("RGB")
+        pixels = bytearray(rgb.tobytes())
+        needed = len(blob) * 8
+        if needed > len(pixels):
+            raise FileToolError(
+                f"پیام برای این تصویر طولانی است "
+                f"(حداکثر {max(len(pixels) // 8 - STEG_HEADER_BYTES, 0)} بایت)."
+            )
+        for index in range(needed):
+            byte = blob[index // 8]
+            bit = (byte >> (7 - index % 8)) & 1
+            pixels[index] = (pixels[index] & 0xFE) | bit
+        from PIL import Image
+
+        out = Image.frombytes("RGB", rgb.size, bytes(pixels))
+        buffer = io.BytesIO()
+        out.save(buffer, format="PNG")
+        out.close()
+        stem, _ = _split_name(filename)
+    finally:
+        image.close()
+    return FileResult(
+        data=buffer.getvalue(),
+        filename=f"{stem}_hidden.png",
+        mime_type="image/png",
+        summary=f"🕵️ پیام ({len(payload)} بایت) داخل تصویر مخفی شد.",
+        stats={"hidden_bytes": len(payload), "capacity_bytes": len(pixels) // 8},
+    )
+
+
+def steg_reveal(data: bytes, filename: str = "") -> FileResult:
+    """Read a message hidden in a picture by :func:`steg_hide`.
+
+    Args:
+        data: Raw image bytes.
+        filename: Original name (unused, kept for API symmetry).
+
+    Returns:
+        A :class:`FileResult` whose ``text`` is the hidden message.
+
+    Raises:
+        FileToolError: When the image carries no readable message.
+    """
+    image = open_image(data)
+    try:
+        pixels = image.convert("RGB").tobytes()
+    finally:
+        image.close()
+    header_bits = STEG_HEADER_BYTES * 8
+    if len(pixels) < header_bits:
+        raise FileToolError("این تصویر پیام مخفی ندارد.")
+    header = bytearray(STEG_HEADER_BYTES)
+    for index in range(header_bits):
+        header[index // 8] = (header[index // 8] << 1) | (pixels[index] & 1)
+    length = int.from_bytes(bytes(header), "big")
+    total = (STEG_HEADER_BYTES + length) * 8
+    if length == 0 or total > len(pixels):
+        raise FileToolError("پیام معتبری در این تصویر پیدا نشد.")
+    payload = bytearray(length)
+    for offset in range(header_bits, total):
+        bit = pixels[offset] & 1
+        position = offset - header_bits
+        payload[position // 8] = (payload[position // 8] << 1) | bit
+    try:
+        message = bytes(payload).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise FileToolError("پیام مخفی قابل خواندن نیست.") from exc
+    return FileResult(
+        text=message,
+        summary=f"🕵️ پیام مخفی ({length} بایت) استخراج شد.",
+        stats={"hidden_bytes": length},
+    )

@@ -22,6 +22,30 @@ from .utils import check_duplicate_transfer, format_transfer_response
 
 logger = logging.getLogger(__name__)
 
+#: Sent to a banned user instead of running their command.
+BANNED_NOTICE = "⛔️ حساب شما توسط مدیر مسدود شده است.\n" "در صورت اعتراض با پشتیبانی تماس بگیرید."
+
+
+def _is_banned(platform: str, user_id: str) -> bool:
+    """Return whether an admin has banned this user.
+
+    Args:
+        platform: Platform name (``telegram`` / ``bale``).
+        user_id: User id to check.
+
+    Returns:
+        ``True`` when the profile is flagged. Any storage failure means
+        "not banned": a broken lookup must never lock everybody out.
+    """
+    try:
+        from apps.users.models import UserProfile
+
+        profile = UserProfile.objects.filter(platform=platform, user_id=str(user_id)).first()
+        return bool(profile and profile.is_banned)
+    except Exception:  # pragma: no cover - storage failures fail open
+        logger.exception("Ban lookup failed for %s:%s", platform, user_id)
+        return False
+
 
 class HealthCheckAPIView(APIView):
     """Health check endpoint for webhook infrastructure."""
@@ -263,15 +287,35 @@ class BasePlatformWebhookAPIView(APIView):
                 "file_name": str(document.get("file_name") or "photo.jpg"),
                 "mime_type": "image/jpeg",
             }
-        if not FEATURE_FLAGS["FILES"]:
-            return False
-        from apps.files.commands import handle_document
-
         handler = get_command_handler(self.source_platform)
         if handler is None:
             return False
-        # A receipt for a pending card payment takes priority over file tools.
+        # Receipts are payments, not files: they are handled even while the
+        # file-tools flag is off (a wallet top-up must never depend on it).
         from apps.payments.commands import PendingPlan, handle_receipt
+        from apps.payments.topup import PendingTopUp, TopUpError, TopUpService
+
+        # A wallet top-up receipt outranks a plan receipt: the user was told
+        # "send the photo", and that photo must not land in the file tools.
+        pending_topup = PendingTopUp.pop(self.source_platform, user_id)
+        if pending_topup is not None:
+            try:
+                from apps.platforms.registry import get_connector
+
+                platform_file = get_connector(self.source_platform).download_file(
+                    str(document.get("file_id") or "")
+                )
+                TopUpService.attach_receipt(
+                    topup_id=pending_topup,
+                    user_id=user_id,
+                    filename=platform_file.filename or "receipt.jpg",
+                    data=platform_file.content,
+                )
+            except TopUpError as exc:
+                handler.send_message(chat_id, f"❌ {exc}")
+            except Exception:
+                logger.exception("Could not read the top-up receipt upload")
+            return True
 
         if PendingPlan.get(self.source_platform, user_id) is not None:
             try:
@@ -290,6 +334,11 @@ class BasePlatformWebhookAPIView(APIView):
             except Exception:
                 logger.exception("Could not read the receipt upload")
                 return True
+
+        if not FEATURE_FLAGS["FILES"]:
+            return False
+        from apps.files.commands import handle_document
+
         return handle_document(
             handler,
             chat_id,
@@ -382,10 +431,15 @@ class BasePlatformWebhookAPIView(APIView):
         # Registers filetool: — the buttons of the file-first flow (idempotent).
         from apps.files import callbacks as _file_callbacks  # noqa: F401
 
+        # Registers pay:/top: — the card-to-card decision buttons (idempotent).
+        from apps.payments import callbacks as _payment_callbacks  # noqa: F401
+
         # Registers sup: — the support ticket buttons (idempotent).
         from apps.support import callbacks as _support_callbacks  # noqa: F401
 
         # Importing the nav module registers the nav:/act: handlers (idempotent).
+        # Registers join: — the "I joined, check again" button (idempotent).
+        from . import join_gate as _join_gate  # noqa: F401
         from . import nav as _nav  # noqa: F401
         from .callbacks import dispatch_callback
 
@@ -402,6 +456,81 @@ class BasePlatformWebhookAPIView(APIView):
             message_id=str(message.get("message_id", "")),
         )
         return True
+
+    @staticmethod
+    def _update_actor(data: dict) -> tuple[str, str]:
+        """Return ``(chat_id, user_id)`` for the gates of an incoming update.
+
+        Both shapes the webhook sees are covered: a text/document message and
+        an inline-button press (``callback_query``).
+
+        Args:
+            data: Raw webhook JSON body.
+
+        Returns:
+            ``(chat_id, user_id)``; both empty when the update has no actor.
+        """
+        callback = data.get("callback_query")
+        if isinstance(callback, dict):
+            user_id = str((callback.get("from") or {}).get("id", "") or "")
+            message = callback.get("message") if isinstance(callback.get("message"), dict) else {}
+            chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
+            return str(chat.get("id") or user_id), user_id
+        extracted = BasePlatformWebhookAPIView._extract_update_text(data)
+        if extracted:
+            return extracted[0], extracted[1]
+        message = data.get("message") if isinstance(data.get("message"), dict) else {}
+        sender = message.get("from") if isinstance(message.get("from"), dict) else {}
+        user_id = str(sender.get("id", "") or "")
+        return user_id, user_id
+
+    def _gate_update(self, data: dict) -> str:
+        """Return the gate name when this update must not be dispatched.
+
+        Two gates protect the bot, and both answer with a single message:
+
+        * the SuperAdmin's **global maintenance kill switch**
+          (:mod:`apps.core.bot_settings`) — everything stops but the notice;
+        * a **banned user** — their updates are acknowledged and dropped, so a
+          ban actually means something.
+
+        Payment confirmations always pass: money must never be swallowed by a
+        maintenance window, and the owner is never gated out of their bot.
+
+        Args:
+            data: Raw webhook JSON body.
+
+        Returns:
+            ``""`` when the update may continue, otherwise ``maintenance`` or
+            ``banned``.
+        """
+        if data.get("pre_checkout_query") or data.get("successful_payment"):
+            return ""
+        message = data.get("message") if isinstance(data.get("message"), dict) else {}
+        if message.get("successful_payment"):
+            return ""
+        chat_id, user_id = self._update_actor(data)
+        if not user_id:
+            return ""
+        from apps.core import bot_settings
+        from apps.core.permissions import is_main_admin
+
+        if is_main_admin(user_id, self.source_platform):
+            return ""
+        if bot_settings.maintenance_enabled():
+            self._notify(self.source_platform, chat_id, bot_settings.maintenance_message())
+            return "maintenance"
+        if _is_banned(self.source_platform, user_id):
+            self._notify(self.source_platform, chat_id, BANNED_NOTICE)
+            return "banned"
+        # Mandatory channel membership: verified server-side, never on the
+        # client's word (see apps.bridge.join_gate).
+        from . import join_gate
+
+        if join_gate.enabled() and join_gate.missing_channel(self.source_platform, user_id):
+            join_gate.send_gate(self.source_platform, chat_id)
+            return "force_join"
+        return ""
 
     @staticmethod
     def _notify(platform: str, chat_id: str, text: str) -> None:
@@ -463,6 +592,11 @@ class BasePlatformWebhookAPIView(APIView):
             return Response(
                 {"detail": "Unauthorized webhook request."}, status=status.HTTP_401_UNAUTHORIZED
             )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        gate = self._gate_update(data)
+        if gate:
+            return Response({"ok": True, "event": gate}, status=status.HTTP_200_OK)
 
         # [DISABLED:FILE_TRANSFER] While the file bridge is off, the webhook only serves
         # bot commands: the relay serializer/identity lookup is skipped so that real

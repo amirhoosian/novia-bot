@@ -30,6 +30,9 @@
     state: "/api/v1/webapp/state/",
     convert: "/api/v1/webapp/tools/convert/",
     wallet: "/api/v1/webapp/wallet/",
+    topup: "/api/v1/webapp/topup/",
+    topupList: "/api/v1/webapp/topup/list/",
+    topupReceipt: "/api/v1/webapp/topup/receipt/",
     ask: "/api/v1/webapp/ask/",
     adminOverview: "/api/v1/webapp/admin/overview/",
     adminRole: "/api/v1/webapp/admin/role/"
@@ -39,6 +42,10 @@
     route: "home",
     dashboard: null,
     wallet: null,
+    topup: null,
+    tuAmount: 100000,
+    tuMethod: "auto",
+    tuBusy: false,
     tools: [],
     category: "all",
     modalTool: null,
@@ -311,7 +318,7 @@
       '<div class="glass p-4 grad-ring" style="border:none">' +
         '<div class="glass p-4 flex items-center justify-between">' +
           '<div><p class="text-[11px] text-muted">موجودی کیف پول</p>' +
-          '<p class="text-2xl font-extrabold num mt-0.5">' + fa(w.balance) + ' <span class="text-sm font-semibold text-muted">تومان</span></p></div>' +
+          '<p class="text-2xl font-extrabold num mt-0.5">' + fa(w.balance) + ' <span class="text-sm font-semibold text-muted">ریال</span></p></div>' +
           '<button class="btn-primary px-4 py-2 text-[13px]" data-recharge>شارژ حساب</button>' +
         "</div>" +
       "</div>" +
@@ -353,6 +360,220 @@
         '<p class="text-[11px] text-muted mt-1">' + sub + "</p>" +
         (current ? '<p class="text-[11px] text-cyan mt-2">اشتراک فعلی شما</p>' : "") +
       "</div></div>";
+  }
+
+  // ------------------------------------------------------- top-up view
+  /* Wallet top-up (Task 2): pick an amount, then either jump to the online
+     gateway or pay card-to-card and upload the receipt. Nothing here decides
+     anything — the server verifies the gateway (or the owner taps approve). */
+  var TU_PRESETS = [50000, 100000, 500000, 1000000];
+
+  function tuData() { return S.topup; }
+
+  function tuConfig() {
+    var data = tuData();
+    return (data && data.config) || {
+      gateway: "", gateway_label: "", card: null,
+      min_amount: 10000, max_amount: 100000000, sales_open: true
+    };
+  }
+
+  function tuRows() { return (tuData() && tuData().topups) || []; }
+
+  /* The newest card top-up that still needs its receipt: that is the row the
+     upload button must target, so a user never pays twice for one transfer. */
+  function tuAwaiting() {
+    var rows = tuRows();
+    for (var i = 0; i < rows.length; i += 1) {
+      if (rows[i].method === "card" && rows[i].status === "pending") { return rows[i]; }
+    }
+    return null;
+  }
+
+  function tuStatusChip(status, label) {
+    var tone = status === "paid" ? ["rgba(34,197,94,.14)", "#86EFAC", "✅"]
+      : status === "rejected" ? ["rgba(239,68,68,.14)", "#FCA5A5", "❌"]
+      : status === "expired" ? ["rgba(107,114,128,.16)", "#9CA3AF", "⏹"]
+      : ["rgba(245,158,11,.14)", "#FCD34D", "⏳"];
+    return '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold" style="background:' +
+      tone[0] + ";color:" + tone[1] + '">' + tone[2] + " " + esc(label) + "</span>";
+  }
+
+  function renderTopup() {
+    var data = tuData();
+    if (!data) { return skeleton(); }
+    var cfg = tuConfig();
+    var online = !!cfg.gateway;
+    if (!S.tuMethod) { S.tuMethod = online ? "gateway" : "card"; }
+    var amount = S.tuAmount;
+    var valid = amount >= cfg.min_amount && amount <= cfg.max_amount;
+    var awaiting = tuAwaiting();
+    var rows = tuRows();
+
+    return '<section class="view-enter space-y-4">' +
+      '<div class="flex items-center justify-between gap-3">' +
+        '<div><h1 class="text-lg font-extrabold">⬆️ شارژ کیف پول</h1>' +
+        '<p class="text-[12px] text-muted mt-1">موجودی فعلی: <span class="num font-bold">' +
+          fa((S.wallet && S.wallet.balance) || 0) + "</span> ریال</p></div>" +
+        '<button class="btn-ghost px-3 py-2 text-[12px]" data-route="wallet">بازگشت</button>' +
+      "</div>" +
+
+      (!cfg.sales_open
+        ? '<div class="rounded-xl px-3 py-2 text-[12px] font-semibold" style="background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);color:#FCA5A5">' +
+            "⛔️ فروش موقتاً متوقف است؛ لطفاً ساعاتی دیگر تلاش کنید.</div>"
+        : "") +
+
+      '<div class="glass p-4 space-y-3">' +
+        '<p class="text-[12px] text-muted">مبلغ شارژ (ریال)</p>' +
+        '<div class="grid grid-cols-4 gap-2">' +
+          TU_PRESETS.map(function (value) {
+            var active = value === amount;
+            return '<button class="rounded-xl py-2 text-[12px] font-bold num ' +
+              (active ? "btn-primary" : "glass-soft") + '" data-tu-amount="' + value + '">' +
+              fa(value) + "</button>";
+          }).join("") +
+        "</div>" +
+        '<input id="tu-amount" type="number" inputmode="numeric" value="' + esc(amount) +
+          '" class="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-[13px] num outline-none focus:border-violet">' +
+        '<p class="text-[11px] text-muted">بین ' + fa(cfg.min_amount) + " و " + fa(cfg.max_amount) +
+          " ریال — پرداخت به ریال انجام می‌شود.</p>" +
+      "</div>" +
+
+      (online
+        ? '<div class="grid grid-cols-2 gap-2">' +
+            '<button class="rounded-xl py-2 text-[12px] font-bold ' +
+              (S.tuMethod === "gateway" ? "btn-primary" : "glass-soft") + '" data-tu-method="gateway">' +
+              "🌐 پرداخت آنلاین</button>" +
+            '<button class="rounded-xl py-2 text-[12px] font-bold ' +
+              (S.tuMethod === "card" ? "btn-primary" : "glass-soft") + '" data-tu-method="card">' +
+              "💳 کارت به کارت</button>" +
+          "</div>"
+        : "") +
+
+      (!online || S.tuMethod === "gateway"
+        ? '<button class="btn-primary w-full py-3 text-[14px]" data-tu-create="gateway"' +
+            (!cfg.sales_open || !valid || S.tuBusy ? " disabled" : "") + ">" +
+            (S.tuBusy ? "در حال ثبت…" : "💳 پرداخت آنلاین (" + esc(cfg.gateway_label) + ")") +
+          "</button>"
+        : "") +
+
+      (!online || S.tuMethod === "card"
+        ? '<div class="glass p-4 space-y-3">' +
+            (cfg.card
+              ? row("شماره کارت", '<span class="num" dir="ltr">' + esc(cfg.card.number) + "</span>") +
+                row("به نام", esc(cfg.card.holder)) +
+                row("بانک", esc(cfg.card.bank || "—"))
+              : '<p class="text-[12px] text-muted">در حال حاضر امکان کارت به کارت فعال نیست.</p>') +
+            '<button class="btn-primary w-full py-3 text-[14px]" data-tu-create="card"' +
+              (!cfg.sales_open || !cfg.card || !valid || S.tuBusy ? " disabled" : "") + ">" +
+              (awaiting ? "📷 ارسال رسید واریز" : "🧾 ثبت درخواست کارت به کارت") + "</button>" +
+            (awaiting
+              ? '<div class="glass-soft p-3 space-y-2">' +
+                  '<p class="text-[12px] font-bold">' +
+                    fa(awaiting.amount) + " ریال — در انتظار رسید</p>" +
+                  '<p class="text-[11px] text-muted">رسید واریز را انتخاب کنید تا برای مدیر ارسال شود.</p>' +
+                  '<input type="file" id="tu-receipt" accept="image/*" class="hidden">' +
+                  '<button class="btn-primary w-full py-2 text-[13px]" data-tu-receipt' +
+                    (S.tuBusy ? " disabled" : "") + ">🖼 انتخاب تصویر رسید</button>" +
+                "</div>"
+              : "") +
+          "</div>"
+        : "") +
+
+      '<div class="glass p-4">' +
+        '<p class="font-bold text-sm mb-3">درخواست‌های اخیر شارژ</p>' +
+        (rows.length
+          ? '<div class="space-y-2">' + rows.map(function (t) {
+              return '<div class="glass-soft px-3 py-2 flex items-center gap-3">' +
+                '<span class="text-lg">' + (t.method === "card" ? "💳" : "🌐") + "</span>" +
+                '<div class="min-w-0 flex-1"><p class="text-[13px] font-semibold num">' +
+                  fa(t.amount) + " ریال</p>" +
+                '<p class="text-[11px] text-muted">' + esc(t.method_label) + " · " + when(t.created_at) + "</p></div>" +
+                '<span class="flex items-center gap-2">' + tuStatusChip(t.status, t.status_label) +
+                  (t.payment_url
+                    ? '<button class="btn-primary px-2 py-1 text-[11px]" data-tu-resume="' +
+                      esc(t.payment_url) + '">ادامه</button>'
+                    : "") +
+                "</span></div>";
+            }).join("") + "</div>"
+          : '<p class="text-[12px] text-muted text-center py-4">هنوز درخواستی ثبت نشده است.</p>') +
+      "</div>" +
+      "</section>";
+  }
+
+  function loadTopup() {
+    return call(API.topupList, { method: "POST" }).then(function (res) {
+      if (res.ok && res.data.ok) { S.topup = res.data; }
+      else { toast((res.data && res.data.error) || "دریافت وضعیت شارژ ممکن نشد", "err"); }
+      return res;
+    });
+  }
+
+  function createTopup(method) {
+    if (S.tuBusy) { return; }
+    var cfg = tuConfig();
+    var input = el("tu-amount");
+    var amount = parseInt((input && input.value) || S.tuAmount, 10);
+    if (!amount || amount < cfg.min_amount || amount > cfg.max_amount) {
+      toast("مبلغ باید بین " + fa(cfg.min_amount) + " و " + fa(cfg.max_amount) + " ریال باشد", "err");
+      return;
+    }
+    S.tuAmount = amount;
+
+    // Card flow: a request that is only waiting for its receipt is reused —
+    // the user transfers once, then uploads against the same row.
+    if (method === "card") {
+      var awaiting = tuAwaiting();
+      if (awaiting && awaiting.amount === amount) {
+        var picker = el("tu-receipt");
+        if (picker) { picker.click(); }
+        return;
+      }
+    }
+
+    S.tuBusy = true;
+    render();
+    call(API.topup, { method: "POST", body: { init_data: INIT, amount: amount, method: method } })
+      .then(function (res) {
+        S.tuBusy = false;
+        if (!res.ok || !res.data.ok) {
+          toast((res.data && res.data.error) || "درخواست شارژ ثبت نشد", "err");
+          render();
+          return;
+        }
+        var created = res.data.topup;
+        if (created.payment_url) {
+          toast("انتقال به درگاه پرداخت…", "ok");
+          window.location.href = created.payment_url;
+          return;
+        }
+        toast("درخواست شارژ ثبت شد؛ حالا رسید واریز را بفرستید", "ok");
+        loadTopup().then(render);
+      });
+  }
+
+  function sendReceipt(file, topupId) {
+    if (!file || S.tuBusy) { return; }
+    if (file.size > 10 * 1024 * 1024) {
+      toast("حجم تصویر رسید بیش از حد مجاز است", "err");
+      return;
+    }
+    var form = new FormData();
+    form.append("init_data", INIT);
+    form.append("topup_id", String(topupId));
+    form.append("receipt", file, file.name || "receipt.jpg");
+    S.tuBusy = true;
+    render();
+    call(API.topupReceipt, { method: "POST", body: form }).then(function (res) {
+      S.tuBusy = false;
+      if (res.ok && res.data.ok) {
+        toast("رسید ثبت شد و برای تایید به مدیر ارسال شد", "ok");
+        loadTopup().then(render);
+      } else {
+        toast((res.data && res.data.error) || "ارسال رسید ممکن نشد", "err");
+        render();
+      }
+    });
   }
 
   // --------------------------------------------------------- admin view
@@ -415,6 +636,7 @@
     if (S.route === "tools") { view.innerHTML = renderTools(); }
     else if (S.route === "ai") { view.innerHTML = renderAI(); }
     else if (S.route === "wallet") { view.innerHTML = renderWallet(); }
+    else if (S.route === "topup") { view.innerHTML = renderTopup(); }
     else if (S.route === "admin") { view.innerHTML = renderAdmin(); if (role().is_staff) { loadAdmin(); } }
     else { view.innerHTML = renderHome(); }
 
@@ -425,8 +647,24 @@
   }
 
   function navigate() {
-    var hash = (location.hash || "#/home").replace("#/", "");
-    S.route = ["home", "tools", "ai", "wallet", "admin"].indexOf(hash) >= 0 ? hash : "home";
+    var raw = (location.hash || "#/home").replace("#/", "");
+    var parts = raw.split("?");
+    S.route = ["home", "tools", "ai", "wallet", "topup", "admin"].indexOf(parts[0]) >= 0
+      ? parts[0] : "home";
+
+    if (S.route === "topup") {
+      var result = new URLSearchParams(parts[1] || "").get("result");
+      loadTopup().then(function () {
+        render();
+        if (result === "success") {
+          toast("✅ پرداخت انجام شد و به کیف پول اضافه شد", "ok");
+          refreshState();
+        } else if (result) {
+          toast("پرداخت انجام نشد یا هنوز تایید نشده است", "err");
+        }
+      });
+      return;
+    }
     render();
   }
 
@@ -450,7 +688,11 @@
     resize: { label: "عرض تصویر", placeholder: "800" },
     compress_img: { label: "کیفیت", placeholder: "70" },
     ocr: { label: "زبان", placeholder: "fas+eng" },
-    count: { label: "واژه/عبارت", placeholder: "متنی برای شمارش" }
+    count: { label: "واژه/عبارت", placeholder: "متنی برای شمارش" },
+    archive_lock: { label: "رمز عبور", placeholder: "رمز دلخواه" },
+    archive_unlock: { label: "رمز عبور", placeholder: "رمز آرشیو" },
+    img_watermark: { label: "متن واترمارک", placeholder: "مثلاً نمونه" },
+    steg_hide: { label: "متن مخفی", placeholder: "متنی که در عکس پنهان می‌شود" }
   };
 
   function openTool(action) {
@@ -651,15 +893,49 @@
 
   // ------------------------------------------------------------- events
   document.addEventListener("click", function (event) {
-    var target = event.target.closest("[data-close], [data-cat], [data-tool], [data-route], [data-recharge], [data-role-for]");
+    var target = event.target.closest(
+      "[data-close], [data-cat], [data-tool], [data-route], [data-recharge], [data-role-for]," +
+      " [data-tu-amount], [data-tu-method], [data-tu-create], [data-tu-receipt], [data-tu-resume]"
+    );
     if (!target) { return; }
 
     if (target.hasAttribute("data-close")) { closeModal(); }
     if (target.hasAttribute("data-cat")) { S.category = target.getAttribute("data-cat"); render(); }
     if (target.hasAttribute("data-tool")) { openTool(target.getAttribute("data-tool")); }
     if (target.hasAttribute("data-route")) { location.hash = "#/" + target.getAttribute("data-route"); }
-    if (target.hasAttribute("data-recharge")) {
-      toast("برای شارژ، از بخش اشتراک پلن بخرید", "ok");
+    if (target.hasAttribute("data-recharge")) { location.hash = "#/topup"; }
+    if (target.hasAttribute("data-tu-amount")) {
+      S.tuAmount = Number(target.getAttribute("data-tu-amount")) || S.tuAmount;
+      render();
+    }
+    if (target.hasAttribute("data-tu-method")) {
+      S.tuMethod = target.getAttribute("data-tu-method");
+      render();
+    }
+    if (target.hasAttribute("data-tu-create")) {
+      createTopup(target.getAttribute("data-tu-create"));
+    }
+    if (target.hasAttribute("data-tu-receipt")) {
+      var picker = el("tu-receipt");
+      if (picker) { picker.click(); }
+    }
+    if (target.hasAttribute("data-tu-resume")) {
+      window.location.href = target.getAttribute("data-tu-resume");
+    }
+  });
+
+  document.addEventListener("change", function (event) {
+    if (event.target && event.target.id === "tu-receipt") {
+      var file = event.target.files && event.target.files[0];
+      var awaiting = tuAwaiting();
+      if (file && awaiting) { sendReceipt(file, awaiting.id); }
+      event.target.value = "";
+    }
+  });
+
+  document.addEventListener("input", function (event) {
+    if (event.target && event.target.id === "tu-amount") {
+      S.tuAmount = parseInt(event.target.value, 10) || 0;
     }
   });
 

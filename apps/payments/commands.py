@@ -337,6 +337,59 @@ def handle_decision_callback(
             logger.exception("Could not notify the payer")
 
 
+def handle_topup_decision(
+    *,
+    platform: str,
+    callback_data: str,
+    callback_query_id: str,
+    user_id: str,
+    chat_id: str,
+) -> None:
+    """Approve or reject a card-to-card **wallet top-up** from an inline button.
+
+    The owner and any sub-admin holding the ``wallet`` permission may decide —
+    never a plain user, and never a sub-admin without that permission (the
+    permission boundary is re-checked here, not just hidden in the UI).
+
+    Args:
+        platform: Platform name.
+        callback_data: ``top:ok:<id>`` or ``top:no:<id>``.
+        callback_query_id: Id used to acknowledge the press.
+        user_id: Id of the admin who pressed.
+        chat_id: Chat the button belongs to.
+    """
+    from apps.core.permissions import has_permission, is_main_admin
+
+    from .topup import APPROVE_PREFIX, REJECT_PREFIX, TopUpService
+
+    allowed = is_main_admin(user_id, platform) or has_permission(user_id, "wallet", platform)
+    if not allowed:
+        try:
+            _connector(platform).answer_callback_query(callback_query_id, "⛔️ دسترسی ندارید")
+        except Exception:  # pragma: no cover - toast is best-effort
+            logger.debug("Could not answer callback")
+        return
+
+    try:
+        topup_id = int(callback_data.rsplit(":", 1)[-1])
+    except (TypeError, ValueError):
+        return
+
+    if callback_data.startswith(APPROVE_PREFIX):
+        _, message = TopUpService.approve(topup_id=topup_id, reviewer=user_id)
+    elif callback_data.startswith(REJECT_PREFIX):
+        _, message = TopUpService.reject(
+            topup_id=topup_id, reviewer=user_id, reason="توسط مدیر رد شد"
+        )
+    else:  # pragma: no cover - the router only routes registered prefixes
+        return
+
+    try:
+        _connector(platform).answer_callback_query(callback_query_id, message[:200])
+    except Exception:  # pragma: no cover - toast is best-effort
+        logger.debug("Could not answer callback")
+
+
 class PendingPlan:
     """Remembers the plan a user is about to pay for (per process)."""
 

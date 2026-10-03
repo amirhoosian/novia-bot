@@ -15,6 +15,8 @@ from .services import (
     OCR_LANGUAGES,
     FileResult,
     FileToolError,
+    archive_lock,
+    archive_unlock,
     check_size,
     compress_image,
     compress_pdf,
@@ -26,6 +28,7 @@ from .services import (
     fix_persian_text,
     human_size,
     image_to_pdf,
+    image_watermark,
     merge_pdfs,
     number_lines_text,
     ocr_image,
@@ -39,6 +42,8 @@ from .services import (
     reverse_lines_text,
     sort_lines_text,
     split_pdf,
+    steg_hide,
+    steg_reveal,
     to_lower,
     to_upper,
     trim_spaces,
@@ -82,6 +87,11 @@ ACTION_HELP: dict[str, str] = {
     str(FileAction.PDF_ROTATE): "چرخاندن صفحات PDF — /pdf_rotate 90",
     str(FileAction.PDF_DELETE_PAGES): "حذف صفحات — /pdf_delete_pages 1-3,5",
     str(FileAction.PDF_EXTRACT_PAGES): "نگه داشتن فقط چند صفحه — /pdf_extract_pages 1-3",
+    str(FileAction.ARCHIVE_LOCK): "قفل هر فایل (Word، Excel، عکس، ZIP) با رمز — /archive_lock رمز",
+    str(FileAction.ARCHIVE_UNLOCK): "باز کردن قفل آرشیو — /archive_unlock رمز",
+    str(FileAction.IMG_WATERMARK): "واترمارک متنی روی عکس — /img_watermark متن",
+    str(FileAction.STEG_HIDE): "مخفی کردن متن داخل عکس — /steg_hide متن",
+    str(FileAction.STEG_REVEAL): "استخراج متن مخفی شده از عکس",
     str(FileAction.SORT_LINES): "مرتب‌سازی خطوط متن (عددی یا الفبایی)",
     str(FileAction.FIX_PERSIAN): "تصحیح حروف عربی ي و ك به ی و ک",
     str(FileAction.ADD_NUMBERS): "شماره‌گذاری ابتدای هر خط",
@@ -196,6 +206,16 @@ def run_file_action(action: str, data: bytes, filename: str = "", argument: str 
         return pdf_edit_pages(data, argument, keep=False)
     if action == FileAction.PDF_EXTRACT_PAGES:
         return pdf_edit_pages(data, argument, keep=True)
+    if action == FileAction.ARCHIVE_LOCK:
+        return archive_lock(data, filename, argument)
+    if action == FileAction.ARCHIVE_UNLOCK:
+        return archive_unlock(data, filename, argument)
+    if action == FileAction.IMG_WATERMARK:
+        return image_watermark(data, argument, filename)
+    if action == FileAction.STEG_HIDE:
+        return steg_hide(data, argument, filename)
+    if action == FileAction.STEG_REVEAL:
+        return steg_reveal(data, filename)
     if action == FileAction.EXTRACT:
         text = extract_text(data, filename)
         return FileResult(
@@ -283,6 +303,14 @@ def help_text() -> str:
         "برای ابزارهای فایل‌محور، فایل را بعد از دستور ارسال کنید.",
         "مثال: فایل را بفرستید و بعد /extract را بزنید.",
     ]
+    from config.feature_flags import FEATURE_FLAGS
+
+    if FEATURE_FLAGS.get("URL_UPLOADER"):
+        lines += [
+            "",
+            "🌐 دانلود از لینک:",
+            "• /download «لینک مستقیم» — دریافت فایل از اینترنت و ارسال در همین چت",
+        ]
     return "\n".join(lines)
 
 

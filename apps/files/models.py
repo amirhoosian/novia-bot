@@ -32,6 +32,12 @@ class FileAction(models.TextChoices):
     PDF_ROTATE = "pdf_rotate", "چرخاندن صفحات"
     PDF_DELETE_PAGES = "pdf_delete_pages", "حذف صفحات"
     PDF_EXTRACT_PAGES = "pdf_extract_pages", "استخراج صفحات"
+    # --- protection / hiding -------------------------------------------
+    ARCHIVE_LOCK = "archive_lock", "قفل فایل با رمز"
+    ARCHIVE_UNLOCK = "archive_unlock", "باز کردن قفل فایل"
+    IMG_WATERMARK = "img_watermark", "واترمارک عکس"
+    STEG_HIDE = "steg_hide", "مخفی کردن متن در عکس"
+    STEG_REVEAL = "steg_reveal", "استخراج متن مخفی"
     # --- text -----------------------------------------------------------
     SORT_LINES = "sort_lines", "مرتب‌سازی خطوط"
     FIX_PERSIAN = "fix_persian", "تصحیح حروف فارسی"

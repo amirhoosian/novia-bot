@@ -29,9 +29,10 @@ _SCREEN_TEXT: dict[str, str] = {
     ),
     K.AI: (
         "🤖 <b>هوش مصنوعی</b>\n\n"
-        "• 💬 پرسش — سوال خود را بعد از /ask بنویسید\n"
+        "روی دکمهٔ مورد نظر بزنید و پیام خود را بنویسید:\n"
+        "• 💬 پرسش — سوالتان را بفرستید\n"
         "• 📝 خلاصه — متن را بفرستید تا خلاصه شود\n"
-        "• 🌐 ترجمه — /translate en متن\n\n"
+        "• 🌐 ترجمه — زبان و متن را بنویسید\n\n"
         "این بخش به AI_API_KEY نیاز دارد؛ اگر تنظیم نشده باشد پیام\n"
         "«در حال راه‌اندازی» دریافت می‌کنید."
     ),
@@ -51,37 +52,39 @@ _SCREEN_TEXT: dict[str, str] = {
         "🔢 شمارش کلمات و عبارت • 🧹 حذف تکراری • ✂️ حذف فاصله\n"
         "🔠 بزرگ • 🔡 کوچک\n"
         "🔤 مرتب‌سازی خطوط • ✏️ تصحیح حروف فارسی\n"
-        "🔢 شماره‌گذاری خطوط • ↩️ وارونه‌سازی متن"
+        "🔢 شماره‌گذاری خطوط • ↩️ وارونه‌سازی متن\n\n"
+        "🔒 <b>امنیت و مخفی‌سازی</b>\n"
+        "🔒 قفل فایل • 🔓 باز کردن قفل فایل\n"
+        "💧 واترمارک عکس • 🕵️ متن مخفی • 👁 استخراج متن مخفی"
     ),
     K.WALLET: (
         "👛 <b>کیف پول</b>\n\n"
-        "• 👛 موجودی — دستور /wallet\n"
-        "• 📄 تراکنش‌ها — دستور /history\n"
-        "• ⬆️ شارژ — با مدیر تماس بگیرید تا کیف پول شما شارژ شود\n\n"
+        "همه کارها با دکمه‌های همین صفحه انجام می‌شود:\n"
+        "• 👛 موجودی — دکمه «موجودی»\n"
+        "• 📄 تراکنش‌ها — دکمه «تراکنش‌ها»\n"
+        "• ⬆️ شارژ — دکمه «شارژ کیف پول»\n\n"
         "پرداخت اشتراک‌ها کارت‌به‌کارت است و پس از تایید مدیر فعال می‌شود."
     ),
     K.SUBS: (
         "⭐ <b>اشتراک</b>\n\n"
-        "• 📦 پلن‌ها — /plans\n"
-        "• ⭐ اشتراک من — /my_subscription\n"
-        "• 🛒 خرید یا تمدید — /subscribe «کد پلن»\n"
-        "• 🚫 لغو — /cancel_subscription\n\n"
+        "خرید، تمدید و لغو فقط با دکمه‌های همین صفحه:\n"
+        "• 📦 پلن‌ها — دکمه «پلن‌ها»\n"
+        "• ⭐ اشتراک من — دکمه «اشتراک من»\n"
+        "• 🛒 خرید یا تمدید — دکمه «خرید / تمدید»\n"
+        "• 🚫 لغو — دکمه «لغو اشتراک»\n\n"
         "پرداخت کارت‌به‌کارت انجام می‌شود؛ رسید را بفرستید تا تایید شود."
     ),
     K.HELP: (
         "❓ <b>راهنمای سریع</b>\n\n"
-        "📋 پایه: /start /help /about /reset /status\n"
-        "🤖 هوش مصنوعی: /ask /summarize /translate\n"
-        "💳 اشتراک: /plans /subscribe /my_subscription /cancel_subscription\n"
-        "👛 کیف پول: /wallet /history\n"
-        "🧰 فایل: /extract /wordcount /convert /ocr /merge /split /compress\n"
-        "🧹 متن: /upper /lower /trim /count /dedupe\n\n"
-        "برای فهرست کامل: /help"
+        "هر بخش را با دکمه‌های زیر باز کنید — نیازی به تایپ دستور نیست:\n"
+        "📋 پایه • 🤖 هوش مصنوعی • 🧰 ابزار فایل\n"
+        "💳 پرداخت و اشتراک • 👛 کیف پول\n\n"
+        "برای فهرست کامل دستورها: /help"
     ),
     K.STATUS: (
         "🩺 <b>وضعیت سرویس‌ها</b>\n\n"
-        "برای دیدن وضعیت دقیق هر سرویس (فعال / در حال توسعه / غیرفعال)\n"
-        "دستور /status را بزنید."
+        "دکمهٔ «🔄 بروزرسانی» را بزنید تا وضعیت دقیق هر سرویس "
+        "(فعال / در حال توسعه / غیرفعال) نمایش داده شود."
     ),
     K.ABOUT: (
         "ℹ️ <b>درباره ربات</b>\n\n"
@@ -91,10 +94,17 @@ _SCREEN_TEXT: dict[str, str] = {
         "بیشتر ابزارهای فایل کاملاً آفلاین کار می‌کنند."
     ),
     K.HISTORY: (
-        "📄 <b>تراکنش‌های کیف پول</b>\n\n" "برای دیدن فهرست تراکنش‌ها دستور /history را بزنید."
+        "📄 <b>تراکنش‌های کیف پول</b>\n\n"
+        "دکمهٔ «📄 تراکنش‌ها» را بزنید تا فهرست آخرین تراکنش‌ها نمایش داده شود."
     ),
-    K.MY_SUB: ("⭐ <b>اشتراک من</b>\n\n" "برای دیدن وضعیت اشتراک دستور /my_subscription را بزنید."),
-    K.PLANS: ("📦 <b>پلن‌ها</b>\n\n" "برای دیدن پلن‌ها و قیمت‌ها دستور /plans را بزنید."),
+    K.MY_SUB: (
+        "⭐ <b>اشتراک من</b>\n\n"
+        "دکمهٔ «⭐ اشتراک من» را بزنید تا وضعیت و زمان انقضای اشتراک نشان داده شود."
+    ),
+    K.PLANS: (
+        "📦 <b>پلن‌ها</b>\n\n"
+        "دکمهٔ «📦 پلن‌ها» را بزنید تا فهرست پلن‌ها و قیمت‌ها همراه دکمه خرید باز شود."
+    ),
 }
 
 
@@ -204,6 +214,11 @@ def handle_nav_callback(
 ) -> None:
     """Handle a pressed navigation button by editing the message in place.
 
+    Four screens are *data* screens (transactions, plans, my subscription,
+    status): rendering their static text would tell the user to go type a
+    command, which is exactly the raw-guide UX the buttons exist to remove.
+    Those run their command instead — the button **is** the command.
+
     Args:
         platform: Platform name.
         callback_data: ``nav:<screen>``.
@@ -219,6 +234,11 @@ def handle_nav_callback(
         connector.answer_callback_query(callback_query_id, "در حال باز کردن…")
     except Exception:  # pragma: no cover - toast is best-effort
         logger.debug("Could not answer callback query")
+
+    command = SCREEN_COMMANDS.get(screen)
+    if command:
+        if _run_screen_command(platform, target, user_id, message_id, command):
+            return
     try:
         show_screen(
             platform=platform,
@@ -228,6 +248,36 @@ def handle_nav_callback(
         )
     except Exception:  # pragma: no cover - never break the webhook
         logger.exception("Navigation to %s failed", screen)
+
+
+def _run_screen_command(
+    platform: str, target: str, user_id: str, message_id: str, command: str
+) -> bool:
+    """Run the command behind a data screen.
+
+    Args:
+        platform: Platform name.
+        target: Chat to answer in.
+        user_id: Who pressed the button.
+        message_id: Pressed message, whose keyboard is retired first.
+        command: Command to run (``/history`` …).
+
+    Returns:
+        ``True`` when a handler ran the command; ``False`` falls back to the
+        static screen text.
+    """
+    from .commands import get_command_handler
+
+    handler = get_command_handler(platform)
+    if handler is None:  # pragma: no cover - platform always registered in v1
+        return False
+    clear_inline_buttons(platform, target, message_id)
+    try:
+        handler.handle_command(target, user_id, command)
+    except Exception:  # pragma: no cover - never break the webhook
+        logger.exception("Screen command %s failed", command)
+        return False
+    return True
 
 
 def handle_act_callback(
@@ -265,6 +315,14 @@ def handle_act_callback(
     if command is None and action.startswith("buy:"):
         # Dynamic plan purchase: "buy:pro" → "/subscribe pro"
         command = f"/subscribe {action.split(':', 1)[1]}"
+    if command is None and action.startswith("f:"):
+        # Every file tool is also a command ("/f:pdf_lock" → "/pdf_lock"), so a
+        # tool button never needs an entry here to work.
+        from apps.files.models import FileAction
+
+        tool = action.split(":", 1)[1]
+        if tool in FileAction.values:
+            command = f"/{tool}"
     try:
         connector = _connector(platform)
         connector.answer_callback_query(callback_query_id, "")
@@ -300,13 +358,23 @@ ACTION_COMMANDS: dict[str, str] = {
     "f:dedupe": "/dedupe",
     "f:count": "/count",
     "w:balance": "/wallet",
-    "w:topup": "/wallet",
+    "w:topup": "/topup",
     "sub:buy": "/subscribe",
     "sub:cancel": "/cancel_subscription",
     "h:basic": "/help",
     "h:files": "/files",
     "h:sub": "/plans",
     "h:wallet": "/wallet",
+}
+
+#: Data screens: their buttons run the command that produces real content
+#: (a transaction list, the plan cards, the live status report) instead of
+#: showing a static "type this command" placeholder.
+SCREEN_COMMANDS: dict[str, str] = {
+    K.HISTORY: "/history",
+    K.PLANS: "/plans",
+    K.MY_SUB: "/my_subscription",
+    K.STATUS: "/status",
 }
 
 

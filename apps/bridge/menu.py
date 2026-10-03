@@ -44,8 +44,9 @@ def _account_text(handler: CommandHandler, user_id: str) -> str:
         "━━━━━━━━━━━━━━━━━\n"
         f"🆔 شناسه شما: {user_id}\n"
         f"📱 پلتفرم: {handler.platform_name}\n\n"
-        "⭐ وضعیت اشتراک: /my_subscription\n"
-        "💰 کیف پول: /wallet"
+        "برای دیدن وضعیت اشتراک: «💎 اشتراک من»\n"
+        "برای موجودی و شارژ: «💰 کیف پول»\n"
+        "(دکمه‌های پایین صفحه)"
     )
 
 

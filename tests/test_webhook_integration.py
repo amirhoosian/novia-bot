@@ -482,7 +482,7 @@ def test_approval_callback_over_webhook(outbox) -> None:
 
 
 def test_sub_admin_critical_action_needs_approval(outbox) -> None:
-    """A sub-admin's plan deletion is queued, not executed."""
+    """Pricing is owner-only: a sub-admin's plan deletion is refused outright."""
     from apps.adminpanel.models import CriticalAction, PendingApproval
     from apps.subscriptions.models import Plan
 
@@ -491,7 +491,8 @@ def test_sub_admin_critical_action_needs_approval(outbox) -> None:
     )
     Plan.objects.create(code="keep", title="نگه‌دار", price=100)
     post(text_update("/admin_plan_delete keep", user_id="8888"))
-    assert PendingApproval.objects.filter(action=CriticalAction.PLAN_DELETE).count() == 1
+    # No approval is queued any more — the boundary is hard, not "ask later".
+    assert PendingApproval.objects.filter(action=CriticalAction.PLAN_DELETE).count() == 0
     assert Plan.objects.filter(code="keep").exists()
 
 

@@ -187,6 +187,16 @@ def files_ikb() -> dict:
                 act_button("🔢 شماره‌گذاری خطوط", "f:add_numbers"),
                 act_button("↩️ وارونه‌سازی متن", "f:reverse_text"),
             ],
+            # 🔒 امنیت و مخفی‌سازی
+            [
+                act_button("🔒 قفل فایل", "f:archive_lock"),
+                act_button("🔓 باز کردن قفل فایل", "f:archive_unlock"),
+            ],
+            [
+                act_button("💧 واترمارک عکس", "f:img_watermark"),
+                act_button("🕵️ متن مخفی", "f:steg_hide"),
+            ],
+            [act_button("👁 استخراج متن مخفی", "f:steg_reveal")],
             back_home(),
         ]
     )

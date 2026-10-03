@@ -132,12 +132,10 @@ class CommandHandler(ABC):
         """Override to customize welcome message."""
         return (
             "🎉 Welcome!\n\n"
-            "I'm a student AI assistant on Bale.\n\n"
-            "📋 Available commands:\n"
-            "/help - Show help\n"
-            "/ask «question» - Ask the AI\n"
-            "/reset - Clear chat history\n"
-            "/about - About this bot"
+            "I'm your student AI assistant.\n"
+            "Tap a button below to get started — no commands to type:\n"
+            "🤖 AI • 🧰 File tools • 👛 Wallet • ⭐ Plans\n\n"
+            "The keys at the bottom of the chat stay available all the time."
         )
 
     def get_help_message(self) -> str:
@@ -188,7 +186,10 @@ class CommandHandler(ABC):
 
     def handle_unknown_command(self, chat_id: str, user_id: str, command: str) -> None:
         """Handle unknown commands."""
-        msg = f"❌ دستور «{command}» شناخته نشد.\n\n" "برای دیدن دستورهای موجود: /help"
+        msg = (
+            f"❌ دستور «{command}» شناخته نشد.\n\n"
+            "از دکمه‌های زیر استفاده کنید — برای همه بخش‌ها دکمه وجود دارد."
+        )
         self.send_screen(chat_id, msg, kb.HOME)
 
     def handle_command(self, chat_id: str, user_id: str, command: str) -> None:
@@ -219,6 +220,7 @@ class CommandHandler(ABC):
             handlers["/wallet"] = self.handle_wallet
             handlers["/history"] = self.handle_history
             handlers["/deposit"] = self.handle_deposit
+            handlers["/topup"] = self.handle_topup
         if FEATURE_FLAGS["ADMIN_PANEL"]:
             from apps.adminpanel.commands import ADMIN_COMMANDS
 
@@ -252,6 +254,10 @@ class CommandHandler(ABC):
                 handlers[f"/{file_action}"] = lambda c, u, cmd, _fn=handle_file_action: _fn(
                     self, c, u, cmd
                 )
+            if FEATURE_FLAGS["URL_UPLOADER"]:
+                from apps.files.remote import handle_download
+
+                handlers["/download"] = lambda c, u, cmd: handle_download(self, c, u, cmd)
         # [DISABLED:MULTI_PLATFORM_LINK] /link belongs to the account-linking flow.
         # Re-enable: FEATURE_MULTI_PLATFORM_LINK=true
         if FEATURE_FLAGS["MULTI_PLATFORM_LINK"]:
@@ -408,6 +414,80 @@ class CommandHandler(ABC):
             kb.WALLET,
         )
 
+    def get_topup_message(self) -> str:
+        """Build the wallet top-up instructions.
+
+        Returns:
+            English text; the platform subclass overrides it with Persian.
+        """
+        from apps.payments.models import CardInfo
+
+        card = CardInfo.active()
+        lines = [
+            "⬆️ Wallet top-up",
+            "━━━━━━━━━━━━━━━━━",
+            "",
+            "Tap the button below to top up online in the Mini App.",
+            "Or send the amount and the receipt photo right here:",
+            "/topup «amount in rials»",
+            "",
+        ]
+        if card:
+            lines += [
+                "Card payment:",
+                f"Card: {card.card_number}",
+                f"Name: {card.card_holder}",
+                f"Bank: {card.bank_name or '—'}",
+            ]
+        else:
+            lines.append("Card payment is not configured yet.")
+        return "\n".join(lines)
+
+    def handle_topup(self, chat_id: str, user_id: str, command: str = "") -> None:
+        """Handle /topup [amount] — top up online, or start a card receipt.
+
+        With an amount the row is created straight away so the very next
+        photo the user sends can be attached to it as the receipt; without
+        one this only explains the options (and offers the Mini App button).
+        """
+        import os
+
+        from apps.payments.topup import PendingTopUp, TopUpError, TopUpService
+        from apps.platforms.registry import get_connector
+
+        args = str(command).split()
+        amount = int(args[1]) if len(args) > 1 and str(args[1]).isdigit() else 0
+        if amount:
+            try:
+                topup = TopUpService.create(
+                    user_id=user_id,
+                    amount=amount,
+                    platform=self.platform_name,
+                    method="card",
+                    username=str(user_id),
+                )
+            except TopUpError as exc:
+                self.send_message(chat_id, f"❌ {exc}")
+                return
+            PendingTopUp.set(self.platform_name, user_id, topup.pk)
+            self.send_message(
+                chat_id,
+                f"🧾 درخواست شارژ {topup.amount:,} ریال ثبت شد.\n"
+                "حالا تصویر رسید واریز را بفرستید تا برای مدیر ارسال شود.",
+            )
+            return
+
+        self.send_screen(chat_id, self.get_topup_message(), kb.WALLET)
+        url = os.getenv("MINIAPP_URL", "").strip()
+        if not url:
+            return
+        try:
+            get_connector(self.platform_name).send_webapp_button(
+                str(chat_id), "⬆️ شارژ کیف پول", "🚀 شارژ در اپ", url
+            )
+        except Exception:  # pragma: no cover - cosmetic: instructions already sent
+            logger.exception("Could not send the top-up app button")
+
     def handle_history(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /history — show the last wallet transactions."""
         from apps.wallet.services import WalletService
@@ -498,14 +578,10 @@ class BaleCommandHandler(CommandHandler):
     def get_welcome_message(self, user_id: str) -> str:
         return (
             "🎉 خوش‌آمدید!\n\n"
-            "من دستیار هوش مصنوعی دانشجویی در تلگرام هستم.\n\n"
-            "📋 دستورات موجود:\n"
-            "/help - نمایش راهنما\n"
-            "/ask «سوال» - پرسش از هوش مصنوعی\n"
-            "/reset - پاک کردن تاریخچه چت\n"
-            "/about - درباره ربات\n"
-            "/status - وضعیت سرویس‌ها\n"
-            "/subscribe - اشتراک‌های پیشرفته"
+            "من دستیار هوش مصنوعی دانشجویی نویدیا هستم.\n"
+            "برای شروع فقط یکی از دکمه‌های زیر را بزنید — نیازی به تایپ دستور نیست:\n"
+            "🤖 هوش مصنوعی • 🧰 ابزار فایل • 👛 کیف پول • ⭐ اشتراک\n\n"
+            "👇 دکمه‌های پایین صفحه همیشه در دسترس شما هستند."
         )
 
     def get_help_message(self) -> str:
@@ -538,6 +614,33 @@ class BaleCommandHandler(CommandHandler):
             "• /upper /lower /trim /count /dedupe\n\n"
             "برای جزئیات بیشتر: /files"
         )
+
+    def get_topup_message(self) -> str:
+        """Persian top-up instructions (online gateway first, card second)."""
+        from apps.payments.models import CardInfo
+
+        card = CardInfo.active()
+        lines = ["⬆️ شارژ کیف پول", "━━━━━━━━━━━━━━━━━", ""]
+        lines += [
+            "🌐 پرداخت آنلاین (زرین‌پال یا آیدی‌پی):",
+            "دکمه زیر را بزنید و مبلغ را انتخاب کنید.",
+            "",
+            "یا همین‌جا مبلغ را مشخص کنید و رسید بفرستید:",
+            "/topup «مبلغ به ریال»",
+            "",
+        ]
+        if card:
+            lines += [
+                "💳 کارت به کارت:",
+                f"شماره کارت: {card.card_number}",
+                f"به نام: {card.card_holder}",
+                f"بانک: {card.bank_name or '—'}",
+                "",
+                "رسید واریز را بعد از /topup بفرستید تا مدیر تایید کند.",
+            ]
+        else:
+            lines.append("💳 در حال حاضر کارت به کارت فعال نیست.")
+        return "\n".join(lines)
 
     def get_link_message(self, user_id: str) -> str:
         return f"🔗 آیدی شما: {user_id}\n\n" "لطفاً این شناسه را به منتقل‌کننده فایل بدهید."
@@ -755,8 +858,20 @@ class BaleCommandHandler(CommandHandler):
 
         With ``PAYMENT_MODE=card`` (the default) the user gets the card number and
         sends a receipt; with ``PAYMENT_MODE=bale`` the old wallet flow is used.
+        The SuperAdmin's sales window is checked first — while it is closed the
+        bot keeps running, it just stops selling.
         """
+        from apps.core import bot_settings
+        from apps.core.permissions import is_main_admin
         from apps.payments.card import payment_mode
+
+        if not bot_settings.sales_open() and not is_main_admin(user_id, self.platform_name):
+            self.send_message(
+                chat_id,
+                "⏸ فروش در حال حاضر بسته است.\n"
+                "به‌زودی دوباره فعال می‌شود؛ برای سوال با پشتیبانی در تماس باشید.",
+            )
+            return
 
         if payment_mode() == "card":
             self._subscribe_card(chat_id, user_id, command)

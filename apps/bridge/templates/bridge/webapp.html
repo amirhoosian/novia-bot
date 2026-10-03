@@ -38,8 +38,7 @@
 {% include "bridge/webapp_css.html" %}
 </head>
 <body class="font-sans text-fg antialiased">
-{# The role badges come from the server so the UI can never show a label the
-   permission layer does not use. json_script escapes them safely. #}
+{# Role badges come from the server; json_script escapes them safely. #}
 {{ role_badges|json_script:"role-badges" }}
 
 <div id="app" class="mx-auto w-full max-w-2xl">
@@ -59,7 +58,7 @@
       </div>
       <button id="wallet-chip" class="glass-soft px-3 py-1.5 text-[12px] font-bold num shrink-0 hover:bg-white/10 transition" title="کیف پول">
         <span id="balance">۰</span>
-        <span class="text-muted font-medium"> تومان</span>
+        <span class="text-muted font-medium"> ریال</span>
       </button>
     </div>
   </header>

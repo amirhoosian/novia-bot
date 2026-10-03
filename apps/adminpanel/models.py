@@ -119,3 +119,36 @@ class PendingApproval(models.Model):
         self.result = reason[:2000]
         self.decided_at = timezone.now()
         self.save(update_fields=["status", "decided_by", "result", "decided_at"])
+
+
+class AdminAuditLog(models.Model):
+    """One punitive action an admin took, with its mandatory reason.
+
+    Written by :mod:`apps.adminpanel.restrictions` for every ban, restriction
+    and fine, so "who did what to whom, and why" survives the chat history.
+
+    Attributes:
+        admin_id: Admin who acted.
+        platform: Platform the action happened on.
+        action: Restriction kind (``ban`` / ``restrict`` / ``fine`` / ``unban``).
+        target_id: Affected user id.
+        reason: The mandatory reason given at the time.
+        detail: Extra context (amount, previous state …).
+        created_at: When it happened.
+    """
+
+    admin_id = models.CharField(max_length=191, db_index=True)
+    platform = models.CharField(max_length=50, default="telegram", db_index=True)
+    action = models.CharField(max_length=20, db_index=True)
+    target_id = models.CharField(max_length=191, db_index=True)
+    reason = models.CharField(max_length=255)
+    detail = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = "admin_audit_log"
+        ordering = ("-created_at",)
+        indexes = [models.Index(fields=["target_id", "-created_at"])]
+
+    def __str__(self) -> str:
+        return f"{self.action}:{self.target_id} by {self.admin_id}"

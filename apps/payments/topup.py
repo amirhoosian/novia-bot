@@ -1,0 +1,502 @@
+"""Wallet top-ups: online gateway payments and card-to-card receipts.
+
+Two ways to add money to a wallet, both ending in the same operation — a
+single credited :class:`apps.wallet.services.WalletTransaction`:
+
+* **online gateway** — :class:`~apps.payments.models.TopUp` row gets an
+  ``authority``, the browser is sent to the gateway, and the money is only
+  credited after :meth:`TopUpService.complete_gateway` asks the gateway
+  itself (never the client);
+* **card-to-card** — the row waits for a receipt, the owner is notified with
+  ``[✅ تایید]`` / ``[❌ رد]`` buttons, and approval credits the wallet.
+
+Every path is guarded twice: :attr:`TopUp.is_paid` makes crediting
+idempotent (a replayed callback credits once), and the sales window in
+:mod:`apps.core.bot_settings` can pause top-ups without a redeploy.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from django.core.files.base import ContentFile
+from django.utils import timezone
+
+from apps.core import bot_settings
+from apps.core.permissions import default_platform, main_admin_id
+
+from . import gateways
+from .models import CardInfo, TopUp, TopUpMethod, TopUpStatus
+
+logger = logging.getLogger(__name__)
+
+#: Smallest accepted top-up (10,000 rials).
+MIN_TOPUP_AMOUNT = 10_000
+
+#: Largest accepted top-up — big enough for a year of plans, small enough to
+#: keep a compromised account from moving a fortune through this endpoint.
+MAX_TOPUP_AMOUNT = 100_000_000
+
+#: Telegram rejects receipt images larger than this.
+MAX_RECEIPT_BYTES = 10 * 1024 * 1024
+
+#: ``callback_data`` prefixes for the admin decision buttons.
+APPROVE_PREFIX = "top:ok:"
+REJECT_PREFIX = "top:no:"
+
+#: Text shown when the SuperAdmin paused sales.
+SALES_PAUSED = "فروش در حال حاضر متوقف است؛ لطفاً کمی بعد دوباره تلاش کنید."
+
+
+class TopUpError(Exception):
+    """Raised when a top-up cannot be created or settled."""
+
+
+def decision_buttons(topup_id: int) -> list[tuple[str, str]]:
+    """Build the inline approve/reject buttons for a card top-up.
+
+    Args:
+        topup_id: The :class:`TopUp` id.
+
+    Returns:
+        ``[(label, callback_data), ...]``.
+    """
+    return [
+        ("✅ تایید شارژ", f"{APPROVE_PREFIX}{topup_id}"),
+        ("❌ رد شارژ", f"{REJECT_PREFIX}{topup_id}"),
+    ]
+
+
+def _connector(platform: str):
+    """Return the platform connector (best effort, never raises here)."""
+    from apps.platforms.registry import get_connector
+
+    return get_connector(platform)
+
+
+def _notify(platform: str, chat_id: str, text: str, buttons=None) -> None:
+    """Send a message to a user/admin, swallowing transport failures.
+
+    Args:
+        platform: Platform name.
+        chat_id: Target chat.
+        text: Message body.
+        buttons: Optional ``[(label, callback_data), ...]`` row.
+    """
+    try:
+        connector = _connector(platform)
+        if buttons:
+            connector.send_inline_keyboard(chat_id, text, buttons)
+        else:
+            connector.send_message(chat_id, text)
+    except Exception:  # pragma: no cover - a notification must never break a save
+        logger.exception("Could not send the top-up notice to %s", chat_id)
+
+
+class TopUpService:
+    """Create, settle and decide wallet top-ups."""
+
+    # --- configuration ----------------------------------------------------
+
+    @staticmethod
+    def config() -> dict:
+        """Return what the Mini App needs to render the top-up screen.
+
+        Returns:
+            Limits, the active gateway (``""`` → card only) and the active
+            card details (``None`` when none is configured).
+        """
+        card = CardInfo.active()
+        return {
+            "gateway": gateways.configured_gateway_name(),
+            "gateway_label": (
+                gateways.GATEWAYS[gateways.configured_gateway_name()].label
+                if gateways.configured_gateway_name()
+                else ""
+            ),
+            "min_amount": MIN_TOPUP_AMOUNT,
+            "max_amount": MAX_TOPUP_AMOUNT,
+            "sales_open": bot_settings.sales_open(),
+            "card": (
+                {
+                    "number": card.card_number,
+                    "holder": card.card_holder,
+                    "bank": card.bank_name,
+                }
+                if card
+                else None
+            ),
+        }
+
+    # --- creation ---------------------------------------------------------
+
+    @staticmethod
+    def create(
+        *,
+        user_id: str,
+        amount: int,
+        platform: str | None = None,
+        method: str = "auto",
+        callback_url: str = "",
+        username: str = "",
+    ) -> TopUp:
+        """Create a top-up, requesting a gateway payment when available.
+
+        Args:
+            user_id: Who is topping up.
+            amount: Amount in rials.
+            platform: Platform name (defaults to the active platform).
+            method: ``auto`` (gateway if configured, else card), ``gateway``
+                (must be configured) or ``card``.
+            callback_url: Absolute redirect URL for a gateway payment.
+            username: Optional @username for the admin notification.
+
+        Returns:
+            The created :class:`TopUp` — with ``authority``/``start_url``
+            filled in for a gateway payment.
+
+        Raises:
+            TopUpError: On a bad amount, paused sales, an unavailable
+                gateway/card, or a gateway refusal.
+        """
+        if not bot_settings.sales_open():
+            raise TopUpError(SALES_PAUSED)
+        try:
+            value = int(amount)
+        except (TypeError, ValueError) as exc:
+            raise TopUpError("مبلغ نامعتبر است.") from exc
+        if value < MIN_TOPUP_AMOUNT or value > MAX_TOPUP_AMOUNT:
+            raise TopUpError(
+                f"مبلغ باید بین {MIN_TOPUP_AMOUNT:,} و {MAX_TOPUP_AMOUNT:,} ریال باشد."
+            )
+
+        platform = (platform or default_platform()).strip().lower()
+        gateway = gateways.get_gateway()
+        chosen = (method or "auto").strip().lower()
+
+        if chosen == "card":
+            use_gateway = False
+        elif chosen == "gateway":
+            if gateway is None:
+                raise TopUpError("درگاه پرداخت آنلاین فعال نیست.")
+            use_gateway = True
+        else:  # auto
+            use_gateway = gateway is not None
+
+        if not use_gateway and CardInfo.active() is None:
+            raise TopUpError(
+                "💳 در حال حاضر امکان شارژ فعال نیست.\n"
+                "لطفاً کمی بعد دوباره تلاش کنید یا با پشتیبانی تماس بگیرید."
+            )
+
+        topup = TopUp.objects.create(
+            platform=platform,
+            user_id=str(user_id),
+            username=str(username or ""),
+            amount=value,
+            method=TopUpMethod.CARD,
+            status=TopUpStatus.PENDING,
+        )
+
+        if not use_gateway:
+            return topup
+
+        assert gateway is not None  # narrowed by use_gateway above
+        topup.method = TopUpMethod.ZARINPAL if gateway.name == "zarinpal" else TopUpMethod.IDPAY
+        try:
+            authority, start_url = gateway.request_payment(
+                amount=value,
+                callback_url=callback_url,
+                description="شارژ کیف پول نویدیا",
+                order_id=str(topup.pk),
+            )
+        except gateways.GatewayError:
+            # No money moved: drop the row and let the caller fall back to
+            # showing the card number instead of a dead payment button.
+            topup.delete()
+            raise
+        topup.authority = authority[:64]
+        topup.start_url = start_url[:512]
+        topup.save(update_fields=["method", "authority", "start_url"])
+        return topup
+
+    @staticmethod
+    def attach_receipt(*, topup_id: int, user_id: str, filename: str, data: bytes) -> TopUp:
+        """Attach a card-to-card receipt and notify the owner.
+
+        Args:
+            topup_id: The pending card top-up.
+            user_id: Who uploaded the receipt (must own the row).
+            filename: Original file name.
+            data: Raw image bytes.
+
+        Returns:
+            The updated :class:`TopUp`.
+
+        Raises:
+            TopUpError: When the row is missing, owned by somebody else, not
+                a card top-up, already decided, or the image is too large.
+        """
+        topup = TopUp.objects.filter(pk=topup_id).first()
+        if topup is None:
+            raise TopUpError("درخواست شارژ پیدا نشد.")
+        if topup.user_id != str(user_id):
+            raise TopUpError("این درخواست متعلق به شما نیست.")
+        if topup.method != TopUpMethod.CARD:
+            raise TopUpError("این درخواست از طریق درگاه آنلاین پیگیری می‌شود.")
+        if topup.is_decided:
+            raise TopUpError(f"این درخواست قبلاً {topup.get_status_display()} شده است.")
+        if len(data) > MAX_RECEIPT_BYTES:
+            raise TopUpError("حجم تصویر رسید بیش از حد مجاز است.")
+
+        topup.receipt_image.save(filename or "receipt.jpg", ContentFile(data), save=True)
+        topup.status = TopUpStatus.RECEIPT
+        topup.save(update_fields=["status", "receipt_image", "updated_at"])
+
+        _notify(
+            topup.platform,
+            topup.user_id,
+            "✅ رسید شما ثبت شد و برای بررسی به مدیر ارسال شد.\n"
+            "پس از تایید، مبلغ به کیف پول شما اضافه می‌شود.",
+        )
+        _notify(
+            topup.platform,
+            main_admin_id(topup.platform),
+            "🔔 درخواست شارژ کیف پول\n"
+            "━━━━━━━━━━━━━━━━━\n"
+            f"کاربر: {topup.username or '—'} ({topup.user_id})\n"
+            f"مبلغ: {topup.amount:,} ریال\n"
+            f"شناسه: #{topup.pk}",
+            buttons=decision_buttons(topup.pk),
+        )
+        return topup
+
+    # --- settlement -------------------------------------------------------
+
+    @staticmethod
+    def complete_gateway(*, topup: TopUp, ref: str = "") -> tuple[TopUp, bool]:
+        """Verify a gateway payment and credit the wallet exactly once.
+
+        Args:
+            topup: The row whose ``authority`` is being reported.
+            ref: Gateway reference id (kept when verification returns none).
+
+        Returns:
+            ``(topup, credited)`` — ``credited`` is ``False`` when the row was
+            already paid (a replayed callback must not credit twice).
+
+        Raises:
+            TopUpError: When the gateway says the payment did not happen.
+        """
+        if topup.is_paid:
+            return topup, False
+
+        gateway = gateways.get_gateway()
+        if gateway is None or gateway.name != topup.method:
+            raise TopUpError("درگاه این درخواست فعال نیست.")
+
+        paid, gateway_ref, message = gateway.verify(
+            amount=topup.amount, authority=topup.authority, order_id=str(topup.pk)
+        )
+        if not paid:
+            topup.status = TopUpStatus.EXPIRED
+            topup.admin_note = message[:500]
+            topup.save(update_fields=["status", "admin_note", "updated_at"])
+            raise TopUpError(f"پرداخت تایید نشد: {message}")
+
+        topup.gateway_ref = (gateway_ref or ref)[:64]
+        topup.save(update_fields=["gateway_ref", "updated_at"])
+        credited = TopUpService._credit(topup, reviewer="system", note=message)
+        return topup, credited
+
+    @staticmethod
+    def _credit(topup: TopUp, *, reviewer: str, note: str) -> bool:
+        """Mark a row paid and deposit the money (idempotent).
+
+        Args:
+            topup: Row to settle.
+            reviewer: Admin id or ``system``.
+            note: Note stored with the decision.
+
+        Returns:
+            ``True`` when this call moved the money, ``False`` when it was
+            already credited.
+        """
+        from apps.wallet.services import WalletService
+
+        # Optimistic guard: only one caller flips pending/receipt → paid.
+        now = timezone.now()
+        flipped = TopUp.objects.filter(
+            pk=topup.pk,
+            status__in=[TopUpStatus.PENDING, TopUpStatus.RECEIPT],
+        ).update(
+            status=TopUpStatus.PAID,
+            paid_at=now,
+            reviewed_at=now,
+            reviewed_by=str(reviewer)[:191] or "system",
+            admin_note=str(note)[:500],
+            updated_at=now,
+        )
+        if not flipped:
+            topup.refresh_from_db()
+            return False
+
+        topup.refresh_from_db()
+        WalletService.deposit(
+            user_id=topup.user_id,
+            amount=topup.amount,
+            platform=topup.platform,
+            description=f"شارژ کیف پول (درخواست #{topup.pk})",
+            performed_by=str(reviewer) or "system",
+        )
+        return True
+
+    # --- admin decisions ---------------------------------------------------
+
+    @staticmethod
+    def approve(*, topup_id: int, reviewer: str) -> tuple[TopUp | None, str]:
+        """Approve a card top-up and credit the wallet.
+
+        Args:
+            topup_id: The :class:`TopUp` id.
+            reviewer: Id of the approving admin.
+
+        Returns:
+            ``(topup, message)``; ``topup`` is ``None`` when it does not exist.
+        """
+        topup = TopUp.objects.filter(pk=topup_id).first()
+        if topup is None:
+            return None, "❌ این درخواست پیدا نشد."
+        if topup.is_paid:
+            return topup, f"ℹ️ این درخواست قبلاً {topup.get_status_display()} شده است."
+        if topup.status != TopUpStatus.RECEIPT:
+            return topup, "ℹ️ هنوز رسیدی برای این درخواست ثبت نشده است."
+
+        credited = TopUpService._credit(topup, reviewer=reviewer, note="تایید مدیر")
+        topup.refresh_from_db()
+        if credited:
+            _notify(
+                topup.platform,
+                topup.user_id,
+                f"✅ شارژ کیف پول شما تایید شد.\nمبلغ: {topup.amount:,} ریال\n"
+                f"موجودی فعلی را در 👛 کیف پول ببینید.",
+            )
+            return topup, "✅ شارژ تایید شد و به کیف پول اضافه شد."
+        return topup, "ℹ️ این درخواست قبلاً تایید شده است."
+
+    @staticmethod
+    def reject(*, topup_id: int, reviewer: str, reason: str = "") -> tuple[TopUp | None, str]:
+        """Reject a card top-up without crediting anything.
+
+        Args:
+            topup_id: The :class:`TopUp` id.
+            reviewer: Id of the rejecting admin.
+            reason: Why it was rejected (shown to the user).
+
+        Returns:
+            ``(topup, message)``; ``topup`` is ``None`` when it does not exist.
+        """
+        topup = TopUp.objects.filter(pk=topup_id).first()
+        if topup is None:
+            return None, "❌ این درخواست پیدا نشد."
+        if topup.is_decided:
+            return topup, f"ℹ️ این درخواست قبلاً {topup.get_status_display()} شده است."
+
+        topup.reject(reviewer=reviewer, reason=reason or "توسط مدیر رد شد")
+        _notify(
+            topup.platform,
+            topup.user_id,
+            "❌ شارژ کیف پول شما رد شد.\n"
+            f"دلیل: {topup.admin_note}\n"
+            "اگر فکر می‌کنید اشتباه شده، رسید را دوباره ارسال کنید.",
+        )
+        return topup, "❌ درخواست شارژ رد شد."
+
+    # --- reads -----------------------------------------------------------
+
+    @staticmethod
+    def recent(user_id: str, platform: str, limit: int = 10) -> list[TopUp]:
+        """Return a user's own top-ups, newest first.
+
+        Args:
+            user_id: Owner id.
+            platform: Platform name.
+            limit: Maximum rows.
+
+        Returns:
+            The matching :class:`TopUp` rows.
+        """
+        return list(TopUp.objects.filter(user_id=str(user_id), platform=platform)[:limit])
+
+    @staticmethod
+    def as_dict(topup: TopUp) -> dict:
+        """Serialise a top-up for the Mini App.
+
+        Args:
+            topup: The row to render.
+
+        Returns:
+            A JSON-safe dict, including ``payment_url`` for a gateway payment
+            the user has not finished yet.
+        """
+        return {
+            "id": topup.pk,
+            "amount": topup.amount,
+            "method": topup.method,
+            "method_label": TopUpMethod(topup.method).label,
+            "status": topup.status,
+            "status_label": topup.get_status_display(),
+            "created_at": topup.created_at.isoformat() if topup.created_at else "",
+            "paid_at": topup.paid_at.isoformat() if topup.paid_at else "",
+            "has_receipt": bool(topup.receipt_image),
+            "note": topup.admin_note if topup.status == TopUpStatus.REJECTED else "",
+            "payment_url": (
+                topup.start_url
+                if topup.method != TopUpMethod.CARD and topup.status == TopUpStatus.PENDING
+                else ""
+            ),
+        }
+
+
+class PendingTopUp:
+    """Remembers the card top-up a user is about to send a receipt for.
+
+    Process-local on purpose, exactly like :class:`PendingPlan`: the row
+    itself is in the database, this only links "the photo that arrives next"
+    to the request the user just started.
+    """
+
+    _store: dict[tuple[str, str], int] = {}
+
+    @classmethod
+    def set(cls, platform: str, user_id: str, topup_id: int) -> None:
+        """Remember the top-up waiting for its receipt."""
+        cls._store[(platform, str(user_id))] = int(topup_id)
+
+    @classmethod
+    def get(cls, platform: str, user_id: str) -> int | None:
+        """Return the pending top-up id without forgetting it."""
+        return cls._store.get((platform, str(user_id)))
+
+    @classmethod
+    def pop(cls, platform: str, user_id: str) -> int | None:
+        """Return and forget the pending top-up id."""
+        return cls._store.pop((platform, str(user_id)), None)
+
+    @classmethod
+    def clear_all(cls) -> None:
+        """Forget every pending top-up (tests, shutdown)."""
+        cls._store.clear()
+
+
+__all__ = [
+    "APPROVE_PREFIX",
+    "MAX_TOPUP_AMOUNT",
+    "MIN_TOPUP_AMOUNT",
+    "PendingTopUp",
+    "REJECT_PREFIX",
+    "SALES_PAUSED",
+    "TopUpError",
+    "TopUpService",
+    "decision_buttons",
+]

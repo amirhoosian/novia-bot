@@ -570,6 +570,25 @@ class TelegramConnector(PlatformConnector):
             {"callback_query_id": callback_query_id, "text": text},
         )
 
+    def get_chat_member(self, chat_id: str, user_id: str) -> dict:
+        """Look up a member's status in a chat or channel.
+
+        Backs the mandatory-join gate: the answer comes from Telegram, so the
+        client cannot claim to be a member when it is not.
+
+        Args:
+            chat_id: Chat/channel id or ``@username``.
+            user_id: Member to look up.
+
+        Returns:
+            The ``ChatMember`` payload — ``{"status": "member", "user": …}``.
+
+        Raises:
+            PlatformConnectorError: When Telegram rejects the call (for
+                example the bot is not in that chat).
+        """
+        return self._post("getChatMember", {"chat_id": chat_id, "user_id": user_id})
+
     def set_chat_menu_button(
         self, webapp_url: str, text: str = "\U0001f680 Mini App", chat_id: str | None = None
     ) -> dict:

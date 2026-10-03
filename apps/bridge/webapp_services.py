@@ -38,6 +38,8 @@ TOOL_CATEGORIES: dict[str, dict[str, str]] = {
         "pdf_unlock": "🔓",
         "pdf_delete_pages": "🗑️",
         "pdf_extract_pages": "📌",
+        "archive_lock": "🔒",
+        "archive_unlock": "🔓",
     },
     "images": {
         "ocr": "👁️",
@@ -45,6 +47,9 @@ TOOL_CATEGORIES: dict[str, dict[str, str]] = {
         "pdf2img": "🎞️",
         "resize": "📐",
         "compress_img": "🗜️",
+        "img_watermark": "💧",
+        "steg_hide": "🕵️",
+        "steg_reveal": "👁",
     },
     "text": {
         "wordcount": "🔢",

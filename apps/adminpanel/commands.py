@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from apps.core.permissions import is_main_admin, main_admin_id
 
+from . import rbac, restrictions
 from .guards import deny as _deny
 from .guards import require as _require
 from .keyboards import admin_keyboard, admin_menu_text, approval_buttons
@@ -252,16 +253,8 @@ def handle_admin_add(handler: CommandHandler, chat_id: str, user_id: str, cmd: s
             f"دسترسی‌ها: {', '.join(admin.permissions) or 'هیچ'}",
         )
         return
-    if not _require(handler, chat_id, user_id, "admins"):
-        return
-    _ask_approval(
-        handler,
-        chat_id,
-        action=CriticalAction.ADMIN_ADD,
-        requested_by=user_id,
-        description=f"افزودن مدیر {target} با دسترسی {perms or 'هیچ'}",
-        payload={"user_id": target, "permissions": perms},
-    )
+    # Hard boundary: a sub-admin may never add an admin, not even by asking.
+    handler.send_message(chat_id, rbac.deny_message("manage_admins"))
 
 
 def handle_admin_remove(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
@@ -279,16 +272,7 @@ def handle_admin_remove(handler: CommandHandler, chat_id: str, user_id: str, cmd
                 f"✅ مدیر {target} حذف شد." if ok else f"مدیر {target} پیدا نشد.",
             )
             return
-        if not _require(handler, chat_id, user_id, "admins"):
-            return
-        _ask_approval(
-            handler,
-            chat_id,
-            action=CriticalAction.ADMIN_REMOVE,
-            requested_by=user_id,
-            description=f"حذف مدیر {target}",
-            payload={"user_id": target},
-        )
+        handler.send_message(chat_id, rbac.deny_message("manage_admins"))
     except AdminError as exc:
         handler.send_message(chat_id, f"❌ {exc}")
 
@@ -317,16 +301,7 @@ def handle_admin_perms(handler: CommandHandler, chat_id: str, user_id: str, cmd:
                 chat_id, f"✅ دسترسی‌های {target}: {', '.join(new_perms) or 'هیچ'}"
             )
             return
-        if not _require(handler, chat_id, user_id, "admins"):
-            return
-        _ask_approval(
-            handler,
-            chat_id,
-            action=CriticalAction.ADMIN_PERMS,
-            requested_by=user_id,
-            description=f"تغییر دسترسی {target} به {perms or 'هیچ'}",
-            payload={"user_id": target, "permissions": perms},
-        )
+        handler.send_message(chat_id, rbac.deny_message("manage_admins"))
     except AdminError as exc:
         handler.send_message(chat_id, f"❌ {exc}")
 
@@ -410,37 +385,25 @@ def handle_admin_plan_create(handler: CommandHandler, chat_id: str, user_id: str
     code, title, price, days = parts[1], parts[2], parts[3], parts[4]
     if not _require(handler, chat_id, user_id, "plans"):
         return
+    if not rbac.can(user_id, "pricing", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("pricing"))
+        return
     try:
         int(price)
         int(days)
     except ValueError:
         handler.send_message(chat_id, "❌ قیمت و مدت باید عدد باشند.")
         return
-    if is_main_admin(user_id):
-        from apps.subscriptions.services import SubscriptionError, SubscriptionService
+    from apps.subscriptions.services import SubscriptionError, SubscriptionService
 
-        try:
-            plan = SubscriptionService.create_plan(
-                code=code, title=title, price=int(price), duration_days=int(days)
-            )
-        except SubscriptionError as exc:
-            handler.send_message(chat_id, f"❌ {exc}")
-            return
-        handler.send_message(chat_id, f"✅ پلن «{plan.title}» ساخته شد (کد: {plan.code}).")
+    try:
+        plan = SubscriptionService.create_plan(
+            code=code, title=title, price=int(price), duration_days=int(days)
+        )
+    except SubscriptionError as exc:
+        handler.send_message(chat_id, f"❌ {exc}")
         return
-    _ask_approval(
-        handler,
-        chat_id,
-        action=CriticalAction.PLAN_CREATE,
-        requested_by=user_id,
-        description=f"ساخت پلن {title} با قیمت {price} برای {days} روز",
-        payload={
-            "code": code,
-            "title": title,
-            "price": int(price),
-            "duration_days": int(days),
-        },
-    )
+    handler.send_message(chat_id, f"✅ پلن «{plan.title}» ساخته شد (کد: {plan.code}).")
 
 
 def handle_admin_plan_edit(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
@@ -466,27 +429,20 @@ def handle_admin_plan_edit(handler: CommandHandler, chat_id: str, user_id: str, 
         payload[key] = int(value) if key in {"price", "duration_days"} else value
     if not _require(handler, chat_id, user_id, "plans"):
         return
-    if is_main_admin(user_id):
-        from apps.subscriptions.services import SubscriptionService
-
-        plan = SubscriptionService.get_plan(code)
-        if plan is None:
-            handler.send_message(chat_id, "❌ پلن پیدا نشد.")
-            return
-        for key, value in payload.items():
-            setattr(plan, key, value)
-        plan.full_clean(exclude=["code"])
-        plan.save()
-        handler.send_message(chat_id, f"✅ پلن «{plan.title}» به‌روزرسانی شد.")
+    if not rbac.can(user_id, "pricing", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("pricing"))
         return
-    _ask_approval(
-        handler,
-        chat_id,
-        action=CriticalAction.PLAN_EDIT,
-        requested_by=user_id,
-        description=f"ویرایش پلن {code}: {payload}",
-        payload={"code": code, **payload},
-    )
+    from apps.subscriptions.services import SubscriptionService
+
+    plan = SubscriptionService.get_plan(code)
+    if plan is None:
+        handler.send_message(chat_id, "❌ پلن پیدا نشد.")
+        return
+    for key, value in payload.items():
+        setattr(plan, key, value)
+    plan.full_clean(exclude=["code"])
+    plan.save()
+    handler.send_message(chat_id, f"✅ پلن «{plan.title}» به‌روزرسانی شد.")
 
 
 def handle_admin_plan_delete(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
@@ -498,26 +454,19 @@ def handle_admin_plan_delete(handler: CommandHandler, chat_id: str, user_id: str
     code = parts[1]
     if not _require(handler, chat_id, user_id, "plans"):
         return
-    if is_main_admin(user_id):
-        from apps.subscriptions.models import Plan
-
-        plan = Plan.objects.filter(code=code).first()
-        if plan is None:
-            handler.send_message(chat_id, "❌ پلن پیدا نشد.")
-        elif plan.subscriptions.exists():
-            handler.send_message(chat_id, "❌ این پلن برای کاربران فعال است و حذف نمی‌شود.")
-        else:
-            plan.delete()
-            handler.send_message(chat_id, f"✅ پلن {code} حذف شد.")
+    if not rbac.can(user_id, "pricing", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("pricing"))
         return
-    _ask_approval(
-        handler,
-        chat_id,
-        action=CriticalAction.PLAN_DELETE,
-        requested_by=user_id,
-        description=f"حذف پلن {code}",
-        payload={"code": code},
-    )
+    from apps.subscriptions.models import Plan
+
+    plan = Plan.objects.filter(code=code).first()
+    if plan is None:
+        handler.send_message(chat_id, "❌ پلن پیدا نشد.")
+    elif plan.subscriptions.exists():
+        handler.send_message(chat_id, "❌ این پلن برای کاربران فعال است و حذف نمی‌شود.")
+    else:
+        plan.delete()
+        handler.send_message(chat_id, f"✅ پلن {code} حذف شد.")
 
 
 def handle_admin_discount(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
@@ -559,39 +508,220 @@ def handle_admin_discount(handler: CommandHandler, chat_id: str, user_id: str, c
 
 
 def handle_admin_wallet_edit(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
-    """``/admin_wallet <user_id> <amount>`` — adjust a balance (critical)."""
+    """``/admin_wallet <user_id> <amount> <reason>`` — adjust a balance (critical).
+
+    The reason is mandatory: it lands in the audit log and in the alert the
+    owner receives, so an unexplained movement of money is impossible.
+    """
     parts = cmd.split()
-    if len(parts) < 3:
+    if len(parts) < 4:
         handler.send_message(
             chat_id,
-            "ℹ️ نحوه استفاده:\n/admin_wallet «شناسه» «مبلغ»\n" "مبلغ منفی یعنی کسر از موجودی.",
+            "ℹ️ نحوه استفاده:\n/admin_wallet «شناسه» «مبلغ» «دلیل»\n"
+            "مبلغ منفی یعنی کسر از موجودی.\n"
+            "مثال: /admin_wallet 123 -5000 جریمه تخلف",
         )
         return
     target, amount = parts[1], parts[2]
+    reason = " ".join(parts[3:])
     if not _require(handler, chat_id, user_id, "wallet"):
+        return
+    try:
+        reason = restrictions.require_reason(reason)
+    except restrictions.RestrictionError as exc:
+        handler.send_message(chat_id, f"❌ {exc}")
         return
     if is_main_admin(user_id):
         from apps.wallet.services import WalletError, WalletService
 
         try:
-            txn = WalletService.adjust(user_id=target, amount=amount, performed_by=user_id)
+            txn = WalletService.adjust(
+                user_id=target, amount=amount, description=reason, performed_by=user_id
+            )
         except WalletError as exc:
             handler.send_message(chat_id, f"❌ {exc}")
             return
-        handler.send_message(chat_id, f"✅ موجودی {target} به {txn.balance_after:,} رسید.")
+        kind = restrictions.RestrictionKind.FINE if str(amount).startswith("-") else "manual_adjust"
+        restrictions.audit(
+            admin_id=user_id,
+            platform=handler.platform_name,
+            action=kind,
+            target_id=target,
+            reason=reason,
+            detail={"amount": int(amount), "balance_after": txn.balance_after},
+        )
+        restrictions.notify_owner(
+            handler.platform_name,
+            admin_name=restrictions.admin_display_name(user_id, handler.platform_name),
+            kind=kind,
+            target=target,
+            reason=reason,
+        )
+        handler.send_message(
+            chat_id,
+            f"✅ موجودی {target} به {txn.balance_after:,} رسید.\n📌 دلیل: {reason}",
+        )
         return
     _ask_approval(
         handler,
         chat_id,
         action=CriticalAction.WALLET_EDIT,
         requested_by=user_id,
-        description=f"تغییر موجودی {target} به میزان {amount}",
-        payload={"user_id": target, "amount": amount},
+        description=f"تغییر موجودی {target} به میزان {amount} ({reason})",
+        payload={"user_id": target, "amount": amount, "description": reason},
     )
 
 
+def handle_admin_ban(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
+    """``/admin_ban <user_id> <reason>`` — block a user (reason is mandatory)."""
+    _restrict_command(handler, chat_id, user_id, cmd, restrictions.RestrictionKind.BAN)
+
+
+def handle_admin_restrict(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
+    """``/admin_restrict <user_id> <reason>`` — strip paid status (mandatory reason)."""
+    _restrict_command(handler, chat_id, user_id, cmd, restrictions.RestrictionKind.RESTRICT)
+
+
+def handle_admin_unban(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
+    """``/admin_unban <user_id> <reason>`` — lift a ban (still audited)."""
+    _restrict_command(handler, chat_id, user_id, cmd, restrictions.RestrictionKind.UNBAN)
+
+
+def _restrict_command(
+    handler: CommandHandler, chat_id: str, user_id: str, cmd: str, kind: str
+) -> None:
+    """Shared parser for the ban/restrict/unban commands.
+
+    Args:
+        handler: Command handler.
+        chat_id: Chat to answer in.
+        user_id: Admin issuing the command.
+        cmd: Raw command text (``/admin_ban 123 reason words``).
+        kind: One of :class:`apps.adminpanel.restrictions.RestrictionKind`.
+
+    The ``users`` permission is required first, then the reason, then the
+    action itself is applied, audited and reported to the owner.
+    """
+    parts = cmd.split()
+    usage = {
+        restrictions.RestrictionKind.BAN: "/admin_ban «شناسه» «دلیل»",
+        restrictions.RestrictionKind.RESTRICT: "/admin_restrict «شناسه» «دلیل»",
+        restrictions.RestrictionKind.UNBAN: "/admin_unban «شناسه» «دلیل»",
+    }[kind]
+    if len(parts) < 3:
+        handler.send_message(
+            chat_id,
+            f"ℹ️ نحوه استفاده:\n{usage}\nدلیل اجباری است (عنوان/توضیح محدودیت).",
+        )
+        return
+    target = parts[1]
+    reason = " ".join(parts[2:])
+    if not _require(handler, chat_id, user_id, "users"):
+        return
+    try:
+        _detail, message = restrictions.apply_restriction(
+            platform=handler.platform_name,
+            admin_id=user_id,
+            target=target,
+            kind=kind,
+            reason=reason,
+        )
+    except restrictions.RestrictionError as exc:
+        handler.send_message(chat_id, f"❌ {exc}")
+        return
+    handler.send_message(chat_id, message)
+
+
+def handle_admin_maintenance(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
+    """``/admin_maintenance on|off [message]`` — the global kill switch (owner)."""
+    from apps.core import bot_settings
+
+    parts = cmd.split(maxsplit=2)
+    if len(parts) < 2 or parts[1].lower() not in {"on", "off", "روشن", "خاموش"}:
+        handler.send_message(
+            chat_id,
+            "ℹ️ نحوه استفاده:\n/admin_maintenance on|off [متن پیام]\n\n"
+            "متن پیام:\n"
+            f"«{bot_settings.maintenance_message()}»",
+        )
+        return
+    if not rbac.can(user_id, "global_settings", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("global_settings"))
+        return
+    enabled = parts[1].lower() in {"on", "روشن"}
+    message = parts[2].strip() if len(parts) > 2 else ""
+    notice = bot_settings.set_maintenance(enabled=enabled, message=message, updated_by=user_id)
+    state = "🔴 ربات متوقف شد" if enabled else "🟢 ربات دوباره فعال شد"
+    handler.send_message(chat_id, f"{state}\n📌 پیام: {notice}")
+
+
+def handle_admin_sales(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
+    """``/admin_sales on|off`` — open/close the sales window (owner only)."""
+    from apps.core import bot_settings
+
+    parts = cmd.split()
+    if len(parts) < 2 or parts[1].lower() not in {"on", "off", "باز", "بسته"}:
+        state = "باز ✅" if bot_settings.sales_open() else "بسته ❌"
+        handler.send_message(chat_id, f"ℹ️ وضعیت فروش: {state}\nنحوه استفاده: /admin_sales on|off")
+        return
+    if not rbac.can(user_id, "global_settings", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("global_settings"))
+        return
+    open_ = parts[1].lower() in {"on", "باز"}
+    bot_settings.set_sales(open_=open_, updated_by=user_id)
+    handler.send_message(
+        chat_id,
+        (
+            "🟢 فروش باز شد — خرید پلن و شارژ فعال است."
+            if open_
+            else "⏸ فروش بسته شد — خرید پلن و شارژ متوقف است."
+        ),
+    )
+
+
+def handle_admin_perm_toggle(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
+    """``/admin_perm_toggle <user_id> <permission>`` — flip one admin permission."""
+    parts = cmd.split()
+    if len(parts) < 3:
+        from apps.core.permissions import ALL_PERMISSIONS
+
+        handler.send_message(
+            chat_id,
+            "ℹ️ نحوه استفاده:\n/admin_perm_toggle «شناسه» «دسترسی»\n\n"
+            f"دسترسی‌های مجاز: {', '.join(ALL_PERMISSIONS)}",
+        )
+        return
+    if not rbac.can(user_id, "manage_admins", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("manage_admins"))
+        return
+    from apps.core.permissions import ALL_PERMISSIONS
+
+    target, permission = parts[1], parts[2].strip().lower()
+    if permission not in ALL_PERMISSIONS:
+        handler.send_message(chat_id, f"❌ دسترسی نامعتبر است: {permission}")
+        return
+    record = AdminService.get(target, handler.platform_name)
+    if record is None:
+        handler.send_message(chat_id, "❌ مدیر پیدا نشد.")
+        return
+    if record.is_main:
+        handler.send_message(chat_id, "❌ دسترسی مدیر اصلی قابل تغییر نیست.")
+        return
+    current = list(record.permissions or [])
+    if permission in current:
+        current = [p for p in current if p != permission]
+        changed_to = "غیرفعال شد"
+    else:
+        current = sorted(set(current) | {permission})
+        changed_to = "فعال شد"
+    AdminService.set_permissions(
+        user_id=target, permissions=current, platform=handler.platform_name
+    )
+    handler.send_message(chat_id, f"✅ دسترسی «{permission}» برای {target}: {changed_to}")
+
+
 def handle_admin_delete_user(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
-    """``/admin_delete_user <user_id>`` — delete a user's data (critical)."""
+    """``/admin_delete_user <user_id>`` — delete a user's data (owner only)."""
     parts = cmd.split()
     if len(parts) < 2:
         handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_delete_user «شناسه»")
@@ -599,26 +729,19 @@ def handle_admin_delete_user(handler: CommandHandler, chat_id: str, user_id: str
     target = parts[1]
     if not _require(handler, chat_id, user_id, "users"):
         return
-    if is_main_admin(user_id):
-        from apps.payments.models import Payment
-        from apps.subscriptions.models import Subscription
-        from apps.wallet.models import Wallet
-
-        counts = {
-            "wallet": Wallet.objects.filter(user_id=target).delete()[0],
-            "payments": Payment.objects.filter(user_id=target).delete()[0],
-            "subscription": Subscription.objects.filter(user_id=target).delete()[0],
-        }
-        handler.send_message(chat_id, f"✅ اطلاعات {target} حذف شد: {counts}")
+    if not rbac.can(user_id, "delete_user", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("delete_user"))
         return
-    _ask_approval(
-        handler,
-        chat_id,
-        action=CriticalAction.DELETE_USER,
-        requested_by=user_id,
-        description=f"حذف کامل اطلاعات کاربر {target}",
-        payload={"user_id": target},
-    )
+    from apps.payments.models import Payment
+    from apps.subscriptions.models import Subscription
+    from apps.wallet.models import Wallet
+
+    counts = {
+        "wallet": Wallet.objects.filter(user_id=target).delete()[0],
+        "payments": Payment.objects.filter(user_id=target).delete()[0],
+        "subscription": Subscription.objects.filter(user_id=target).delete()[0],
+    }
+    handler.send_message(chat_id, f"✅ اطلاعات {target} حذف شد: {counts}")
 
 
 def handle_admin_approvals(handler: CommandHandler, chat_id: str, user_id: str, _cmd: str) -> None:
@@ -697,6 +820,12 @@ ADMIN_COMMANDS = {
     "/admin_perms": handle_admin_perms,
     "/admin_toggle_subscription": handle_admin_toggle_subscription,
     "/admin_broadcast": handle_admin_broadcast,
+    "/admin_ban": handle_admin_ban,
+    "/admin_unban": handle_admin_unban,
+    "/admin_restrict": handle_admin_restrict,
+    "/admin_maintenance": handle_admin_maintenance,
+    "/admin_sales": handle_admin_sales,
+    "/admin_perm_toggle": handle_admin_perm_toggle,
     "/admin_plan_create": handle_admin_plan_create,
     "/admin_plan_edit": handle_admin_plan_edit,
     "/admin_plan_delete": handle_admin_plan_delete,

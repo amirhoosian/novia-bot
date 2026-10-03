@@ -404,6 +404,21 @@ class TestWebAppPage:
         body = client.get("/webapp/").content.decode()
         assert OWNER not in body
 
+    def test_page_never_leaks_a_template_comment(self, client, env):
+        """Django's ``{# … #}`` only strips single-line comments.
+
+        A multi-line one survives rendering and is printed to every visitor,
+        so the rendered page must carry no raw comment marker at all.
+        """
+        body = client.get("/webapp/").content.decode()
+        assert "{#" not in body
+
+    def test_page_ships_the_topup_route(self, client, env):
+        """The wallet tab must reach the top-up screen (Task 2)."""
+        body = client.get("/webapp/").content.decode()
+        assert '"#/topup"' in body
+        assert "data-recharge" in body
+
 
 def _upload(data: bytes, name: str = "doc.pdf", mime: str = "application/pdf"):
     """Build an in-memory upload for the multipart client."""

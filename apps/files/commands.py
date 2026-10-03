@@ -56,6 +56,11 @@ FILE_ACTIONS = {
     FileAction.PDF_ROTATE,
     FileAction.PDF_DELETE_PAGES,
     FileAction.PDF_EXTRACT_PAGES,
+    FileAction.ARCHIVE_LOCK,
+    FileAction.ARCHIVE_UNLOCK,
+    FileAction.IMG_WATERMARK,
+    FileAction.STEG_HIDE,
+    FileAction.STEG_REVEAL,
 }
 
 #: File actions that are useless without one more detail typed by the user
@@ -67,6 +72,10 @@ NEEDS_ARGUMENT = {
     FileAction.PDF_WATERMARK,
     FileAction.PDF_DELETE_PAGES,
     FileAction.PDF_EXTRACT_PAGES,
+    FileAction.ARCHIVE_LOCK,
+    FileAction.ARCHIVE_UNLOCK,
+    FileAction.IMG_WATERMARK,
+    FileAction.STEG_HIDE,
 }
 
 #: Prompt shown before the argument of :data:`NEEDS_ARGUMENT` arrives.
@@ -77,6 +86,10 @@ ARGUMENT_PROMPTS: dict[str, str] = {
     str(FileAction.PDF_WATERMARK): "💧 متن واترمارک را بفرستید (مثلاً DRAFT):",
     str(FileAction.PDF_DELETE_PAGES): "🗑 کدام صفحات حذف شوند؟ مثلاً 1-3,5:",
     str(FileAction.PDF_EXTRACT_PAGES): "✂️ کدام صفحات نگه داشته شوند؟ مثلاً 1-3:",
+    str(FileAction.ARCHIVE_LOCK): "🔑 رمز عبور فایل را بفرستید (مثلاً رمز_من):",
+    str(FileAction.ARCHIVE_UNLOCK): "🔑 رمز عبور آرشیو را بفرستید:",
+    str(FileAction.IMG_WATERMARK): "💧 متن واترمارک عکس را بفرستید (مثلاً نمونه):",
+    str(FileAction.STEG_HIDE): "🕵️ چه متنی داخل عکس مخفی شود؟",
 }
 
 #: Text actions that are happy with either a message or a file.
@@ -686,6 +699,12 @@ MENU_LABELS: dict[str, str] = {
     "✏️ تصحیح حروف فارسی": str(FileAction.FIX_PERSIAN),
     "🔢 شماره‌گذاری خطوط": str(FileAction.ADD_NUMBERS),
     "↩️ وارونه‌سازی متن": str(FileAction.REVERSE_TEXT),
+    # --- protection / hiding -------------------------------------------
+    "🔒 قفل فایل": str(FileAction.ARCHIVE_LOCK),
+    "🔓 باز کردن قفل فایل": str(FileAction.ARCHIVE_UNLOCK),
+    "💧 واترمارک عکس": str(FileAction.IMG_WATERMARK),
+    "🕵️ متن مخفی": str(FileAction.STEG_HIDE),
+    "👁 استخراج متن مخفی": str(FileAction.STEG_REVEAL),
 }
 
 
