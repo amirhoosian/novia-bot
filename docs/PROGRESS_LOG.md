@@ -570,3 +570,62 @@
   (baseline 948 — 51 new tests covering RBAC 403s, mandatory reasons,
   negative-balance guard, masked secrets, live limits, daily caps,
   rate-limit 429, coupon lifecycle and CSV headers).
+
+- 2026-10-04 | Channel audit log, inline top-up approvals & error monitor
+
+  1. **Event log (`apps/logs`, flag `FEATURE_LOGS`).** Append-only `EventLog`
+     records every operational event the mission tracks: user joins and
+     referral deep links, plan activation and one-time expiry (new
+     `Subscription.expiry_logged`), tool usage with file name and size
+     ("… processed 15MB PDF via Watermark"), quota refusals escalated to an
+     abuse alert after `ABUSE_THRESHOLD=5` per day, and the financial audit
+     trail (top-up attempts, receipts, wallet credits, coupon redemptions).
+     Recording is flag-guarded and never raises — observability may not
+     break the flow it observes.
+  2. **Log channel.** A `log_channel` section of `SystemConfig` (database →
+     env `ENABLE_CHANNEL_LOGS`/`LOG_CHANNEL_ID` → off) drives best-effort
+     dispatch of severity-prefixed messages (`⚠️`/`🚨`) into the channel.
+     The SuperAdmin Mini App `#/admin` config tab flips it and sets the id
+     with a mandatory reason (audit action `logs_cfg`), or the owner simply
+     forwards any post from the channel to the bot (`forward_origin` and the
+     legacy `forward_from_chat` are both read) — answered in chat, owner-only,
+     audited as "ثبت خودکار با فوروارد پیام کانال". A bot without posting
+     rights degrades to exactly one `channel_error` event (`dispatch=false`)
+     instead of a dispatch loop or a broken business flow.
+  3. **Inline approvals.** Attaching a card receipt posts an inline glass
+     card into the channel — `[✅ تایید و شارژ]` / `[❌ رد درخواست]` — and
+     stores the card's `channel_message_id` on the top-up. Settlement from
+     the channel *or* the owner's PM shares one `top:ok:`/`top:no:` handler:
+     approval credits the exact amount, PM-notifies the user and rewrites the
+     card in place to `✅ تایید شد توسط <admin>` / `❌ رد شد توسط <admin>`
+     with the buttons removed; rejection marks `REJECTED` and alerts the
+     user. Re-presses on a settled request answer with a modal alert
+     (`show_alert` added to every connector's `answerCallbackQuery`) and can
+     never double-credit. Only the owner or a `wallet`-permission sub-admin
+     may decide — anyone else gets `شما دسترسی لازم برای این عملیات را
+     ندارید.`
+  4. **Error monitor (`apps/core/errors.py`, flag `FEATURE_ERROR_MONITOR`).**
+     `SystemErrorLog` is fed by three layers: `ErrorCaptureMiddleware`
+     (per-request trace id, stray-exception and unexplained-5xx capture with
+     signal/middleware dedupe), the `got_request_exception` receiver (full
+     traceback while it is still active), and explicit `record_error` hooks
+     in the command router, the callback dispatcher and the webhook safety
+     net — the net now wraps `_post` itself, so the Telegram/Bale `post()`
+     overrides route through it and a leaked exception is persisted *and*
+     still acknowledged with 200. The owner's `/health_errors` (registered
+     with the admin commands while the flag is on) answers with the exact
+     `✅ تمامی سیستم‌ها پایدار هستند و هیچ خطایی ثبت نشده است.` when nothing
+     is recorded, otherwise a concise summary: totals, `Type ×count` groups,
+     severity icons, timestamps and `source:endpoint` context.
+
+  Gates: `black`, `isort`, `ruff` clean; `mypy apps config` 46 errors
+  (baseline 46); `makemigrations --check` clean (4 new migrations:
+  `core/0003_systemerrorlog`, `logs/0001_initial`,
+  `payments/0005_topup_channel_message_id`,
+  `subscriptions/0003_subscription_expiry_logged`); **1056 passed, 1 skipped**
+  (baseline 999 — 57 new tests covering config precedence and validation,
+  owner-only RBAC with mandatory reasons and audit rows, forward-to-set in
+  both update shapes plus flag-off and non-owner refusals, dispatch and its
+  failure degradation, the approval card lifecycle with idempotent re-presses
+  and the exact denial string, every event hook, and the error record,
+  middleware, signal, report and `/health_errors` paths).
