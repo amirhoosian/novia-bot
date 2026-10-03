@@ -468,3 +468,44 @@
   `tcp: reachable` but `tls: handshake failed` — Telegram's TLS is being reset
   here while Bale is reachable. That alone would produce every reported symptom,
   because nothing can be sent to Telegram at all.
+
+- 2026-10-03 | Seven-task batch: hardening, money and the button-first bot
+
+  1. **Template leak.** Django's `{# … #}` only strips single-line comments, so
+     the multi-line one above `webapp.html`'s `json_script` was printed to every
+     visitor. Collapsed to one line; `tests/test_webapp_app.py` now asserts the
+     rendered page contains no raw `{#`.
+  2. **Wallet top-up (new).** `TopUp` model + `TopUpService` in
+     `apps/payments/topup.py`, gateways in `apps/payments/gateways.py`
+     (ZarinPal v4 / IDPay, selected by `PAYMENT_GATEWAY`, keys in
+     `ZARINPAL_MERCHANT_ID` / `IDPAY_API_KEY`, sandbox shared with
+     `PAYMENT_SANDBOX`). The redirect target
+     `/api/v1/payments/topup/callback/` never trusts the browser: it verifies
+     through the gateway's own `verify` call and credits **once** (an optimistic
+     `pending|receipt → paid` flip). Card-to-card receipts go through
+     `[✅ تایید] / [❌ رد]` buttons (`top:ok:` / `top:no:`) decided by the owner
+     or a sub-admin holding `wallet`. New `#/topup` screen in the Mini App,
+     `/topup [amount]` in chat (the next photo becomes its receipt), and the
+     sales window (`bot_settings.sales_open`) pauses creation.
+  3. **Buttons were dead.** `apps/payments/callbacks.py` was never imported, so
+     the plan-receipt `pay:ok:` buttons had no handler in production —
+     `_handle_callback_query` now imports it alongside admin/files/support.
+  4. **File tools + URL downloader** — password-locked PDF/ZIP/DOCX/XLSX/images
+     (`pyzipper` container, honest limitation vs Word's ECMA-376), watermark,
+     steganography, and `/download <url>` with an SSRF-checked streaming
+     fetcher, progress bar and size cap (`apps/files/remote.py`, flag
+     `URL_UPLOADER`).
+  5. **RBAC / admin security** — `BotSetting` kill switches, restriction commands
+     with a mandatory reason plus the owner alert, sub-admins hard-denied on
+     pricing/roles/admins/deletes, per-permission toggles (`/perm_toggle`).
+  6. **Button-first UX** — raw command dumps replaced with Persian button copy;
+     `join_gate.py` enforces mandatory channel membership (`FORCE_JOIN`) with
+     join + verify buttons and a fail-open path for platforms without
+     `getChatMember`.
+  7. **Units.** The Mini App labelled balances تومان while every Python model
+     says ریال (`Plan.price help_text="قیمت به ریال"`); the two UI labels now
+     say ریال.
+
+  Gates: `black`, `isort`, `ruff` clean; `mypy apps config` 46 errors (baseline
+  48 — three connector-method declarations on `PlatformConnector` removed the
+  join-gate/webapp-button noise); **948 passed, 1 skipped** (baseline 769).
