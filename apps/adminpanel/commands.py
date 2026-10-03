@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from apps.core.permissions import is_main_admin, main_admin_id
+from config.feature_flags import FEATURE_FLAGS
 
 from . import rbac, restrictions
 from .guards import deny as _deny
@@ -841,3 +842,10 @@ ADMIN_COMMANDS = {
     "/admin_search": _userinfo().handle_admin_search,
     "/setup_webapp": _userinfo().handle_setup_webapp,
 }
+
+# The owner's system-error diagnostics — registered only while the error
+# monitor is on (re-enable: FEATURE_ERROR_MONITOR=true).
+if FEATURE_FLAGS["ERROR_MONITOR"]:
+    from apps.core.errors import handle_health_errors
+
+    ADMIN_COMMANDS["/health_errors"] = handle_health_errors

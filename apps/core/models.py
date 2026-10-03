@@ -138,3 +138,44 @@ class SystemConfig(models.Model):
             row.updated_by = str(updated_by)
             row.save(update_fields=["value", "updated_by", "updated_at"])
         return row
+
+
+class SystemErrorLog(models.Model):
+    """One uncaught runtime exception captured by the error monitor.
+
+    Written by :mod:`apps.core.errors` (Django middleware, the
+    ``got_request_exception`` signal, and the bot's own command/callback
+    routers), so "what broke, where, and when" survives the log stream and
+    the owner can ask for it with ``/health_errors``.
+
+    Attributes:
+        created_at: When it happened.
+        trace_id: Per-request correlation id (middleware-generated).
+        severity: ``warning`` / ``error`` / ``critical``.
+        source: Which interceptor caught it (``http``, ``command``, …).
+        endpoint: Request path or command/callback name.
+        exc_type: Exception class name (``RuntimeError``, ``DBError``, …).
+        message: First line of the exception, truncated.
+        traceback: Formatted traceback (truncated), when one was active.
+        user_id: Actor id, when known.
+        context: Extra machine context (command text, chat id, …).
+    """
+
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    trace_id = models.CharField(max_length=32, blank=True, default="", db_index=True)
+    severity = models.CharField(max_length=16, default="error", db_index=True)
+    source = models.CharField(max_length=20, db_index=True)
+    endpoint = models.CharField(max_length=255, blank=True, default="")
+    exc_type = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    message = models.CharField(max_length=500, blank=True, default="")
+    traceback = models.TextField(blank=True, default="")
+    user_id = models.CharField(max_length=191, blank=True, default="")
+    context = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        db_table = "system_error_log"
+        ordering = ("-created_at",)
+        indexes = [models.Index(fields=["exc_type", "-created_at"])]
+
+    def __str__(self) -> str:
+        return f"{self.exc_type or self.severity} @ {self.endpoint or '-'} ({self.trace_id})"

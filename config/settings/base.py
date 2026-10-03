@@ -39,6 +39,8 @@ INSTALLED_APPS = [
     # Commercial engine (plans API, coupons, quotas) + analytics dashboard.
     "apps.billing",
     "apps.analytics",
+    # Operational event log + Telegram log channel (channel approvals).
+    "apps.logs",
 ]
 
 MIDDLEWARE = [
@@ -49,6 +51,9 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    # Error monitor: per-request trace id + stray-5xx capture.
+    # Re-enable: FEATURE_ERROR_MONITOR=true
+    *(["apps.core.errors.ErrorCaptureMiddleware"] if FEATURE_FLAGS["ERROR_MONITOR"] else []),
 ]
 
 ROOT_URLCONF = "config.urls"

@@ -269,6 +269,8 @@ class SubscriptionService:
         subscription.expires_at = base + timedelta(days=int(plan.duration_days))
         subscription.is_active = True
         subscription.source = source
+        # A fresh activation re-arms the one-time expiry event for later.
+        subscription.expiry_logged = False
         if payment is not None:
             subscription.payment = payment
         subscription.save()
@@ -278,6 +280,29 @@ class SubscriptionService:
             user_id,
             plan.code,
             subscription.expires_at,
+        )
+        from apps.logs.models import EventLog
+        from apps.logs.services import EventLogService
+
+        EventLogService.record(
+            event=EventLog.PLAN_ACTIVATED,
+            summary=(
+                "{who} — پلن «"
+                + str(plan.title)
+                + "» فعال شد تا "
+                + (subscription.expires_at.strftime("%Y-%m-%d") if subscription.expires_at else "—")
+            ),
+            user_id=str(user_id),
+            platform=platform,
+            detail={
+                "plan": plan.code,
+                "source": source,
+                "expires_at": (
+                    subscription.expires_at.isoformat() if subscription.expires_at else ""
+                ),
+            },
+            ref_kind="subscription",
+            ref_id=str(subscription.pk),
         )
         return subscription
 
@@ -320,9 +345,41 @@ class SubscriptionService:
 
     @staticmethod
     def get(*, user_id: str, platform: str | None = None) -> Subscription | None:
-        """Return a user's subscription row (or ``None``)."""
+        """Return a user's subscription row (or ``None``).
+
+        The first observation of an expired-but-active row records the
+        ``plan_expired`` event (one-time, guarded by
+        :attr:`~apps.subscriptions.models.Subscription.expiry_logged`).
+        """
         platform = platform or default_platform()
-        return Subscription.objects.filter(platform=platform, user_id=str(user_id)).first()
+        subscription = Subscription.objects.filter(platform=platform, user_id=str(user_id)).first()
+        if (
+            subscription is not None
+            and subscription.is_active
+            and subscription.is_expired
+            and not subscription.expiry_logged
+        ):
+            subscription.expiry_logged = True
+            subscription.save(update_fields=["expiry_logged", "updated_at"])
+            from apps.logs.models import EventLog
+            from apps.logs.services import EventLogService
+
+            plan_title = subscription.plan.title if subscription.plan else "—"
+            EventLogService.record(
+                event=EventLog.PLAN_EXPIRED,
+                summary=f"⏳ {{who}} — پلن «{plan_title}» منقضی شد",
+                user_id=str(user_id),
+                platform=platform,
+                detail={
+                    "plan": subscription.plan.code if subscription.plan else "",
+                    "expired_at": (
+                        subscription.expires_at.isoformat() if subscription.expires_at else ""
+                    ),
+                },
+                ref_kind="subscription",
+                ref_id=str(subscription.pk),
+            )
+        return subscription
 
     @staticmethod
     def current(*, user_id: str, platform: str | None = None) -> Subscription | None:

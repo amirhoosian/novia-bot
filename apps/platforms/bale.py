@@ -297,19 +297,26 @@ class BaleConnector(PlatformConnector):
         self._validate_json_response(payload)
         return payload.get("result", {})
 
-    def answer_callback_query(self, callback_query_id: str, text: str = "") -> dict:
+    def answer_callback_query(
+        self, callback_query_id: str, text: str = "", show_alert: bool = False
+    ) -> dict:
         """Acknowledge an inline button press.
 
         Args:
             callback_query_id: Id received with the callback update.
             text: Optional toast text shown to the user.
+            show_alert: Show a modal alert instead of a toast (only sent
+                when set, so Bale's default payload is unchanged).
 
         Returns:
             The API ``result`` payload.
         """
+        body: dict = {"callback_query_id": callback_query_id, "text": text}
+        if show_alert:
+            body["show_alert"] = True
         response = requests.post(
             f"{self.bot_api_url}/answerCallbackQuery",
-            json={"callback_query_id": callback_query_id, "text": text},
+            json=body,
             timeout=self.timeout_seconds,
         )
         response.raise_for_status()

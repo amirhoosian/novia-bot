@@ -458,6 +458,99 @@ class BasePlatformWebhookAPIView(APIView):
         return True
 
     @staticmethod
+    def _extract_forward_chat(message: dict) -> tuple[str, str]:
+        """Return ``(chat_id, title)`` when the message is a forwarded post.
+
+        Both shapes are read: Bot API ≥ 7 ``forward_origin`` (with its
+        ``type`` discriminator) and the legacy ``forward_from_chat`` fields.
+
+        Args:
+            message: The raw ``message`` object of an update.
+
+        Returns:
+            ``(origin chat id, origin title)``; both empty when the message
+            was not forwarded from a channel/group (a forwarded private
+            message never configures the log channel).
+        """
+        origin = message.get("forward_origin")
+        if isinstance(origin, dict) and origin.get("type") in ("channel", "group", "supergroup"):
+            raw_chat = origin.get("chat")
+            if isinstance(raw_chat, dict) and raw_chat.get("id") not in (None, ""):
+                return str(raw_chat["id"]), str(
+                    raw_chat.get("title") or raw_chat.get("username") or ""
+                )
+        legacy = message.get("forward_from_chat")
+        if isinstance(legacy, dict) and legacy.get("type") in ("channel", "group", "supergroup"):
+            if legacy.get("id") not in (None, ""):
+                return str(legacy["id"]), str(legacy.get("title") or legacy.get("username") or "")
+        return "", ""
+
+    def _handle_channel_forward(self, data: dict) -> bool:
+        """Set the log channel from a channel post the owner forwarded.
+
+        The owner forwards any message from the target channel to the bot;
+        the origin chat id becomes the configured ``channel_id`` and an
+        audit row explains who did it and why (a forward carries no typed
+        reason, so the reason is recorded as this automatic one).
+
+        Args:
+            data: Raw webhook JSON body.
+
+        Returns:
+            ``True`` when the update was an admin's forward and was handled
+            (answered with a confirmation).
+        """
+        # [DISABLED:LOGS] forwarded-channel setup belongs to the event log
+        # feature; re-enable with FEATURE_LOGS=true.
+        from config.feature_flags import FEATURE_FLAGS
+
+        if not FEATURE_FLAGS["LOGS"]:
+            return False
+        message = data.get("message") if isinstance(data.get("message"), dict) else {}
+        if not message:
+            return False
+        channel_id, title = self._extract_forward_chat(message)
+        if not channel_id:
+            return False
+        sender = message.get("from")
+        if not isinstance(sender, dict):
+            return False
+        user_id = str(sender.get("id") or "")
+        from apps.core.permissions import is_main_admin
+
+        if not user_id or not is_main_admin(user_id, self.source_platform):
+            return False
+
+        from apps.adminpanel.restrictions import audit
+        from apps.core.system_config import ConfigError
+        from apps.logs import channel
+
+        chat_id = str((message.get("chat") or {}).get("id") or user_id)
+        try:
+            merged = channel.set_settings({"channel_id": channel_id}, updated_by=user_id)
+        except ConfigError:  # pragma: no cover - the regex accepts real ids
+            self._notify(self.source_platform, chat_id, "❌ شناسه کانال قابل ثبت نیست.")
+            return True
+        audit(
+            admin_id=user_id,
+            platform=self.source_platform,
+            action="logs_cfg",
+            target_id=channel_id,
+            reason="ثبت خودکار با فوروارد پیام کانال",
+            detail={"via": "forward", "title": title},
+        )
+        state = "روشن" if merged.get("enabled") else "خاموش — از پیکربندی پنل روشن کنید"
+        self._notify(
+            self.source_platform,
+            chat_id,
+            "✅ کانال لاگ ثبت شد:\n"
+            f"شناسه: {channel_id}\n"
+            f"عنوان: {title or '—'}\n"
+            f"ارسال پیام: {state}",
+        )
+        return True
+
+    @staticmethod
     def _update_actor(data: dict) -> tuple[str, str]:
         """Return ``(chat_id, user_id)`` for the gates of an incoming update.
 
@@ -575,19 +668,40 @@ class BasePlatformWebhookAPIView(APIView):
         return str(chat_id), str(user_id), str(text)
 
     def post(self, request, *args, **kwargs):
-        """Process a webhook event.
-
-        Always answers 200 for an authorised update: a failure while handling
-        one message must not make Bale retry it forever.
-        """
-        try:
-            return self._post(request, *args, **kwargs)
-        except Exception:  # pragma: no cover - safety net
-            logger.exception("Webhook handling failed")
-            return Response({"ok": True, "error": "handled"}, status=status.HTTP_200_OK)
+        """Process a webhook event (the safety net lives in :meth:`_post`)."""
+        return self._post(request, *args, **kwargs)
 
     def _post(self, request, *args, **kwargs):
-        """Dispatch one webhook update (may raise; see :meth:`post`)."""
+        """Dispatch one update behind the safety net.
+
+        Every platform subclass routes through here (their ``post`` only adds
+        the enabled/disabled gate), so an internal explosion always answers
+        ``200`` — the platform must never retry a message we already broke on
+        — and the failure is persisted by the error monitor first.
+
+        Args:
+            request: The incoming webhook request.
+
+        Returns:
+            The inner dispatch response, or the acknowledged error body.
+        """
+        try:
+            return self._dispatch(request, *args, **kwargs)
+        except Exception as exc:  # pragma: no cover - safety net
+            logger.exception("Webhook handling failed")
+            from apps.core.errors import record_error
+
+            record_error(
+                source="webhook",
+                endpoint=str(getattr(request, "path", "/api/v1/bridge/webhooks/")),
+                exc=exc,
+                platform=self.source_platform,
+                context={"method": str(getattr(request, "method", "POST"))},
+            )
+            return Response({"ok": True, "error": "handled"}, status=status.HTTP_200_OK)
+
+    def _dispatch(self, request, *args, **kwargs):
+        """Handle one authorised webhook update (may raise; see :meth:`_post`)."""
         if not self._is_authorized(request):
             return Response(
                 {"detail": "Unauthorized webhook request."}, status=status.HTTP_401_UNAUTHORIZED
@@ -597,6 +711,12 @@ class BasePlatformWebhookAPIView(APIView):
         gate = self._gate_update(data)
         if gate:
             return Response({"ok": True, "event": gate}, status=status.HTTP_200_OK)
+
+        # An admin forwarding a post out of the target channel configures the
+        # log channel in one gesture — handled before any text routing, so a
+        # forwarded caption can never be mistaken for a command.
+        if self._handle_channel_forward(data):
+            return Response({"ok": True, "event": "channel_forward"}, status=200)
 
         # [DISABLED:FILE_TRANSFER] While the file bridge is off, the webhook only serves
         # bot commands: the relay serializer/identity lookup is skipped so that real

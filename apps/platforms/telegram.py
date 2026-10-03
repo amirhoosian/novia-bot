@@ -555,20 +555,23 @@ class TelegramConnector(PlatformConnector):
         """
         return self._post("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
 
-    def answer_callback_query(self, callback_query_id: str, text: str = "") -> dict:
+    def answer_callback_query(
+        self, callback_query_id: str, text: str = "", show_alert: bool = False
+    ) -> dict:
         """Acknowledge an inline button press.
 
         Args:
             callback_query_id: Id from the callback update.
             text: Optional toast text.
+            show_alert: Show a modal alert instead of a toast.
 
         Returns:
             The API ``result`` payload.
         """
-        return self._post(
-            "answerCallbackQuery",
-            {"callback_query_id": callback_query_id, "text": text},
-        )
+        body: dict = {"callback_query_id": callback_query_id, "text": text}
+        if show_alert:
+            body["show_alert"] = True
+        return self._post("answerCallbackQuery", body)
 
     def get_chat_member(self, chat_id: str, user_id: str) -> dict:
         """Look up a member's status in a chat or channel.

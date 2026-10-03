@@ -722,6 +722,28 @@ class CouponService:
         if created:
             Coupon.objects.filter(pk=coupon.pk).update(used_count=F("used_count") + 1)
             logger.info("Coupon %s redeemed by %s:%s", coupon.code, platform, user_id)
+            from apps.logs.models import EventLog
+            from apps.logs.services import EventLogService
+
+            EventLogService.record(
+                event=EventLog.COUPON_REDEEMED,
+                summary=(
+                    "{who} — کد تخفیف «"
+                    + str(coupon.code)
+                    + "» استفاده شد ("
+                    + f"{int(amount):,} ریال)"
+                ),
+                user_id=str(user_id),
+                platform=platform,
+                detail={
+                    "code": coupon.code,
+                    "kind": coupon.kind,
+                    "value": int(coupon.value),
+                    "amount": int(amount),
+                },
+                ref_kind="coupon",
+                ref_id=coupon.code,
+            )
         return redemption
 
     @staticmethod
@@ -841,14 +863,27 @@ class QuotaService:
         ).count()
 
     @staticmethod
-    def consume(*, user_id: str, platform: str | None = None, scope: str, action: str = "") -> int:
+    def consume(
+        *,
+        user_id: str,
+        platform: str | None = None,
+        scope: str = "tool",
+        action: str = "",
+        detail: dict | None = None,
+    ) -> int:
         """Record one operation, refusing it when the daily cap is spent.
+
+        Every attempt — allowed or refused — lands in the event log: a
+        successful run as ``tool_usage``, a refusal as ``quota_exceeded``
+        (escalated to ``alert`` severity once the user passes
+        :data:`~apps.logs.services.ABUSE_THRESHOLD` refusals today).
 
         Args:
             user_id: Platform user id.
             platform: Platform name.
             scope: ``tool`` (file tools) or ``download`` (URL downloads).
             action: Concrete action id for the analytics dashboard.
+            detail: Extra context (file name, size …) kept with both events.
 
         Returns:
             The number of operations recorded today (including this one).
@@ -856,6 +891,9 @@ class QuotaService:
         Raises:
             QuotaError: When the plan's cap for the scope is already reached.
         """
+        from apps.logs.models import EventLog
+        from apps.logs.services import ABUSE_THRESHOLD, EventLogService
+
         clean_scope = str(scope or "tool")
         if clean_scope not in UsageScope.values:
             clean_scope = "tool"
@@ -867,12 +905,55 @@ class QuotaService:
             cap = 0
         used = QuotaService.usage_today(user_id=user_id, platform=platform, scope=clean_scope)
         if cap > 0 and used >= cap:
+            attempt = (
+                EventLogService.today_count(
+                    event=EventLog.QUOTA_EXCEEDED, user_id=user_id, platform=platform
+                )
+                + 1
+            )
+            severity = (
+                EventLog.SEVERITY_ALERT if attempt >= ABUSE_THRESHOLD else EventLog.SEVERITY_WARNING
+            )
+            label = str(action or clean_scope)
+            refused = dict(detail or {})
+            refused.update({"scope": clean_scope, "action": label, "attempt": attempt})
+            if severity == EventLog.SEVERITY_ALERT:
+                refused["abuse"] = True
+            EventLogService.record(
+                event=EventLog.QUOTA_EXCEEDED,
+                summary=f"⛔️ {{who}} — سقف روزانه «{label}» تمام شد (تلاش {attempt})",
+                user_id=str(user_id),
+                platform=platform,
+                severity=severity,
+                detail=refused,
+            )
             raise QuotaError(QuotaService.MESSAGES[clean_scope])
         ToolUsage.objects.create(
             platform=(platform or default_platform()),
             user_id=str(user_id),
             scope=clean_scope,
             action=str(action or "")[:50],
+        )
+        label = str(action or clean_scope)
+        size = ""
+        try:
+            size_bytes = int((detail or {}).get("size_bytes") or 0)
+        except (TypeError, ValueError):
+            size_bytes = 0
+        if size_bytes > 0:
+            size = f" — {size_bytes / (1024 * 1024):.1f}MB"
+        EventLogService.record(
+            event=EventLog.TOOL_USAGE,
+            summary=f"🛠 {{who}} — {label}{size} اجرا شد",
+            user_id=str(user_id),
+            platform=platform,
+            detail={
+                "scope": clean_scope,
+                "action": label,
+                "used_today": used + 1,
+                "cap": cap,
+                **(detail or {}),
+            },
         )
         return used + 1
 

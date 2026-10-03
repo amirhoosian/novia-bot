@@ -12,8 +12,10 @@ class CoreConfig(AppConfig):
 
         The pooling runs first because every outbound call (Telegram, Bale,
         payments) otherwise rebuilds a TLS connection from scratch — see
-        :mod:`apps.core.http_pool`.
+        :mod:`apps.core.http_pool`. The error monitor subscribes to Django's
+        uncaught-exception signal (no-op while ``ERROR_MONITOR`` is off).
         """
-        from . import checks, http_pool  # noqa: F401  (checks: side effects only)
+        from . import checks, errors, http_pool  # noqa: F401  (checks: side effects only)
 
         http_pool.install()
+        errors.connect_signals()

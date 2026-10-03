@@ -50,8 +50,17 @@ class PlatformConnector:
         """
         return None
 
-    def answer_callback_query(self, callback_query_id: str, text: str = "") -> dict:
-        """Acknowledge an inline-button press so the client stops its spinner."""
+    def answer_callback_query(
+        self, callback_query_id: str, text: str = "", show_alert: bool = False
+    ) -> dict:
+        """Acknowledge an inline-button press so the client stops its spinner.
+
+        Args:
+            callback_query_id: Press to acknowledge.
+            text: Optional toast text.
+            show_alert: Show a modal alert instead of a toast (denials,
+                already-settled presses).
+        """
         raise NotImplementedError
 
     def delete_message(self, chat_id: str, message_id: int) -> dict:

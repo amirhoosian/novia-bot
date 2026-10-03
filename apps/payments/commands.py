@@ -17,6 +17,9 @@ logger = logging.getLogger(__name__)
 
 DENIED = "⛔️ این بخش فقط برای مدیر اصلی است."
 
+#: Denial shown on the inline settlement buttons (log channel or PM).
+NO_ACCESS = "شما دسترسی لازم برای این عملیات را ندارید."
+
 
 def _connector(platform: str):
     """Return the platform connector.
@@ -355,6 +358,22 @@ def handle_decision_callback(
             logger.exception("Could not notify the payer")
 
 
+def _answer(platform: str, callback_query_id: str, text: str, *, alert: bool = False) -> None:
+    """Acknowledge a button press (best effort, never raises).
+
+    Args:
+        platform: Platform name.
+        callback_query_id: Press id to answer.
+        text: Toast text.
+        alert: Show a popup alert instead of a toast (used for denials and
+            already-settled presses).
+    """
+    try:
+        _connector(platform).answer_callback_query(callback_query_id, text, show_alert=alert)
+    except Exception:  # pragma: no cover - toast is best-effort
+        logger.debug("Could not answer callback")
+
+
 def handle_topup_decision(
     *,
     platform: str,
@@ -365,9 +384,12 @@ def handle_topup_decision(
 ) -> None:
     """Approve or reject a card-to-card **wallet top-up** from an inline button.
 
-    The owner and any sub-admin holding the ``wallet`` permission may decide —
-    never a plain user, and never a sub-admin without that permission (the
+    Works from the owner's PM *and* from the log-channel card: the owner and
+    any sub-admin holding the ``wallet`` permission may decide — never a
+    plain user, and never a sub-admin without that permission (the
     permission boundary is re-checked here, not just hidden in the UI).
+    A press on an already settled request is answered as an alert and
+    changes nothing (idempotency guard).
 
     Args:
         platform: Platform name.
@@ -382,10 +404,7 @@ def handle_topup_decision(
 
     allowed = is_main_admin(user_id, platform) or has_permission(user_id, "wallet", platform)
     if not allowed:
-        try:
-            _connector(platform).answer_callback_query(callback_query_id, "⛔️ دسترسی ندارید")
-        except Exception:  # pragma: no cover - toast is best-effort
-            logger.debug("Could not answer callback")
+        _answer(platform, callback_query_id, NO_ACCESS, alert=True)
         return
 
     try:
@@ -402,10 +421,9 @@ def handle_topup_decision(
     else:  # pragma: no cover - the router only routes registered prefixes
         return
 
-    try:
-        _connector(platform).answer_callback_query(callback_query_id, message[:200])
-    except Exception:  # pragma: no cover - toast is best-effort
-        logger.debug("Could not answer callback")
+    # "ℹ️ قبلاً …" means the row was already settled → an alert popup makes
+    # the idempotent no-op visible instead of looking like a second credit.
+    _answer(platform, callback_query_id, message[:200], alert=message.startswith("ℹ️"))
 
 
 class PendingPlan:

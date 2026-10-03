@@ -17,6 +17,7 @@ from apps.bridge.webapp_views import (
     webapp_topup_receipt,
     webapp_wallet,
 )
+from apps.logs import views as logs_views
 from apps.payments.views import TopUpGatewayCallbackView
 from config.feature_flags import FEATURE_FLAGS
 
@@ -131,6 +132,19 @@ urlpatterns = [
             ),
         ]
         if FEATURE_FLAGS["BILLING"]
+        else []
+    ),
+    # Log-channel configuration (event log feature): owner-only toggle +
+    # channel id, mirrored live into the Mini App's config tab.
+    *(
+        [
+            path(
+                "api/v1/admin/config/logs/",
+                logs_views.admin_config_logs,
+                name="admin-config-logs",
+            ),
+        ]
+        if FEATURE_FLAGS["LOGS"]
         else []
     ),
     # Revenue/consumption dashboards and CSV export (read-only, owner-only).

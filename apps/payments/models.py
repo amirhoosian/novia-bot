@@ -251,6 +251,9 @@ class TopUp(models.Model):
     reviewed_by = models.CharField(max_length=191, blank=True)
     paid_at = models.DateTimeField(null=True, blank=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
+    #: Log-channel message carrying the inline approval card (``""`` when
+    #: the channel is off or the card was never posted).
+    channel_message_id = models.CharField(max_length=64, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -236,6 +236,26 @@ class TopUpService:
             method=TopUpMethod.CARD,
             status=TopUpStatus.PENDING,
         )
+        from apps.logs.models import EventLog
+        from apps.logs.services import EventLogService
+
+        EventLogService.record(
+            event=EventLog.TOPUP_ATTEMPT,
+            summary=(
+                "{who} — درخواست شارژ "
+                + f"{value:,} ریال ({'درگاه پرداخت' if use_gateway else 'کارت به کارت'})"
+            ),
+            user_id=str(user_id),
+            platform=platform,
+            username=str(username or ""),
+            detail={
+                "amount": value,
+                "method": "gateway" if use_gateway else "card",
+                "topup_id": topup.pk,
+            },
+            ref_kind="topup",
+            ref_id=str(topup.pk),
+        )
 
         if not use_gateway:
             return topup
@@ -307,6 +327,30 @@ class TopUpService:
             f"مبلغ: {topup.amount:,} ریال\n"
             f"شناسه: #{topup.pk}",
             buttons=decision_buttons(topup.pk),
+        )
+
+        # The log channel gets the same decision, inline: its card carries
+        # [✅ تایید و شارژ] / [❌ رد درخواست] and remembers its own message id
+        # so settlement can rewrite it in place. Failures degrade to a
+        # channel_error event — the receipt itself is already stored.
+        from apps.logs import channel
+        from apps.logs.models import EventLog
+        from apps.logs.services import EventLogService
+
+        channel_message_id = channel.send_topup_approval(topup)
+        if channel_message_id:
+            topup.channel_message_id = channel_message_id[:64]
+            topup.save(update_fields=["channel_message_id", "updated_at"])
+        EventLogService.record(
+            event=EventLog.TOPUP_RECEIPT,
+            summary=f"🧾 {{who}} — رسید شارژ #{topup.pk} ثبت شد ({topup.amount:,} ریال)",
+            user_id=str(topup.user_id),
+            platform=topup.platform,
+            username=topup.username,
+            detail={"amount": int(topup.amount), "topup_id": topup.pk},
+            ref_kind="topup",
+            ref_id=str(topup.pk),
+            dispatch=False,
         )
         return topup
 
@@ -393,6 +437,25 @@ class TopUpService:
     # --- admin decisions ---------------------------------------------------
 
     @staticmethod
+    def _edit_channel(topup: TopUp, *, approved: bool, reviewer: str) -> None:
+        """Rewrite the log-channel approval card after a decision (best effort).
+
+        Args:
+            topup: The decided row — carries ``channel_message_id`` when the
+                card was posted to the channel.
+            approved: ``True`` for an approval, ``False`` for a rejection.
+            reviewer: Admin id who decided.
+        """
+        if not str(getattr(topup, "channel_message_id", "") or ""):
+            return
+        try:
+            from apps.logs import channel
+
+            channel.update_topup_decision(topup, approved=approved, reviewer=str(reviewer))
+        except Exception:  # pragma: no cover - the settlement already happened
+            logger.exception("Could not update the channel card for top-up #%s", topup.pk)
+
+    @staticmethod
     def approve(*, topup_id: int, reviewer: str) -> tuple[TopUp | None, str]:
         """Approve a card top-up and credit the wallet.
 
@@ -407,12 +470,14 @@ class TopUpService:
         if topup is None:
             return None, "❌ این درخواست پیدا نشد."
         if topup.is_paid:
+            TopUpService._edit_channel(topup, approved=True, reviewer=reviewer)
             return topup, f"ℹ️ این درخواست قبلاً {topup.get_status_display()} شده است."
         if topup.status != TopUpStatus.RECEIPT:
             return topup, "ℹ️ هنوز رسیدی برای این درخواست ثبت نشده است."
 
         credited = TopUpService._credit(topup, reviewer=reviewer, note="تایید مدیر")
         topup.refresh_from_db()
+        TopUpService._edit_channel(topup, approved=True, reviewer=reviewer)
         if credited:
             _notify(
                 topup.platform,
@@ -439,9 +504,14 @@ class TopUpService:
         if topup is None:
             return None, "❌ این درخواست پیدا نشد."
         if topup.is_decided:
+            # Only a rejected row may claim "rejected" on the channel card —
+            # pressing reject on an already-paid request must not rewrite it.
+            if topup.status == TopUpStatus.REJECTED:
+                TopUpService._edit_channel(topup, approved=False, reviewer=reviewer)
             return topup, f"ℹ️ این درخواست قبلاً {topup.get_status_display()} شده است."
 
         topup.reject(reviewer=reviewer, reason=reason or "توسط مدیر رد شد")
+        TopUpService._edit_channel(topup, approved=False, reviewer=reviewer)
         _notify(
             topup.platform,
             topup.user_id,

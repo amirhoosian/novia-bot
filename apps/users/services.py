@@ -46,4 +46,21 @@ def upsert_from_update(sender: Any, platform: str = "telegram", when=None) -> Us
     logger.debug(
         "%s profile %s for %s", "created" if created else "updated", profile.pk, profile.user_id
     )
+    if created:
+        # First sighting: one "new user" event (channel-dispatched when the
+        # log channel is on). record() is guarded and never raises.
+        from apps.logs.models import EventLog
+        from apps.logs.services import EventLogService
+
+        EventLogService.record(
+            event=EventLog.USER_JOINED,
+            summary="👋 کاربر جدید: {who}",
+            user_id=str(raw_id),
+            platform=platform,
+            username=str(values.get("username") or ""),
+            detail={
+                "first_name": str(values.get("first_name") or ""),
+                "language_code": str(values.get("language_code") or ""),
+            },
+        )
     return profile

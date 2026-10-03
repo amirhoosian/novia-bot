@@ -1504,7 +1504,11 @@ def _process(
         # Plan quota: counted per actual execution (a cache hit above costs
         # nothing), after the size gate so rejected uploads keep their budget.
         QuotaService.consume(
-            user_id=user_id, platform=handler.platform_name, scope="tool", action=action
+            user_id=user_id,
+            platform=handler.platform_name,
+            scope="tool",
+            action=action,
+            detail={"file_name": str(name)[:100], "size_bytes": len(data)},
         )
         result = run_file_action(action, data, name, argument)
     except QuotaError as exc:

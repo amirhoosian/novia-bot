@@ -299,7 +299,11 @@ def handle_download(handler: CommandHandler, chat_id: str, user_id: str, cmd: st
         return
     try:
         QuotaService.consume(
-            user_id=user_id, platform=handler.platform_name, scope="download", action="url"
+            user_id=user_id,
+            platform=handler.platform_name,
+            scope="download",
+            action="url",
+            detail={"url": str(url)[:120]},
         )
     except QuotaError as exc:
         handler.send_message(chat_id, str(exc))

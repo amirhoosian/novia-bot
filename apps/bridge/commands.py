@@ -91,7 +91,24 @@ class CommandHandler(ABC):
         The welcome goes out with the inline menu (as always), followed by one
         message carrying the persistent hard keyboard — Telegram keeps it
         visible for the rest of the conversation (``is_persistent``).
+
+        A ``/start <payload>`` deep link is the platform's referral/invite
+        entry point: the payload is recorded as a ``referral`` event before
+        the welcome goes out.
         """
+        parts = str(_command or "").split(maxsplit=1)
+        if len(parts) > 1 and parts[1].strip():
+            from apps.logs.models import EventLog
+            from apps.logs.services import EventLogService
+
+            payload = parts[1].strip()[:64]
+            EventLogService.record(
+                event=EventLog.REFERRAL,
+                summary="🔗 {who} از لینک دعوت استفاده کرد: " + payload,
+                user_id=str(user_id),
+                platform=self.platform_name,
+                detail={"payload": payload},
+            )
         welcome_msg = self.get_welcome_message(user_id)
         self.send_screen(chat_id, welcome_msg, kb.HOME)
         self.send_keyboard(chat_id, kb.MENU_INTRO, kb.MENU_KEYBOARD)
@@ -280,6 +297,16 @@ class CommandHandler(ABC):
                 handler(chat_id, user_id, command)
             except Exception as e:
                 logger.error(f"Error handling command {command_name}: {str(e)}")
+                from apps.core.errors import record_error
+
+                record_error(
+                    source="command",
+                    endpoint=command_name,
+                    exc=e,
+                    user_id=str(user_id),
+                    platform=self.platform_name,
+                    context={"command": str(command)[:200], "chat_id": str(chat_id)},
+                )
                 self.send_message(
                     chat_id, "⚠️ خطایی رخ داد. لطفاً دوباره تلاش کنید یا /status بزنید."
                 )

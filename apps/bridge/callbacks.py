@@ -81,8 +81,21 @@ def dispatch_callback(
                 if _accepts_message_id(handler):
                     kwargs["message_id"] = message_id
                 handler(**kwargs)
-            except Exception:  # pragma: no cover - a bad press must not 500 the webhook
+            except Exception as exc:  # pragma: no cover - a bad press must not 500 the webhook
                 logger.exception("Callback handler %s failed", prefix)
+                from apps.core.errors import record_error
+
+                record_error(
+                    source="callback",
+                    endpoint=prefix,
+                    exc=exc,
+                    user_id=str(user_id),
+                    platform=platform,
+                    context={
+                        "callback_data": str(callback_data)[:200],
+                        "chat_id": str(chat_id),
+                    },
+                )
             return True
     logger.info("No callback handler for %r", callback_data)
     return False

@@ -115,13 +115,30 @@ class WalletService:
         platform = platform or default_platform()
         value = WalletService._to_amount(amount, allow_negative=False)
         wallet = WalletService.get_wallet(user_id=user_id, platform=platform)
-        return WalletService._apply(
+        transaction_row = WalletService._apply(
             wallet=wallet,
             amount=value,
             txn_type=TransactionType.DEPOSIT,
             description=description,
             performed_by=performed_by,
         )
+        from apps.logs.models import EventLog
+        from apps.logs.services import EventLogService
+
+        EventLogService.record(
+            event=EventLog.WALLET_CREDIT,
+            summary=("{who} — شارژ کیف پول " + f"{int(value):,} ریال ({str(description)[:60]})"),
+            user_id=str(user_id),
+            platform=platform,
+            detail={
+                "amount": int(value),
+                "description": str(description)[:255],
+                "performed_by": str(performed_by),
+            },
+            ref_kind="wallet_txn",
+            ref_id=str(transaction_row.pk),
+        )
+        return transaction_row
 
     @staticmethod
     def withdraw(

@@ -72,6 +72,9 @@ class Subscription(models.Model):
         null=True,
         blank=True,
     )
+    #: Whether the expiry has already been logged as an event (a one-time
+    #: transition flag, reset by the next :meth:`SubscriptionService.activate`).
+    expiry_logged = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

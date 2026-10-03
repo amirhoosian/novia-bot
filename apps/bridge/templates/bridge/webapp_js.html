@@ -48,6 +48,8 @@
     config: "/api/v1/admin/config/",
     configGateway: "/api/v1/admin/config/gateway/",
     configLimits: "/api/v1/admin/config/limits/",
+    // Log-channel toggle + channel id (event log feature, owner-only).
+    configLogs: "/api/v1/admin/config/logs/",
     cards: "/api/v1/admin/cards/",
     cardUpdate: "/api/v1/admin/cards/update/",
     analytics: "/api/v1/admin/analytics/",
@@ -928,11 +930,28 @@
       "</div>";
   }
 
+  function logChannelCard(lc) {
+    return '<div class="glass p-4 space-y-2">' +
+        '<div class="flex items-center justify-between">' +
+          '<p class="font-bold text-sm">📢 کانال لاگ</p>' +
+          '<span class="text-[11px] text-muted">' + (lc.enabled ? "فعال" : "غیرفعال") + "</span>" +
+        "</div>" +
+        '<label class="flex items-center gap-2 text-[12px]">' +
+          '<input type="checkbox" id="cfg-log-enabled" ' + (lc.enabled ? "checked" : "") +
+          "> ارسال رویدادها، هشدارها و کارت تایید شارژ به کانال</label>" +
+        af("شناسه کانال (مثل ‎-100123456789)", "cfg-log-channel", lc.channel_id || "") +
+        '<p class="text-[11px] text-muted">برای ثبت خودکار شناسه، یک پیام از کانال را برای ربات ' +
+          "فوروارد کنید — ربات باید در کانال ادمین باشد.</p>" +
+        '<button data-act="logs-save" class="btn-primary w-full py-2 text-[13px]">ذخیره کانال لاگ</button>' +
+      "</div>";
+  }
+
   function configBlock() {
     var c = S.admin.config;
     if (!c) { return '<div class="skeleton h-24"></div><div class="skeleton h-24"></div>'; }
     var sw = c.switches || {};
     return gatewayCard(c.gateway) + limitsCard(c) + cardsCard(c.cards) +
+      (c.log_channel ? logChannelCard(c.log_channel) : "") +
       '<div class="glass p-4 space-y-1">' +
         '<p class="font-bold text-sm">🚨 کلیدهای سراسری (نمایشی)</p>' +
         '<p class="text-[12px] text-muted">تعمیرات: <b class="' + (sw.global_bot_maintenance === "on" ? "text-warn" : "text-ok") + '">' +
@@ -1284,6 +1303,22 @@
           renderAdminTab();
           toast("محدودیت‌ها ذخیره شد", "ok");
         } else { toast((res.data && res.data.error) || "ذخیره محدودیت‌ها ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "logs-save") {
+      var logsReason = requireReason("config-reason");
+      if (!logsReason) { return; }
+      adminPost(API.configLogs, {
+        enabled: chk("cfg-log-enabled"),
+        channel_id: val("cfg-log-channel").trim(),
+        reason: logsReason
+      }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          S.admin.config.log_channel = res.data.log_channel;
+          renderAdminTab();
+          toast("کانال لاگ ذخیره شد", "ok");
+        } else { toast((res.data && res.data.error) || "ذخیره کانال لاگ ممکن نشد", "err"); }
       });
       return;
     }

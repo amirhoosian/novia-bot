@@ -290,6 +290,7 @@ def admin_config(request, caller):
     """Gateway credentials (masked), service limits, cards and switches."""
     from apps.core import bot_settings, system_config
     from apps.payments.models import CardInfo
+    from config.feature_flags import FEATURE_FLAGS
 
     cards = [
         {
@@ -303,12 +304,20 @@ def admin_config(request, caller):
         }
         for card in CardInfo.objects.all().order_by("-is_active", "-updated_at")
     ]
+    # The log-channel section rides along so the config tab renders in one
+    # request; it is absent while the LOGS flag is off.
+    log_channel: dict = {}
+    if FEATURE_FLAGS["LOGS"]:
+        from apps.logs import channel
+
+        log_channel = channel.settings()
     return _ok(
         gateway=_gateway_payload(),
         limits=system_config.service_limits(),
         limit_bounds=system_config.LIMIT_BOUNDS,
         switches=bot_settings.snapshot(),
         cards=cards,
+        log_channel=log_channel,
     )
 
 

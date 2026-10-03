@@ -219,6 +219,10 @@ class WebAppConvertView(APIView):
                 platform=PLATFORM,
                 scope="tool",
                 action=str(request.data.get("action", ""))[:50],
+                detail={
+                    "file_name": str(getattr(upload, "name", ""))[:100],
+                    "size_bytes": int(getattr(upload, "size", 0) or 0),
+                },
             )
         except QuotaError as exc:
             return Response({"ok": False, "error": str(exc)}, status=status.HTTP_403_FORBIDDEN)

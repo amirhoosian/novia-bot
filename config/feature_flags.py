@@ -16,6 +16,8 @@ variable in ``.env``::
     FEATURE_WEBAPP=true
     FEATURE_BILLING=true
     FEATURE_ANALYTICS=true
+    FEATURE_LOGS=true
+    FEATURE_ERROR_MONITOR=true
 
 Disabled blocks in the codebase are tagged with ``# [DISABLED:FEATURE_NAME]``
 (see ``docs/DISABLED_FEATURES.md``). Never delete a disabled block.
@@ -69,6 +71,11 @@ DEFAULT_FLAGS: dict[str, bool] = {
     "BILLING": True,  # /api/v1/admin/{plans,coupons,users,config,cards}/
     # Revenue/consumption metrics + CSV export behind /api/v1/admin/analytics/.
     "ANALYTICS": True,  # dashboards, tool consumption, CSV export
+    # Operational event log + the Telegram log channel (dynamic config,
+    # forwarded-channel setup, inline top-up approvals posted to the channel).
+    "LOGS": True,  # apps/logs: event records + channel dispatch + #/admin config
+    # Uncaught-exception interceptor: SystemErrorLog rows + /health_errors.
+    "ERROR_MONITOR": True,  # apps/core/errors.py middleware, signal, owner report
 }
 
 
