@@ -509,3 +509,64 @@
   Gates: `black`, `isort`, `ruff` clean; `mypy apps config` 46 errors (baseline
   48 — three connector-method declarations on `PlatformConnector` removed the
   join-gate/webapp-button noise); **948 passed, 1 skipped** (baseline 769).
+
+- 2026-10-04 | Super-admin commercial panel & billing system
+
+  1. **Plans & quotas (new `apps/billing`).** Plan CRUD behind
+     `/api/v1/admin/plans/` with dynamic Rial pricing, archive semantics
+     (default plan and the last active plan refuse to archive) and JSON
+     `quotas`/`features` on `Plan`: `file_max_mb`, `tool_uses_per_day`,
+     `downloads_per_day` (0/absent = unlimited, so today's behaviour is
+     untouched) plus per-plan feature flags (`url_downloader` gates
+     `/download`; absent flag = allowed). Consumption is recorded
+     unconditionally in `ToolUsage` and enforced at the WebApp convert view,
+     the bot's `_process` (after the size gate, not on cache hits) and
+     `/download` — refusals are one shared Persian wording per scope.
+  2. **Coupon engine.** `Coupon`/`CouponRedemption` (percent or fixed, expiry,
+     max uses, first-time-only, min purchase) with `CouponService` validating
+     eligibility in Persian; `SubscriptionService.quote` consults it first
+     (legacy `Discount` codes still work, ineligible codes degrade to full
+     price instead of aborting). Codes are consumed **at settlement only** —
+     `activate_from_payment` and the card `approve` path record one
+     idempotent redemption per `(coupon, platform, user)`, so replays can
+     never spend a code twice. The card-to-card purchase flow now quotes
+     too (`/subscribe plan CODE` and the wallet flow warn and continue
+     without a discount when the code is ineligible).
+  3. **User CRM** (`apps/adminpanel/crm.py`). One screen by Telegram id or
+     `@username`: balance, wallet history, subscription, top-ups, tool usage
+     and past audit entries. Manual balance adjustment is signed, never zero,
+     **never below zero**, and both it and gift subscriptions require a
+     mandatory reason written to the now-immutable `AdminAuditLog`
+     (`save()`/`delete()` raise — audit rows are append-only evidence).
+  4. **Live configuration** (`apps/core/system_config.py` + `SystemConfig`
+     model). Gateway section is DB → env → default: switch ZarinPal ↔ IDPay
+     or card-only, rotate merchant/API keys and flip sandbox from the panel —
+     effective without touching `.env` or restarting gunicorn. Partial
+     updates write only the keys sent, so an untouched `.env` credential is
+     never shadowed; the API returns secrets masked (`abcd•••7890`).
+     Global limits (free/pro file ceilings, task timeout, API
+     throughput) are range-validated and live: `roles.max_file_bytes` and
+     the admin API limiter read them per call. Card rows gained a per-card
+     `daily_limit` counted from today's non-rejected card top-ups.
+  5. **Analytics** (`apps/analytics`). Revenue merged from paid top-ups,
+     invoices and approved receipts into daily/weekly/monthly windows, with
+     success ratios, ARPU (per user and per payer), live counters
+     (subscriptions, pending top-ups/receipts, active coupons) and top tools
+     from `ToolUsage` (PDF lock, steganography, remote downloader …), plus
+     Excel-friendly CSV export (BOM) for revenue/top-ups/tools.
+  6. **Security.** Every `/api/v1/admin/` route is a thin function view
+     behind one `superadmin_required` guard: signed initData → owner check
+     → sliding-window `api_rate_per_minute` (429) → handler; a sub-admin
+     gets a flat 403 before any code runs, so pricing, gateway and role
+     surfaces can never be widened by a permission list. New flags
+     `FEATURE_BILLING` / `FEATURE_ANALYTICS` (default true, documented in
+     `.env.example`).
+  7. **Mini App.** `#/admin` became a six-tab panel (overview, plans,
+     coupons, users + CRM, config, analytics) in the same vanilla-JS shell;
+     every mutation posts its reason and re-renders from the API response.
+
+  Gates: `black`, `isort`, `ruff` clean; `mypy apps config` 46 errors
+  (baseline 48); `makemigrations --check` clean; **999 passed, 1 skipped**
+  (baseline 948 — 51 new tests covering RBAC 403s, mandatory reasons,
+  negative-balance guard, masked secrets, live limits, daily caps,
+  rate-limit 429, coupon lifecycle and CSV headers).
