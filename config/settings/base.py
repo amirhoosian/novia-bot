@@ -36,6 +36,9 @@ INSTALLED_APPS = [
     "apps.users",
     "apps.files",
     "apps.support",
+    # Commercial engine (plans API, coupons, quotas) + analytics dashboard.
+    "apps.billing",
+    "apps.analytics",
 ]
 
 MIDDLEWARE = [

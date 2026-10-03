@@ -14,6 +14,8 @@ variable in ``.env``::
     FEATURE_FILE_LOG=true
     FEATURE_CUSTOM_USER=true
     FEATURE_WEBAPP=true
+    FEATURE_BILLING=true
+    FEATURE_ANALYTICS=true
 
 Disabled blocks in the codebase are tagged with ``# [DISABLED:FEATURE_NAME]``
 (see ``docs/DISABLED_FEATURES.md``). Never delete a disabled block.
@@ -62,6 +64,11 @@ DEFAULT_FLAGS: dict[str, bool] = {
     # The offline direct-link downloader (/download <url>): a plain HTTP(S) GET
     # with size checks, no credentials and no private-address access.
     "URL_UPLOADER": True,  # download a public HTTP(S) file and deliver it here
+    # Commercial engine: plan CRUD + quotas/features, coupon engine, manual
+    # balance/subscription overrides and the dynamic gateway config API.
+    "BILLING": True,  # /api/v1/admin/{plans,coupons,users,config,cards}/
+    # Revenue/consumption metrics + CSV export behind /api/v1/admin/analytics/.
+    "ANALYTICS": True,  # dashboards, tool consumption, CSV export
 }
 
 

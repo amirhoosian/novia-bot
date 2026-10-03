@@ -99,12 +99,26 @@ def _to_persian_digits(value: str) -> str:
 def max_file_bytes(role: str) -> int:
     """Return the conversion size limit for a role.
 
+    The ceiling comes from the live ``service_limits`` section (SuperAdmin
+    panel) and falls back to today's constants, so a fresh install behaves
+    exactly like the un-configured bot.
+
     Args:
         role: One of :class:`~apps.users.models.UserRole`.
 
     Returns:
-        :data:`FREE_FILE_LIMIT_BYTES` for ``free``, the hard guard otherwise.
+        ``max_file_bytes_free`` for ``free``, ``max_file_bytes_pro`` otherwise.
     """
+    from apps.core import system_config
+
+    limits = system_config.service_limits()
+    key = "max_file_bytes_free" if role == str(UserRole.FREE) else "max_file_bytes_pro"
+    try:
+        value = int(limits.get(key, 0))
+    except (TypeError, ValueError):
+        value = 0
+    if value > 0:
+        return value
     return FREE_FILE_LIMIT_BYTES if role == str(UserRole.FREE) else HARD_FILE_LIMIT_BYTES
 
 
@@ -189,9 +203,23 @@ class RoleService:
 
     @staticmethod
     def facts(*, user_id: str, platform: str) -> RoleFacts:
-        """Return the full access picture for the header and the API guard."""
+        """Return the full access picture for the header and the API guard.
+
+        The effective file ceiling is the active plan's ``file_max_mb``
+        quota when the operator set one; otherwise it is the role/global
+        limit from :func:`max_file_bytes`.
+        """
         role = RoleService.resolve(user_id=user_id, platform=platform)
         limit = max_file_bytes(role)
+        try:
+            from apps.billing.services import QuotaService
+
+            plan_limit = QuotaService.file_max_bytes(user_id=user_id, platform=platform)
+        except Exception as exc:  # pragma: no cover - quota store is fail-open
+            logger.warning("Plan file quota unavailable: %s", exc)
+            plan_limit = None
+        if plan_limit:
+            limit = plan_limit
         return RoleFacts(
             role=role,
             badge=badge_for(role),
@@ -224,7 +252,7 @@ class RoleService:
         if size > facts.max_file_bytes:
             if facts.role == str(UserRole.FREE):
                 raise RoleError(
-                    f"⚠️ حجم فایل بیش از {human_size(FREE_FILE_LIMIT_BYTES)} است. "
+                    f"⚠️ حجم فایل بیش از {human_size(facts.max_file_bytes)} است. "
                     "جهت تبدیل فایل‌های بزرگتر اشتراک ویژه تهیه کنید"
                 )
             raise RoleError(

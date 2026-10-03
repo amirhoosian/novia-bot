@@ -186,6 +186,11 @@ class SubscriptionService:
     def quote(*, user_id: str, plan: Plan, discount_code: str = "") -> Quote:
         """Price a plan for a user, applying discount and exemption.
 
+        A typed code is matched against the commercial coupon engine first
+        (:mod:`apps.billing`), then against the legacy ``Discount`` table.
+        An ineligible coupon degrades to "no discount" instead of aborting the
+        purchase — the same behaviour an unknown code always had.
+
         Args:
             user_id: Buyer id.
             plan: The plan being bought.
@@ -197,10 +202,18 @@ class SubscriptionService:
         base = int(plan.price)
         discount_amount = 0
         used_code = ""
-        discount = SubscriptionService.find_discount(discount_code) if discount_code else None
-        if discount is not None:
-            discount_amount = base - discount.apply(base)
-            used_code = discount.code
+        if discount_code:
+            from apps.billing.services import CouponService
+
+            coupon = CouponService.applicable(code=discount_code, user_id=user_id, plan=plan)
+            if coupon is not None:
+                discount_amount = base - coupon.final_price(base)
+                used_code = coupon.code
+            else:
+                discount = SubscriptionService.find_discount(discount_code)
+                if discount is not None:
+                    discount_amount = base - discount.apply(base)
+                    used_code = discount.code
         if SubscriptionService.is_exempt(user_id=user_id, plan_code=plan.code):
             discount_amount = base
         return Quote(
@@ -284,13 +297,26 @@ class SubscriptionService:
         plan = Plan.objects.filter(code=payment.plan_code).first()
         if plan is None:
             raise SubscriptionError("پلن مورد نظر یافت نشد.")
-        return SubscriptionService.activate(
+        subscription = SubscriptionService.activate(
             user_id=payment.user_id,
             plan=plan,
             platform=payment.platform,
             source="payment",
             payment=payment,
         )
+        # The coupon is consumed on settlement, not at quote time: an
+        # abandoned invoice must not burn a redemption.
+        code = str(getattr(payment, "discount_code", "") or "")
+        if code:
+            from apps.billing.services import CouponService
+
+            CouponService.consume(
+                code=code,
+                user_id=payment.user_id,
+                platform=payment.platform,
+                amount=int(getattr(payment, "discount_amount", 0) or 0),
+            )
+        return subscription
 
     @staticmethod
     def get(*, user_id: str, platform: str | None = None) -> Subscription | None:

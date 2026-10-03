@@ -52,7 +52,9 @@ def _require_admin(handler: CommandHandler, chat_id: str, user_id: str) -> bool:
 # --- user side -------------------------------------------------------------
 
 
-def start_card_payment(handler: CommandHandler, chat_id: str, user_id: str, plan) -> None:
+def start_card_payment(
+    handler: CommandHandler, chat_id: str, user_id: str, plan, quote=None
+) -> None:
     """Show the card details for a plan the user wants to buy.
 
     Args:
@@ -60,16 +62,27 @@ def start_card_payment(handler: CommandHandler, chat_id: str, user_id: str, plan
         chat_id: Chat id.
         user_id: Buyer id.
         plan: The chosen plan.
+        quote: Optional priced :class:`~apps.subscriptions.services.Quote` —
+            when given, the message shows the discounted amount and the
+            coupon rides along to the receipt step.
     """
     from .models import CardInfo
 
+    amount = int(quote.final_price) if quote is not None else int(plan.price)
     try:
-        text = card.build_instructions(amount=plan.price, card=CardInfo.active())
+        text = card.build_instructions(amount=amount, card=CardInfo.active())
     except card.CardPaymentError as exc:
         handler.send_message(chat_id, str(exc))
         return
 
-    PendingPlan.set(handler.platform_name, user_id, plan.code)
+    PendingPlan.set(
+        handler.platform_name,
+        user_id,
+        plan.code,
+        quote.discount_code if quote is not None else "",
+    )
+    if quote is not None and quote.discount_amount:
+        text += f"\n🎁 تخفیف اعمال‌شده: {quote.discount_amount:,} ریال"
     handler.send_message(chat_id, text)
 
 
@@ -113,11 +126,16 @@ def handle_receipt(
 
     from django.core.files.base import ContentFile
 
+    # Re-price at settlement: the coupon is validated again (expiry, first
+    # purchase, usage caps) so an out-of-date quote can never be approved.
+    discount_code = PendingPlan.pop_discount(handler.platform_name, user_id)
+    quote = SubscriptionService.quote(user_id=user_id, plan=plan, discount_code=discount_code)
     request_obj = card.create_request(
         user_id=user_id,
         platform=handler.platform_name,
         plan=plan,
-        amount=plan.price,
+        amount=quote.final_price,
+        discount_code=quote.discount_code,
     )
     request_obj.receipt_image.save(filename, ContentFile(image), save=True)
 
@@ -391,19 +409,33 @@ def handle_topup_decision(
 
 
 class PendingPlan:
-    """Remembers the plan a user is about to pay for (per process)."""
+    """Remembers the plan (and coupon) a user is about to pay for.
+
+    The plan code stays a plain string so existing callers keep working; the
+    promotion code rides along in a parallel slot that ``set`` rewrites on
+    every new purchase attempt, so a stale coupon can never leak into the
+    next receipt.
+    """
 
     _store: dict[tuple[str, str], str] = {}
+    _discounts: dict[tuple[str, str], str] = {}
 
     @classmethod
-    def set(cls, platform: str, user_id: str, plan_code: str) -> None:
-        """Remember the plan the user is paying for."""
-        cls._store[(platform, str(user_id))] = plan_code
+    def set(cls, platform: str, user_id: str, plan_code: str, discount_code: str = "") -> None:
+        """Remember the plan (and coupon) the user is paying for."""
+        key = (platform, str(user_id))
+        cls._store[key] = plan_code
+        cls._discounts[key] = str(discount_code or "").strip()
 
     @classmethod
     def pop(cls, platform: str, user_id: str) -> str | None:
-        """Return and forget the pending plan."""
+        """Return and forget the pending plan (the coupon is kept)."""
         return cls._store.pop((platform, str(user_id)), None)
+
+    @classmethod
+    def pop_discount(cls, platform: str, user_id: str) -> str:
+        """Return and forget the pending coupon code (``""`` when none)."""
+        return cls._discounts.pop((platform, str(user_id)), "")
 
     @classmethod
     def get(cls, platform: str, user_id: str) -> str | None:

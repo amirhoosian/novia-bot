@@ -12,12 +12,17 @@ us *which* payment to ask about (``Authority`` / ``id``); the verdict comes
 from the gateway's own ``verify`` call, which also returns the reference id we
 store with the transaction.
 
-Configuration (all read from the environment, see ``.env.example``)::
+Configuration (see ``.env.example``)::
 
     PAYMENT_GATEWAY=zarinpal|idpay|      # empty → card-to-card only
     ZARINPAL_MERCHANT_ID=…
     IDPAY_API_KEY=…
     PAYMENT_SANDBOX=true                 # shared with the Bale wallet flow
+
+Those environment variables are the **fallback**: the SuperAdmin can switch
+the gateway and its credentials live from the Mini App
+(:mod:`apps.core.system_config`), and an explicit database row wins over the
+environment — no ``.env`` edit, no restart.
 
 Amounts are in **rials**, the unit used by ``Plan.price`` and
 ``Wallet.balance``; both gateways bill in rials by default.
@@ -26,9 +31,10 @@ Amounts are in **rials**, the unit used by ``Plan.price`` and
 from __future__ import annotations
 
 import logging
-import os
 
 import requests
+
+from apps.core import system_config
 
 logger = logging.getLogger(__name__)
 
@@ -53,15 +59,10 @@ class GatewayError(Exception):
 def _sandbox() -> bool:
     """Return whether gateways should run against their sandbox endpoints.
 
-    Returns:
-        ``True`` unless ``PAYMENT_SANDBOX`` is an explicit falsy value.
+    The live ``payment_gateway`` section wins when it exists, otherwise the
+    ``PAYMENT_SANDBOX`` environment variable (default: sandbox on).
     """
-    return os.getenv("PAYMENT_SANDBOX", "true").strip().lower() not in {
-        "0",
-        "false",
-        "no",
-        "off",
-    }
+    return bool(system_config.gateway_settings()["sandbox"])
 
 
 def _post_json(url: str, *, payload: dict, headers: dict | None = None) -> dict:
@@ -144,7 +145,7 @@ class ZarinPalGateway(Gateway):
 
     @staticmethod
     def _merchant() -> str:
-        return os.getenv("ZARINPAL_MERCHANT_ID", "").strip()
+        return str(system_config.gateway_settings()["merchant_id"])
 
     def request_payment(
         self, *, amount: int, callback_url: str, description: str, order_id: str
@@ -233,7 +234,7 @@ class IDPayGateway(Gateway):
 
     @staticmethod
     def _key() -> str:
-        return os.getenv("IDPAY_API_KEY", "").strip()
+        return str(system_config.gateway_settings()["api_key"])
 
     @property
     def _headers(self) -> dict:
@@ -319,14 +320,16 @@ def configured_gateway_name() -> str:
     Returns:
         ``zarinpal`` / ``idpay`` when selected **and** its key is present,
         otherwise an empty string — an unconfigured gateway must degrade to
-        card-to-card instead of failing on the payment button.
+        card-to-card instead of failing on the payment button. The database
+        section (SuperAdmin panel) wins over the environment.
     """
-    wanted = os.getenv("PAYMENT_GATEWAY", "").strip().lower()
+    settings = system_config.gateway_settings()
+    wanted = str(settings["gateway"]).strip().lower()
     if wanted not in GATEWAYS:
         return ""
-    if wanted == ZarinPalGateway.name and not os.getenv("ZARINPAL_MERCHANT_ID", "").strip():
+    if wanted == ZarinPalGateway.name and not str(settings["merchant_id"]).strip():
         return ""
-    if wanted == IDPayGateway.name and not os.getenv("IDPAY_API_KEY", "").strip():
+    if wanted == IDPayGateway.name and not str(settings["api_key"]).strip():
         return ""
     return wanted
 

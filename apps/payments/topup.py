@@ -122,6 +122,7 @@ class TopUpService:
                     "number": card.card_number,
                     "holder": card.card_holder,
                     "bank": card.bank_name,
+                    "daily_limit": int(card.daily_limit or 0),
                 }
                 if card
                 else None
@@ -129,6 +130,42 @@ class TopUpService:
         }
 
     # --- creation ---------------------------------------------------------
+
+    @staticmethod
+    def _assert_card_daily_limit(amount: int) -> None:
+        """Refuse a card top-up that would pass the card's daily cap.
+
+        The cap lives on :class:`~apps.payments.models.CardInfo.daily_limit`
+        (``0`` = unlimited) and counts today's card top-ups that are not
+        rejected — pending receipts spend the budget too, otherwise a burst
+        of uploads would sidestep the limit.
+
+        Args:
+            amount: Amount being requested, in rials.
+
+        Raises:
+            TopUpError: When the cap would be exceeded.
+        """
+        from django.db.models import Sum
+
+        card = CardInfo.active()
+        if card is None or int(card.daily_limit or 0) <= 0:
+            return
+        today = timezone.localdate()
+        spent = (
+            TopUp.objects.filter(
+                method=TopUpMethod.CARD,
+                created_at__date=today,
+            )
+            .exclude(status=TopUpStatus.REJECTED)
+            .aggregate(total=Sum("amount"))["total"]
+            or 0
+        )
+        if int(spent) + int(amount) > int(card.daily_limit):
+            raise TopUpError(
+                "⛔️ سقف روزانه شارژ کارت به کارت تکمیل شده است.\n"
+                f"سقف امروز: {int(card.daily_limit):,} ریال — فردا دوباره تلاش کنید."
+            )
 
     @staticmethod
     def create(
@@ -188,6 +225,8 @@ class TopUpService:
                 "💳 در حال حاضر امکان شارژ فعال نیست.\n"
                 "لطفاً کمی بعد دوباره تلاش کنید یا با پشتیبانی تماس بگیرید."
             )
+        if not use_gateway:
+            TopUpService._assert_card_daily_limit(value)
 
         topup = TopUp.objects.create(
             platform=platform,

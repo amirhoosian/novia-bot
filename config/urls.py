@@ -1,6 +1,8 @@
 from django.contrib import admin
 from django.urls import include, path
 
+from apps.analytics import views as analytics_views
+from apps.billing import views as billing_views
 from apps.bridge.views import health_check
 from apps.bridge.webapp_views import (
     WebAppConvertView,
@@ -72,6 +74,81 @@ urlpatterns = [
         "api/v1/payments/topup/callback/",
         TopUpGatewayCallbackView.as_view(),
         name="topup-callback",
+    ),
+    # Super-admin commercial panel: plan/coupon CRUD, user CRM overrides,
+    # live gateway/limits/cards config. Every route is owner-only — a
+    # sub-admin gets an immediate 403 from the shared guard.
+    *(
+        [
+            path("api/v1/admin/plans/", billing_views.admin_plans, name="admin-plans"),
+            path(
+                "api/v1/admin/plans/update/",
+                billing_views.admin_plan_update,
+                name="admin-plans-update",
+            ),
+            path(
+                "api/v1/admin/plans/state/",
+                billing_views.admin_plan_state,
+                name="admin-plans-state",
+            ),
+            path("api/v1/admin/coupons/", billing_views.admin_coupons, name="admin-coupons"),
+            path(
+                "api/v1/admin/coupons/state/",
+                billing_views.admin_coupon_state,
+                name="admin-coupons-state",
+            ),
+            path(
+                "api/v1/admin/users/search/",
+                billing_views.admin_user_search,
+                name="admin-users-search",
+            ),
+            path(
+                "api/v1/admin/users/balance/",
+                billing_views.admin_user_balance,
+                name="admin-users-balance",
+            ),
+            path(
+                "api/v1/admin/users/gift/",
+                billing_views.admin_user_gift,
+                name="admin-users-gift",
+            ),
+            path("api/v1/admin/config/", billing_views.admin_config, name="admin-config"),
+            path(
+                "api/v1/admin/config/gateway/",
+                billing_views.admin_config_gateway,
+                name="admin-config-gateway",
+            ),
+            path(
+                "api/v1/admin/config/limits/",
+                billing_views.admin_config_limits,
+                name="admin-config-limits",
+            ),
+            path("api/v1/admin/cards/", billing_views.admin_cards, name="admin-cards"),
+            path(
+                "api/v1/admin/cards/update/",
+                billing_views.admin_card_update,
+                name="admin-cards-update",
+            ),
+        ]
+        if FEATURE_FLAGS["BILLING"]
+        else []
+    ),
+    # Revenue/consumption dashboards and CSV export (read-only, owner-only).
+    *(
+        [
+            path(
+                "api/v1/admin/analytics/",
+                analytics_views.admin_analytics,
+                name="admin-analytics",
+            ),
+            path(
+                "api/v1/admin/analytics/export/",
+                analytics_views.admin_analytics_export,
+                name="admin-analytics-export",
+            ),
+        ]
+        if FEATURE_FLAGS["ANALYTICS"]
+        else []
     ),
     path("api/v1/bridge/", include("apps.bridge.urls")),
 ]

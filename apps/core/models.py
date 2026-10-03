@@ -62,3 +62,79 @@ class BotSetting(models.Model):
             setting.updated_at = timezone.now()
             setting.save(update_fields=["value", "updated_by", "updated_at"])
         return setting
+
+
+class SystemConfig(models.Model):
+    """A structured configuration section owned by the SuperAdmin.
+
+    ``BotSetting`` holds flat ``on``/``off`` switches; this table holds the
+    *structured* runtime settings that used to live only in ``.env`` — payment
+    gateway credentials and the global service quotas — so they can be changed
+    from the Mini App without touching the environment or restarting gunicorn.
+
+    Sections are validated by :mod:`apps.core.system_config` before they land
+    here; the model itself stays dumb.
+
+    Attributes:
+        key: Section name (``payment_gateway``, ``service_limits``).
+        value: The structured payload (JSON object).
+        updated_by: Id of the admin who last changed it.
+        updated_at: Timestamp of the last change.
+    """
+
+    key = models.SlugField(max_length=64, unique=True, db_index=True)
+    value = models.JSONField(default=dict, blank=True)
+    updated_by = models.CharField(max_length=191, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "system_config"
+        ordering = ("key",)
+
+    def __str__(self) -> str:
+        return f"{self.key} ({len(self.value)} keys)"
+
+    @staticmethod
+    def get_section(key: str) -> dict | None:
+        """Return one section, or ``None`` when it was never set.
+
+        A missing/unreadable table also returns ``None``: callers fall back
+        to the documented defaults (same fail-open rule as ``BotSetting``).
+
+        Args:
+            key: Section name.
+
+        Returns:
+            A copy of the stored JSON object, or ``None``.
+        """
+        try:
+            row = SystemConfig.objects.filter(key=key).first()
+        except Exception as exc:  # table missing/migrating — degrade, never raise
+            import logging
+
+            logging.getLogger(__name__).warning("SystemConfig %s unreadable: %s", key, exc)
+            return None
+        if row is None:
+            return None
+        return dict(row.value) if isinstance(row.value, dict) else {}
+
+    @staticmethod
+    def set_section(key: str, value: dict, *, updated_by: str = "") -> SystemConfig:
+        """Create or replace one section in a single round trip.
+
+        Args:
+            key: Section name.
+            value: Structured payload to store.
+            updated_by: Admin id recorded as the author.
+
+        Returns:
+            The stored row.
+        """
+        row, _ = SystemConfig.objects.get_or_create(
+            key=key, defaults={"value": value, "updated_by": str(updated_by)}
+        )
+        if row.value != value or row.updated_by != str(updated_by):
+            row.value = value
+            row.updated_by = str(updated_by)
+            row.save(update_fields=["value", "updated_by", "updated_at"])
+        return row

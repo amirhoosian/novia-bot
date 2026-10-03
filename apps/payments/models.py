@@ -34,6 +34,8 @@ class Payment(models.Model):
     transaction_id = models.CharField(max_length=128, blank=True)
     charge_id = models.CharField(max_length=128, blank=True)
     discount_amount = models.BigIntegerField(default=0)
+    #: Promotion code applied at quote time (consumed once the invoice pays).
+    discount_code = models.CharField(max_length=50, blank=True, default="")
     is_sandbox = models.BooleanField(default=True)
     paid_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
@@ -100,6 +102,8 @@ class CardInfo(models.Model):
     card_holder = models.CharField(max_length=128)
     bank_name = models.CharField(max_length=64, blank=True)
     is_active = models.BooleanField(default=True)
+    #: Daily cap on card top-ups in rials (``0`` = no limit).
+    daily_limit = models.BigIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.CharField(max_length=191, blank=True)
 
@@ -135,6 +139,8 @@ class PaymentRequest(models.Model):
     )
     amount = models.BigIntegerField(default=0)
     currency = models.CharField(max_length=10, default="IRR")
+    #: Promotion code applied at quote time (consumed once approved).
+    discount_code = models.CharField(max_length=50, blank=True, default="")
     receipt_image = models.ImageField(upload_to="receipts/", blank=True, null=True)
     status = models.CharField(
         max_length=20,

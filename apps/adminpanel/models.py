@@ -152,3 +152,25 @@ class AdminAuditLog(models.Model):
 
     def __str__(self) -> str:
         return f"{self.action}:{self.target_id} by {self.admin_id}"
+
+    def save(self, *args, **kwargs):  # noqa: D102 - immutability guard
+        """Refuse updates: audit rows are append-only evidence.
+
+        Raises:
+            ValidationError: When this row already exists (an update attempt).
+        """
+        from django.core.exceptions import ValidationError
+
+        if self.pk is not None:
+            raise ValidationError("Audit rows are immutable; append a new row instead.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):  # noqa: D102 - immutability guard
+        """Refuse deletion: audit rows outlive the actions they describe.
+
+        Raises:
+            ValidationError: Always — audit rows are permanent.
+        """
+        from django.core.exceptions import ValidationError
+
+        raise ValidationError("Audit rows are permanent and cannot be deleted.")

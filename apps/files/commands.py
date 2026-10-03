@@ -1497,9 +1497,20 @@ def _process(
             _finish_temp(temp)
         return True
 
+    from apps.billing.services import QuotaError, QuotaService
+
     try:
         check_size(data)
+        # Plan quota: counted per actual execution (a cache hit above costs
+        # nothing), after the size gate so rejected uploads keep their budget.
+        QuotaService.consume(
+            user_id=user_id, platform=handler.platform_name, scope="tool", action=action
+        )
         result = run_file_action(action, data, name, argument)
+    except QuotaError as exc:
+        progress.fail(str(exc))
+        _finish_temp(temp, str(exc))
+        return True
     except FileToolError as exc:
         progress.fail(str(exc))
         _finish_temp(temp, str(exc))

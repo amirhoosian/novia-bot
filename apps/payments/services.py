@@ -116,6 +116,7 @@ class BalePaymentService:
         amount: int,
         platform: str | None = None,
         discount_amount: int = 0,
+        discount_code: str = "",
     ) -> Payment:
         """Create a pending :class:`Payment` row (no API call yet).
 
@@ -127,6 +128,8 @@ class BalePaymentService:
             amount: Amount to charge, in IRR.
             platform: Platform name.
             discount_amount: How much was discounted (audit only).
+            discount_code: Promotion code applied at quote time (consumed
+                when the invoice pays).
 
         Returns:
             The created :class:`Payment`.
@@ -142,6 +145,7 @@ class BalePaymentService:
             amount=int(amount),
             currency=currency(),
             discount_amount=int(discount_amount),
+            discount_code=str(discount_code or "")[:50],
             is_sandbox=not is_ready(),
         )
 

@@ -35,7 +35,23 @@
     topupReceipt: "/api/v1/webapp/topup/receipt/",
     ask: "/api/v1/webapp/ask/",
     adminOverview: "/api/v1/webapp/admin/overview/",
-    adminRole: "/api/v1/webapp/admin/role/"
+    adminRole: "/api/v1/webapp/admin/role/",
+    // Super-admin commercial panel (owner-only: everyone else gets a 403).
+    plans: "/api/v1/admin/plans/",
+    planUpdate: "/api/v1/admin/plans/update/",
+    planState: "/api/v1/admin/plans/state/",
+    coupons: "/api/v1/admin/coupons/",
+    couponState: "/api/v1/admin/coupons/state/",
+    userSearch: "/api/v1/admin/users/search/",
+    userBalance: "/api/v1/admin/users/balance/",
+    userGift: "/api/v1/admin/users/gift/",
+    config: "/api/v1/admin/config/",
+    configGateway: "/api/v1/admin/config/gateway/",
+    configLimits: "/api/v1/admin/config/limits/",
+    cards: "/api/v1/admin/cards/",
+    cardUpdate: "/api/v1/admin/cards/update/",
+    analytics: "/api/v1/admin/analytics/",
+    analyticsExport: "/api/v1/admin/analytics/export/"
   };
 
   var S = {
@@ -51,7 +67,11 @@
     modalTool: null,
     selectedFile: null,
     detected: "",
-    chat: []
+    chat: [],
+    // Admin panel: active tab + the payloads each tab renders from.
+    adminTab: "overview",
+    admin: { plans: [], coupons: [], config: null, analytics: null, profile: null },
+    analyticsDays: 30
   };
 
   // ---------------------------------------------------------------- utils
@@ -577,6 +597,18 @@
   }
 
   // --------------------------------------------------------- admin view
+  /* Six tabs behind one guard: every payload below comes from
+     /api/v1/admin/*, which only ever answers the owner — anyone else
+     (including a sub-admin) receives a flat 403 from the shared guard. */
+  var ADMIN_TABS = [
+    ["overview", "📊", "نمای کلی"],
+    ["plans", "📦", "پلن‌ها"],
+    ["coupons", "🎁", "کد تخفیف"],
+    ["users", "👥", "کاربران"],
+    ["config", "⚙️", "پیکربندی"],
+    ["analytics", "📈", "آمار"]
+  ];
+
   function renderAdmin() {
     if (!role().is_staff) {
       return '<section class="view-enter">' +
@@ -587,42 +619,720 @@
         "</div></section>";
     }
     return '<section class="view-enter space-y-4" id="admin-panel">' +
-      '<div><h1 class="text-lg font-extrabold">⚙️ پنل مدیریت</h1></div>' +
-      '<div id="admin-kpis" class="grid grid-cols-2 gap-2">' +
-        '<div class="skeleton h-20"></div><div class="skeleton h-20"></div>' +
+      '<div class="flex items-center justify-between">' +
+        '<h1 class="text-lg font-extrabold">⚙️ پنل مدیریت</h1>' +
+        '<span class="text-[11px] text-muted">دسترسی: مدیر اصلی</span>' +
       "</div>" +
-      '<div class="glass p-4">' +
-        '<div class="flex items-center justify-between mb-3">' +
-          '<p class="font-bold text-sm">مدیریت نقش کاربران</p>' +
-          '<span class="text-[11px] text-muted">سقف رایگان: <span id="limit-mb" class="num">۵</span> مگابایت</span>' +
-        "</div>" +
-        '<input id="admin-search" placeholder="جستجوی نام یا شناسه…" ' +
-          'class="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-[13px] outline-none mb-3 focus:border-violet">' +
-        '<div id="admin-users" class="space-y-2"></div>' +
+      '<div class="flex gap-1 overflow-x-auto pb-1" id="admin-tabs">' +
+        ADMIN_TABS.map(function (t) {
+          var active = S.adminTab === t[0];
+          return '<button data-atab="' + t[0] + '" class="shrink-0 px-3 py-2 rounded-xl text-[12px] font-bold ' +
+            (active ? "bg-violet text-white" : "bg-white/5 text-muted") + '">' + t[1] + " " + esc(t[2]) + "</button>";
+        }).join("") +
       "</div>" +
+      '<div id="admin-body" class="space-y-4">' + adminShell() + "</div>" +
       "</section>";
+  }
+
+  function af(label, id, value, extraClass) {
+    /* One labelled admin input (values are Latin digits — the server
+       parses integers, fa() is display-only). */
+    return '<label class="block"><span class="text-[10px] text-muted">' + esc(label) + "</span>" +
+      '<input id="' + id + '" value="' + esc(value) + '" class="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-[12px] num outline-none focus:border-violet mt-1 ' +
+      (extraClass || "") + '"></label>';
+  }
+
+  function reasonInput(id, placeholder) {
+    return '<input id="' + id + '" placeholder="' + esc(placeholder || "دلیل عملیات (الزامی)") +
+      '" class="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-[12px] outline-none focus:border-violet">';
+  }
+
+  function requireReason(id) {
+    var node = el(id);
+    var text = node ? String(node.value || "").trim() : "";
+    if (!text) { toast("دلیل عملیات الزامی است", "err"); if (node) { node.focus(); } }
+    return text;
+  }
+
+  function adminShell() {
+    var skel = '<div class="skeleton h-24"></div><div class="skeleton h-20"></div>';
+    if (S.adminTab === "overview") {
+      return '<div id="admin-kpis" class="grid grid-cols-2 gap-2">' +
+        '<div class="skeleton h-20"></div><div class="skeleton h-20"></div></div>';
+    }
+    if (S.adminTab === "users") {
+      return '<div class="glass p-4">' +
+          '<div class="flex items-center justify-between mb-3">' +
+            '<p class="font-bold text-sm">مدیریت نقش کاربران</p>' +
+            '<span class="text-[11px] text-muted">سقف رایگان: <span id="limit-mb" class="num">۵</span> مگابایت</span>' +
+          "</div>" +
+          '<input id="admin-search" placeholder="جستجوی نام یا شناسه…" ' +
+            'class="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-[13px] outline-none mb-3 focus:border-violet">' +
+          '<div id="admin-users" class="space-y-2"><div class="skeleton h-12"></div></div>' +
+        "</div>" + crmBlock();
+    }
+    return skel;
+  }
+
+  function crmBlock() {
+    var p = S.admin.profile;
+    return '<div class="glass p-4 space-y-3">' +
+        '<div class="flex items-center justify-between">' +
+          '<p class="font-bold text-sm">🔎 جستجوی کاربر (CRM)</p>' +
+          '<span class="text-[11px] text-muted">موجودی، تراکنش، اشتراک، مصرف</span>' +
+        "</div>" +
+        '<div class="flex gap-2">' +
+          '<input id="crm-q" placeholder="شناسه عددی یا @username" ' +
+            'class="flex-1 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-[13px] outline-none focus:border-violet">' +
+          '<button data-act="crm-search" class="btn-primary px-4 py-2 text-[12px]">جستجو</button>' +
+        "</div>" +
+        (p ? crmProfile(p) : '<p class="text-[12px] text-muted">برای شروع، شناسه یا @username کاربر را وارد کنید.</p>') +
+      "</div>";
+  }
+
+  function crmProfile(p) {
+    var sub = p.subscription;
+    var planOptions = S.admin.plans.map(function (plan) {
+      return '<option value="' + esc(plan.code) + '">' + esc(plan.title) + " — " + fa(plan.price) + " ریال</option>";
+    }).join("");
+    return '<div class="glass-soft p-3 space-y-3">' +
+        '<div class="flex items-center justify-between gap-2">' +
+          '<div class="min-w-0"><p class="font-bold text-[13px] truncate">' + esc(p.name) + "</p>" +
+            '<p class="text-[11px] text-muted num">@' + esc(p.username || p.user_id) + " — " + esc(p.user_id) + "</p></div>" +
+          '<span class="text-[12px]">' + esc(badgeFor(p.role)) + "</span>" +
+        "</div>" +
+        '<div class="grid grid-cols-2 gap-2 text-[12px]">' +
+          "<p>💰 موجودی: <b class=\"num\">" + fa(p.balance) + "</b> ریال</p>" +
+          "<p>🧾 شارژ موفق: <b class=\"num\">" + fa(p.topups_paid_total) + "</b> ریال</p>" +
+          (sub
+            ? "<p>⭐ پلن: <b>" + esc(sub.plan) + "</b> (" + (sub.is_valid ? "فعال" : "منقضی") + ")</p>"
+            : "<p>⭐ پلن: ندارد</p>") +
+          "<p>🛠 مصرف امروز: <b class=\"num\">" + fa(p.usage_today) + "</b> عملیات</p>" +
+        "</div>" +
+        (p.audit && p.audit.length
+          ? '<div class="text-[11px] text-muted space-y-1 border-t border-white/5 pt-2">' +
+              p.audit.slice(0, 3).map(function (row) {
+                return "<div>• " + esc(row.action) + " — " + esc(row.reason) + "</div>";
+              }).join("") +
+            "</div>"
+          : "") +
+        '<div class="grid grid-cols-2 gap-2">' +
+          af("تغییر موجودی (ریال، با منفی)", "crm-amount", "", "text-right") +
+          '<label class="block"><span class="text-[10px] text-muted">پلن هدیه</span>' +
+            '<select id="crm-plan" class="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-2 text-[12px] outline-none mt-1">' +
+            (planOptions || '<option value="">پلنی ثبت نشده</option>') + "</select></label>" +
+        "</div>" +
+        reasonInput("crm-reason") +
+        '<div class="flex gap-2">' +
+          '<button data-act="crm-balance" class="btn-ghost flex-1 py-2 text-[12px]">💸 اعمال موجودی</button>' +
+          '<button data-act="crm-gift" class="btn-primary flex-1 py-2 text-[12px]">🎁 هدیه پلن</button>' +
+        "</div>" +
+      "</div>";
   }
 
   function renderAdminData(data) {
     var k = data.kpis;
-    el("admin-kpis").innerHTML =
-      statCard("کل کاربران", fa(k.total_users), "👥") +
-      statCard("فعال ۷ روزه", fa(k.active_users), "⚡") +
-      statCard("تبدیل امروز", fa(k.conversions_today), "🔁") +
-      statCard("درآمد کل", fa(k.revenue), "💰");
+    if (el("admin-kpis")) {
+      el("admin-kpis").innerHTML =
+        statCard("کل کاربران", fa(k.total_users), "👥") +
+        statCard("فعال ۷ روزه", fa(k.active_users), "⚡") +
+        statCard("تبدیل امروز", fa(k.conversions_today), "🔁") +
+        statCard("درآمد کل", fa(k.revenue), "💰");
+    }
     if (el("limit-mb")) { el("limit-mb").textContent = fa(data.file_limit_mb); }
 
-    el("admin-users").innerHTML = data.users.map(function (user) {
-      return '<div class="glass-soft px-3 py-2 flex items-center gap-2" data-uid="' + esc(user.user_id) + '">' +
-        '<div class="min-w-0 flex-1"><p class="text-[13px] font-bold truncate">' + esc(user.name) + "</p>" +
-        '<p class="text-[11px] text-muted num">@' + esc(user.username || user.user_id) + "</p></div>" +
-        '<select data-role-for="' + esc(user.user_id) + '" class="bg-white/5 border border-white/10 rounded-lg px-2 py-1 text-[11px] outline-none">' +
-          data.roles.map(function (role) {
-            return '<option value="' + role.value + '"' + (role.value === user.role ? " selected" : "") + ">" + esc(badgeFor(role.value)) + "</option>";
-          }).join("") +
-        "</select></div>";
-    }).join("") || '<p class="text-[12px] text-muted text-center py-4">کاربری یافت نشد.</p>';
+    if (el("admin-users")) {
+      el("admin-users").innerHTML = data.users.map(function (user) {
+        return '<div class="glass-soft px-3 py-2 flex items-center gap-2" data-uid="' + esc(user.user_id) + '">' +
+          '<div class="min-w-0 flex-1"><p class="text-[13px] font-bold truncate">' + esc(user.name) + "</p>" +
+          '<p class="text-[11px] text-muted num">@' + esc(user.username || user.user_id) + "</p></div>" +
+          '<select data-role-for="' + esc(user.user_id) + '" class="bg-white/5 border border-white/10 rounded-lg px-2 py-1 text-[11px] outline-none">' +
+            data.roles.map(function (role) {
+              return '<option value="' + role.value + '"' + (role.value === user.role ? " selected" : "") + ">" + esc(badgeFor(role.value)) + "</option>";
+            }).join("") +
+          "</select></div>";
+      }).join("") || '<p class="text-[12px] text-muted text-center py-4">کاربری یافت نشد.</p>';
+    }
   }
+
+  // ---- per-tab content (rendered from S.admin, filled by loadAdminTab) ----
+
+  function planRow(plan) {
+    var q = plan.quotas || {};
+    var f = plan.features || {};
+    return '<div class="glass-soft p-3 space-y-2">' +
+        '<div class="flex items-center justify-between gap-2">' +
+          '<div class="flex items-center gap-2 min-w-0">' +
+            '<span class="font-bold text-[13px] truncate">' + esc(plan.title) + "</span>" +
+            '<span class="text-[11px] text-muted num">' + esc(plan.code) + "</span>" +
+            (plan.is_active
+              ? '<span class="text-[10px] text-ok">● فعال</span>'
+              : '<span class="text-[10px] text-warn">● بایگانی</span>') +
+            (plan.is_default ? '<span class="text-[10px] text-muted">پیش‌فرض</span>' : "") +
+          "</div>" +
+          '<button data-act="plan-state" data-arg="' + plan.id + '" data-active="' + (plan.is_active ? "0" : "1") +
+            '" class="btn-ghost px-2 py-1 text-[11px]">' + (plan.is_active ? "بایگانی" : "فعال‌سازی") + "</button>" +
+        "</div>" +
+        '<div class="grid grid-cols-3 gap-2">' +
+          af("عنوان", "p-title-" + plan.id, plan.title) +
+          af("قیمت (ریال)", "p-price-" + plan.id, plan.price) +
+          af("مدت (روز)", "p-days-" + plan.id, plan.duration_days) +
+        "</div>" +
+        '<div class="grid grid-cols-3 gap-2">' +
+          af("سقف فایل (MB)", "p-fmb-" + plan.id, q.file_max_mb || "") +
+          af("ابزار در روز", "p-tool-" + plan.id, q.tool_uses_per_day || "") +
+          af("دانلود در روز", "p-dl-" + plan.id, q.downloads_per_day || "") +
+        "</div>" +
+        '<label class="flex items-center gap-2 text-[12px]">' +
+          '<input type="checkbox" id="p-feat-' + plan.id + '" ' + (f.url_downloader !== false ? "checked" : "") +
+          "> دانلود مستقیم لینک برای این پلن فعال باشد</label>" +
+        '<p class="text-[11px] text-muted">مشترک فعال: ' + fa(plan.subscribers_active) +
+          " از " + fa(plan.subscribers_total) + " ثبت‌شده</p>" +
+        '<button data-act="plan-save" data-arg="' + plan.id + '" class="btn-primary w-full py-2 text-[12px]">💾 ذخیره تغییرات</button>' +
+      "</div>";
+  }
+
+  function plansBlock() {
+    return reasonInput("plans-reason") +
+      (S.admin.plans.map(planRow).join("") ||
+        '<p class="text-[12px] text-muted text-center">پلنی ثبت نشده است.</p>') +
+      '<div class="glass p-4 space-y-2">' +
+        '<p class="font-bold text-sm">➕ ایجاد پلن جدید</p>' +
+        '<div class="grid grid-cols-2 gap-2">' +
+          af("کد (لاتین، یکتا)", "np-code", "") +
+          af("عنوان", "np-title", "") +
+          af("قیمت (ریال)", "np-price", "0") +
+          af("مدت (روز)", "np-days", "30") +
+          af("سقف فایل (MB)", "np-fmb", "") +
+          af("ابزار در روز", "np-tool", "") +
+          af("دانلود در روز", "np-dl", "") +
+          af("ترتیب نمایش", "np-sort", "0") +
+        "</div>" +
+        '<button data-act="plan-create" class="btn-primary w-full py-2 text-[13px]">ایجاد پلن</button>' +
+      "</div>";
+  }
+
+  function couponsBlock() {
+    var rows = S.admin.coupons.map(function (c) {
+      return '<div class="glass-soft p-3 space-y-1">' +
+          '<div class="flex items-center justify-between gap-2">' +
+            '<div class="min-w-0">' +
+              '<p class="font-bold text-[13px] num truncate">' + esc(c.code) + "</p>" +
+              '<p class="text-[11px] text-muted">' +
+                (c.kind === "percent" ? fa(c.value) + "٪ تخفیف" : fa(c.value) + " ریال تخفیف") +
+                (c.min_amount ? " — از " + fa(c.min_amount) + " ریال" : "") +
+                (c.first_time_only ? " — فقط خرید اول" : "") +
+              "</p>" +
+            "</div>" +
+            '<button data-act="coupon-state" data-arg="' + c.id + '" data-active="' + (c.is_active ? "0" : "1") +
+              '" class="btn-ghost px-2 py-1 text-[11px]">' + (c.is_active ? "غیرفعال" : "فعال") + "</button>" +
+          "</div>" +
+          '<p class="text-[11px] text-muted">مصرف: ' + fa(c.used_count) +
+            (c.max_uses ? " از " + fa(c.max_uses) : " (نامحدود)") +
+            (c.is_expired ? " — <span class=\"text-warn\">منقضی</span>" : "") +
+            (c.expires_at ? " — تا " + when(c.expires_at) : "") + "</p>" +
+        "</div>";
+    }).join("");
+    return reasonInput("coupons-reason") +
+      (rows || '<p class="text-[12px] text-muted text-center">کد تخفیفی ثبت نشده است.</p>') +
+      '<div class="glass p-4 space-y-2">' +
+        '<p class="font-bold text-sm">➕ کد تخفیف جدید</p>' +
+        '<div class="grid grid-cols-2 gap-2">' +
+          af("کد (لاتین)", "nc-code", "") +
+          '<label class="block"><span class="text-[10px] text-muted">نوع</span>' +
+            '<select id="nc-kind" class="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-2 text-[12px] outline-none mt-1">' +
+              '<option value="percent">درصدی</option><option value="fixed">مبلغ ثابت</option>' +
+            "</select></label>" +
+          af("مقدار (٪ یا ریال)", "nc-value", "10") +
+          af("حداقل خرید (ریال)", "nc-min", "0") +
+          af("سقف مصرف", "nc-max", "") +
+          '<label class="block"><span class="text-[10px] text-muted">انقضا</span>' +
+            '<input id="nc-exp" type="date" class="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-2 text-[12px] num outline-none mt-1"></label>' +
+        "</div>" +
+        '<label class="flex items-center gap-2 text-[12px]">' +
+          '<input type="checkbox" id="nc-first"> فقط خرید اول (کاربر بدون پرداخت قبلی)</label>' +
+        '<button data-act="coupon-create" class="btn-primary w-full py-2 text-[13px]">ایجاد کد</button>' +
+      "</div>";
+  }
+
+  function gatewayCard(g) {
+    var options = (g.choices || []).map(function (choice) {
+      return '<option value="' + esc(choice.value) + '"' + (choice.value === g.gateway ? " selected" : "") +
+        ">" + esc(choice.label) + "</option>";
+    }).join("");
+    return '<div class="glass p-4 space-y-2">' +
+        '<div class="flex items-center justify-between">' +
+          '<p class="font-bold text-sm">🏦 درگاه پرداخت</p>' +
+          '<span class="text-[11px] text-muted">فعال: ' + esc(g.effective_gateway || "فقط کارت") + "</span>" +
+        "</div>" +
+        '<label class="block"><span class="text-[10px] text-muted">درگاه</span>' +
+          '<select id="cfg-gateway" class="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-2 text-[12px] outline-none mt-1">' +
+          options + "</select></label>" +
+        af("Merchant ID (زرین‌پال)", "cfg-merchant", "",
+          g.has_merchant_id ? "text-right" : "").replace('value=""', 'value="" placeholder="' + esc(g.merchant_id_masked || "خالی — از .env") + '"') +
+        af("API Key (آیدی‌پی)", "cfg-key", "",
+          g.has_api_key ? "text-right" : "").replace('value=""', 'value="" placeholder="' + esc(g.api_key_masked || "خالی — از .env") + '"') +
+        '<label class="flex items-center gap-2 text-[12px]">' +
+          '<input type="checkbox" id="cfg-sandbox" ' + (g.sandbox ? "checked" : "") + "> حالت Sandbox (آزمایشی)</label>" +
+        '<p class="text-[11px] text-muted">خالی بگذارید تا مقدار فعلی (.env یا قبلی) حفظ شود — تغییر فوری است و نیازی به ری‌استارت نیست.</p>' +
+        '<button data-act="gateway-save" class="btn-primary w-full py-2 text-[13px]">ذخیره درگاه</button>' +
+      "</div>";
+  }
+
+  function limitsCard(c) {
+    var b = c.limit_bounds || {};
+    var items = [
+      ["max_file_bytes_free", "سقف فایل کاربر عادی (بایت)"],
+      ["max_file_bytes_pro", "سقف فایل کاربر ویژه (بایت)"],
+      ["task_timeout_seconds", "مهلت دانلود/اجرای لینک (ثانیه)"],
+      ["api_rate_per_minute", "سقف درخواست API در دقیقه"]
+    ];
+    return '<div class="glass p-4 space-y-2">' +
+        '<p class="font-bold text-sm">🎚 محدودیت‌های سراسری</p>' +
+        '<div class="grid grid-cols-2 gap-2">' +
+          items.map(function (item) {
+            var bound = b[item[0]] ? " (" + b[item[0]][0] + "–" + b[item[0]][1] + ")" : "";
+            return af(item[1] + bound, "lim-" + item[0], c.limits[item[0]]);
+          }).join("") +
+        "</div>" +
+        '<button data-act="limits-save" class="btn-primary w-full py-2 text-[13px]">ذخیره محدودیت‌ها</button>' +
+      "</div>";
+  }
+
+  function cardsCard(cards) {
+    var rows = (cards || []).map(function (card) {
+      return '<div class="flex items-center justify-between gap-2 glass-soft px-3 py-2">' +
+          '<div class="min-w-0"><p class="text-[12px] font-bold num truncate">' + esc(card.number) + "</p>" +
+            '<p class="text-[11px] text-muted">' + esc(card.holder || "—") +
+              (card.bank ? " — " + esc(card.bank) : "") +
+              (card.is_active ? " — <span class=\"text-ok\">فعال</span>" : " — بایگانی") + "</p></div>" +
+          '<div class="text-left shrink-0">' +
+            '<p class="text-[11px] num">' + (card.daily_limit ? fa(card.daily_limit) + " ریال/روز" : "بدون سقف") + "</p>" +
+            '<button data-act="card-edit" data-arg="' + card.id + '" class="text-[11px] text-violet">ویرایش</button>' +
+          "</div>" +
+        "</div>";
+    }).join("");
+    return '<div class="glass p-4 space-y-2">' +
+        '<p class="font-bold text-sm">💳 کارت به کارت</p>' +
+        (rows || '<p class="text-[12px] text-muted">کارتی ثبت نشده است.</p>') +
+        af("شماره کارت", "cd-number", S.admin.editCard ? S.admin.editCard.number : "") +
+        '<div class="grid grid-cols-2 gap-2">' +
+          af("نام صاحب", "cd-holder", S.admin.editCard ? S.admin.editCard.holder : "") +
+          af("بانک", "cd-bank", S.admin.editCard ? S.admin.editCard.bank : "") +
+        "</div>" +
+        af("سقف روزانه (ریال، ۰ = بدون سقف)", "cd-limit",
+          S.admin.editCard ? S.admin.editCard.daily_limit : "0") +
+        '<button data-act="card-save" class="btn-primary w-full py-2 text-[13px]">' +
+          (S.admin.editCard ? "ذخیره کارت #" + S.admin.editCard.id : "ثبت کارت جدید (کارت قبلی غیرفعال می‌شود)") +
+        "</button>" +
+      "</div>";
+  }
+
+  function configBlock() {
+    var c = S.admin.config;
+    if (!c) { return '<div class="skeleton h-24"></div><div class="skeleton h-24"></div>'; }
+    var sw = c.switches || {};
+    return gatewayCard(c.gateway) + limitsCard(c) + cardsCard(c.cards) +
+      '<div class="glass p-4 space-y-1">' +
+        '<p class="font-bold text-sm">🚨 کلیدهای سراسری (نمایشی)</p>' +
+        '<p class="text-[12px] text-muted">تعمیرات: <b class="' + (sw.global_bot_maintenance === "on" ? "text-warn" : "text-ok") + '">' +
+          esc(sw.global_bot_maintenance || "—") + "</b> — فروش: <b class=\"" +
+          (sw.sales_open === "off" ? "text-warn" : "text-ok") + '">' + esc(sw.sales_open || "—") + "</b></p>" +
+        '<p class="text-[11px] text-muted">تغییر این کلیدها از دستورات ادمین در ربات انجام می‌شود.</p>' +
+      "</div>" +
+      reasonInput("config-reason");
+  }
+
+  function analyticsBlock() {
+    var a = S.admin.analytics;
+    if (!a) { return '<div class="skeleton h-24"></div><div class="skeleton h-24"></div>'; }
+    var fin = a.financial;
+    var con = a.consumption;
+    var live = a.live;
+    var series = fin.revenue_by_day || [];
+    var max = 1;
+    series.forEach(function (point) { if (point.revenue > max) { max = point.revenue; } });
+    var bars = series.map(function (point) {
+      var h = Math.round((point.revenue / max) * 100);
+      return '<div class="flex-1 flex flex-col justify-end h-full" title="' + esc(point.date) + " — " + fa(point.revenue) + '">' +
+        '<div class="w-full bg-violet rounded-t" style="height:' + Math.max(point.revenue ? 4 : 1, h) + '%"></div>' +
+        "</div>";
+    }).join("");
+    var periods = [7, 30, 90].map(function (days) {
+      var active = S.analyticsDays === days;
+      return '<button data-act="period" data-arg="' + days + '" class="px-2 py-1 rounded-lg text-[11px] ' +
+        (active ? "bg-violet text-white" : "bg-white/5 text-muted") + '">' + fa(days) + " روزه</button>";
+    }).join("");
+    var tools = (con.top_tools || []).slice(0, 8).map(function (tool) {
+      return '<div class="flex justify-between text-[12px] py-1.5 border-b border-white/5">' +
+          "<span>" + esc(tool.action) + (tool.scope === "download" ? " 🔗" : " 🛠") + "</span>" +
+          '<span class="num text-muted">' + fa(tool.uses) + " بار / " + fa(tool.users) + " کاربر</span>" +
+        "</div>";
+    }).join("");
+    return '<div class="grid grid-cols-2 gap-2">' +
+        statCard("درآمد " + fa(fin.days) + " روزه", fa(fin.revenue_total), "💰") +
+        statCard("نرخ موفق شارژ", fin.topups.success_rate === null ? "—" : fa(Math.round(fin.topups.success_rate * 100)) + "٪", "✅") +
+        statCard("درآمد هر کاربر", fa(fin.arpu), "👤") +
+        statCard("خریداران یکتا", fa(fin.paying_users), "🧾") +
+      "</div>" +
+      '<div class="glass p-4">' +
+        '<div class="flex items-center justify-between mb-3">' +
+          '<p class="font-bold text-sm">📈 درآمد روزانه</p>' +
+          '<div class="flex gap-1">' + periods + "</div>" +
+        "</div>" +
+        '<div class="flex items-end gap-1 h-28">' + bars + "</div>" +
+        '<p class="text-[11px] text-muted mt-2">کل ' + fa(fin.revenue_total) +
+          " ریال — پلن‌ها: " + fa(fin.revenue_plans) + " — شارژها: " + fa(fin.revenue_topups) + "</p>" +
+      "</div>" +
+      '<div class="glass p-4">' +
+        '<p class="font-bold text-sm mb-2">🛠 پرمصرف‌ترین ابزارها</p>' +
+        (tools || '<p class="text-[12px] text-muted">هنوز عملیاتی ثبت نشده است.</p>') +
+      "</div>" +
+      '<div class="glass p-4 space-y-2">' +
+        '<p class="font-bold text-sm">⬇️ خروجی CSV</p>' +
+        '<div class="flex gap-2">' +
+          '<button data-act="export" data-arg="revenue" class="btn-ghost flex-1 py-2 text-[12px]">درآمد</button>' +
+          '<button data-act="export" data-arg="topups" class="btn-ghost flex-1 py-2 text-[12px]">شارژها</button>' +
+          '<button data-act="export" data-arg="tools" class="btn-ghost flex-1 py-2 text-[12px]">ابزارها</button>' +
+        "</div>" +
+      "</div>" +
+      '<div class="grid grid-cols-2 gap-2">' +
+        statCard("اشتراک فعال", fa(live.active_subscriptions), "⭐") +
+        statCard("شارژ در انتظار", fa(live.pending_topups), "⏳") +
+        statCard("رسید در انتظار", fa(live.pending_receipts), "🧾") +
+        statCard("کد تخفیف فعال", fa(live.active_coupons), "🎁") +
+      "</div>";
+  }
+
+  function renderAdminTab() {
+    var body = el("admin-body");
+    if (!body) { return; }
+    if (S.adminTab === "plans") { body.innerHTML = plansBlock(); }
+    else if (S.adminTab === "coupons") { body.innerHTML = couponsBlock(); }
+    else if (S.adminTab === "config") { body.innerHTML = configBlock(); }
+    else if (S.adminTab === "analytics") { body.innerHTML = analyticsBlock(); }
+    else if (S.adminTab === "users") { body.innerHTML = body.innerHTML; }  // containers only
+  }
+
+  function loadAdminTab() {
+    var tab = S.adminTab;
+    if (tab === "overview" || tab === "users") {
+      call(API.adminOverview, { method: "POST" }).then(function (res) {
+        if (res.ok && res.data.ok) { renderAdminData(res.data); }
+        else { toast(res.data.error || "دسترسی ندارید", "err"); }
+      });
+      if (tab === "users") {
+        call(API.plans, { method: "GET" }).then(function (res) {
+          if (res.ok && res.data.ok) {
+            S.admin.plans = res.data.plans;
+            if (S.admin.profile) { renderAdminTabUsers(); }
+          }
+        });
+      }
+      return;
+    }
+    if (tab === "plans") {
+      call(API.plans, { method: "GET" }).then(function (res) {
+        if (res.ok && res.data.ok) { S.admin.plans = res.data.plans; renderAdminTab(); }
+        else { toast(res.data.error || "پلن‌ها بارگذاری نشد", "err"); }
+      });
+      return;
+    }
+    if (tab === "coupons") {
+      call(API.coupons, { method: "GET" }).then(function (res) {
+        if (res.ok && res.data.ok) { S.admin.coupons = res.data.coupons; renderAdminTab(); }
+        else { toast(res.data.error || "کدها بارگذاری نشد", "err"); }
+      });
+      return;
+    }
+    if (tab === "config") {
+      call(API.config, { method: "GET" }).then(function (res) {
+        if (res.ok && res.data.ok) { S.admin.config = res.data; renderAdminTab(); }
+        else { toast(res.data.error || "پیکربندی بارگذاری نشد", "err"); }
+      });
+      return;
+    }
+    loadAnalytics();
+  }
+
+  function loadAnalytics() {
+    call(API.analytics + "?days=" + S.analyticsDays, { method: "GET" }).then(function (res) {
+      if (res.ok && res.data.ok) { S.admin.analytics = res.data; renderAdminTab(); }
+      else { toast(res.data.error || "آمار بارگذاری نشد", "err"); }
+    });
+  }
+
+  function renderAdminTabUsers() {
+    /* Users tab: only the CRM card is rebuilt (the role block keeps its
+       own skeleton→fill cycle through renderAdminData). */
+    var body = el("admin-body");
+    if (!body) { return; }
+    var roleBlock = body.querySelector(":scope > .glass");
+    if (!roleBlock || !roleBlock.nextSibling) { return; }
+    var tmp = document.createElement("div");
+    tmp.innerHTML = crmBlock();
+    if (tmp.firstElementChild) {
+      body.replaceChild(tmp.firstElementChild, roleBlock.nextSibling);
+    }
+  }
+
+  function adminPost(url, body) {
+    return call(url, { method: "POST", body: body });
+  }
+
+  function exportCsv(metric) {
+    fetch(API.analyticsExport + "?metric=" + encodeURIComponent(metric), {
+      headers: { "X-Init-Data": INIT }
+    })
+      .then(function (response) {
+        if (!response.ok) { throw new Error("export failed"); }
+        return response.text();
+      })
+      .then(function (text) {
+        var blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+        var url = URL.createObjectURL(blob);
+        var link = document.createElement("a");
+        link.href = url;
+        link.download = metric + ".csv";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+        toast("خروجی CSV آماده شد", "ok");
+      })
+      .catch(function () { toast("خروجی CSV در دسترس نیست", "err"); });
+  }
+
+  function adminAction(act, target) {
+    var arg = target.getAttribute("data-arg");
+    if (act === "period") {
+      S.analyticsDays = parseInt(arg, 10) || 30;
+      loadAnalytics();
+      return;
+    }
+    if (act === "export") { exportCsv(arg); return; }
+
+    if (act === "plan-save") {
+      var reason = requireReason("plans-reason");
+      if (!reason) { return; }
+      adminPost(API.planUpdate, {
+        id: parseInt(arg, 10),
+        title: val("p-title-" + arg),
+        price: num("p-price-" + arg),
+        duration_days: num("p-days-" + arg),
+        quotas: {
+          file_max_mb: num("p-fmb-" + arg),
+          tool_uses_per_day: num("p-tool-" + arg),
+          downloads_per_day: num("p-dl-" + arg)
+        },
+        features: { url_downloader: chk("p-feat-" + arg) },
+        reason: reason
+      }).then(function (res) {
+        if (res.ok && res.data.ok) { toast("پلن ذخیره شد", "ok"); loadAdminTab(); }
+        else { toast((res.data && res.data.error) || "ذخیره پلن ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "plan-state") {
+      var stateReason = requireReason("plans-reason");
+      if (!stateReason) { return; }
+      adminPost(API.planState, {
+        id: parseInt(arg, 10),
+        active: target.getAttribute("data-active") === "1",
+        reason: stateReason
+      }).then(function (res) {
+        if (res.ok && res.data.ok) { toast("وضعیت پلن عوض شد", "ok"); loadAdminTab(); }
+        else { toast((res.data && res.data.error) || "تغییر وضعیت ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "plan-create") {
+      var createReason = requireReason("plans-reason");
+      if (!createReason) { return; }
+      adminPost(API.plans, {
+        code: val("np-code"),
+        title: val("np-title"),
+        price: num("np-price"),
+        duration_days: num("np-days"),
+        sort_order: num("np-sort"),
+        quotas: {
+          file_max_mb: num("np-fmb"),
+          tool_uses_per_day: num("np-tool"),
+          downloads_per_day: num("np-dl")
+        },
+        reason: createReason
+      }).then(function (res) {
+        if (res.ok && res.data.ok) { toast("پلن ایجاد شد", "ok"); loadAdminTab(); }
+        else { toast((res.data && res.data.error) || "ایجاد پلن ممکن نشد", "err"); }
+      });
+      return;
+    }
+
+    if (act === "coupon-create") {
+      var couponReason = requireReason("coupons-reason");
+      if (!couponReason) { return; }
+      var payload = {
+        code: val("nc-code"),
+        kind: val("nc-kind"),
+        value: num("nc-value"),
+        min_amount: num("nc-min"),
+        first_time_only: chk("nc-first"),
+        reason: couponReason
+      };
+      if (val("nc-max")) { payload.max_uses = num("nc-max"); }
+      if (val("nc-exp")) { payload.expires_at = val("nc-exp"); }
+      adminPost(API.coupons, payload).then(function (res) {
+        if (res.ok && res.data.ok) { toast("کد تخفیف ایجاد شد", "ok"); loadAdminTab(); }
+        else { toast((res.data && res.data.error) || "ایجاد کد ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "coupon-state") {
+      var couponStateReason = requireReason("coupons-reason");
+      if (!couponStateReason) { return; }
+      adminPost(API.couponState, {
+        id: parseInt(arg, 10),
+        active: target.getAttribute("data-active") === "1",
+        reason: couponStateReason
+      }).then(function (res) {
+        if (res.ok && res.data.ok) { toast("وضعیت کد عوض شد", "ok"); loadAdminTab(); }
+        else { toast((res.data && res.data.error) || "تغییر وضعیت ممکن نشد", "err"); }
+      });
+      return;
+    }
+
+    if (act === "crm-search") {
+      var query = val("crm-q").trim();
+      if (!query) { toast("شناسه یا نام کاربری را وارد کنید", "err"); return; }
+      adminPost(API.userSearch, { query: query }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          S.admin.profile = res.data.profile;
+          renderAdminTabUsers();
+          toast("کاربر پیدا شد", "ok");
+        } else {
+          toast((res.data && res.data.error) || "کاربری پیدا نشد", "err");
+        }
+      });
+      return;
+    }
+    if (act === "crm-balance") {
+      var balanceReason = requireReason("crm-reason");
+      if (!balanceReason) { return; }
+      if (!S.admin.profile) { toast("اول کاربر را جستجو کنید", "err"); return; }
+      adminPost(API.userBalance, {
+        user_id: S.admin.profile.user_id,
+        amount: val("crm-amount"),
+        reason: balanceReason
+      }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          toast("موجودی به " + fa(res.data.balance_after) + " ریال رسید", "ok");
+          adminPost(API.userSearch, { query: S.admin.profile.user_id }).then(function (again) {
+            if (again.ok && again.data.ok) { S.admin.profile = again.data.profile; renderAdminTabUsers(); }
+          });
+        } else { toast((res.data && res.data.error) || "تغییر موجودی ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "crm-gift") {
+      var giftReason = requireReason("crm-reason");
+      if (!giftReason) { return; }
+      if (!S.admin.profile) { toast("اول کاربر را جستجو کنید", "err"); return; }
+      adminPost(API.userGift, {
+        user_id: S.admin.profile.user_id,
+        plan_code: val("crm-plan"),
+        reason: giftReason
+      }).then(function (res) {
+        if (res.ok && res.data.ok) { toast("اشتراک هدیه داده شد", "ok"); }
+        else { toast((res.data && res.data.error) || "هدیه پلن ممکن نشد", "err"); }
+      });
+      return;
+    }
+
+    if (act === "gateway-save") {
+      var gatewayReason = requireReason("config-reason");
+      if (!gatewayReason) { return; }
+      var gatewayBody = {
+        gateway: val("cfg-gateway"),
+        sandbox: chk("cfg-sandbox"),
+        reason: gatewayReason
+      };
+      if (val("cfg-merchant")) { gatewayBody.merchant_id = val("cfg-merchant").trim(); }
+      if (val("cfg-key")) { gatewayBody.api_key = val("cfg-key").trim(); }
+      adminPost(API.configGateway, gatewayBody).then(function (res) {
+        if (res.ok && res.data.ok) {
+          S.admin.config.gateway = res.data.gateway;
+          renderAdminTab();
+          toast("درگاه به‌روزرسانی شد (بدون ری‌استارت)", "ok");
+        } else { toast((res.data && res.data.error) || "ذخیره درگاه ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "limits-save") {
+      var limitsReason = requireReason("config-reason");
+      if (!limitsReason) { return; }
+      adminPost(API.configLimits, {
+        limits: {
+          max_file_bytes_free: num("lim-max_file_bytes_free"),
+          max_file_bytes_pro: num("lim-max_file_bytes_pro"),
+          task_timeout_seconds: num("lim-task_timeout_seconds"),
+          api_rate_per_minute: num("lim-api_rate_per_minute")
+        },
+        reason: limitsReason
+      }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          S.admin.config.limits = res.data.limits;
+          renderAdminTab();
+          toast("محدودیت‌ها ذخیره شد", "ok");
+        } else { toast((res.data && res.data.error) || "ذخیره محدودیت‌ها ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "card-edit") {
+      var card = (S.admin.config.cards || []).filter(function (c) { return String(c.id) === arg; })[0];
+      if (card) { S.admin.editCard = card; renderAdminTab(); }
+      return;
+    }
+    if (act === "card-save") {
+      var cardReason = requireReason("config-reason");
+      if (!cardReason) { return; }
+      var editing = S.admin.editCard;
+      var cardCall = editing
+        ? adminPost(API.cardUpdate, {
+            id: editing.id,
+            fields: {
+              card_number: val("cd-number"),
+              card_holder: val("cd-holder"),
+              bank_name: val("cd-bank"),
+              daily_limit: num("cd-limit")
+            },
+            reason: cardReason
+          })
+        : adminPost(API.cards, {
+            card_number: val("cd-number"),
+            card_holder: val("cd-holder"),
+            bank_name: val("cd-bank"),
+            daily_limit: num("cd-limit"),
+            reason: cardReason
+          });
+      cardCall.then(function (res) {
+        if (res.ok && res.data.ok) {
+          S.admin.editCard = null;
+          toast("کارت ذخیره شد", "ok");
+          call(API.config, { method: "GET" }).then(function (fresh) {
+            if (fresh.ok && fresh.data.ok) { S.admin.config = fresh.data; renderAdminTab(); }
+          });
+        } else { toast((res.data && res.data.error) || "ذخیره کارت ممکن نشد", "err"); }
+      });
+      return;
+    }
+  }
+
+  function val(id) {
+    var node = el(id);
+    return node ? String(node.value === null || node.value === undefined ? "" : node.value) : "";
+  }
+  function num(id) { return parseInt(val(id), 10) || 0; }
+  function chk(id) { var node = el(id); return !!(node && node.checked); }
 
   function skeleton() {
     return '<section class="view-enter space-y-3">' +
@@ -637,7 +1347,7 @@
     else if (S.route === "ai") { view.innerHTML = renderAI(); }
     else if (S.route === "wallet") { view.innerHTML = renderWallet(); }
     else if (S.route === "topup") { view.innerHTML = renderTopup(); }
-    else if (S.route === "admin") { view.innerHTML = renderAdmin(); if (role().is_staff) { loadAdmin(); } }
+    else if (S.route === "admin") { view.innerHTML = renderAdmin(); if (role().is_staff) { loadAdminTab(); } }
     else { view.innerHTML = renderHome(); }
 
     Array.prototype.forEach.call(document.querySelectorAll(".nav-item"), function (item) {
@@ -666,13 +1376,6 @@
       return;
     }
     render();
-  }
-
-  function loadAdmin() {
-    call(API.adminOverview, { method: "POST" }).then(function (res) {
-      if (res.ok && res.data.ok) { renderAdminData(res.data); }
-      else { toast(res.data.error || "دسترسی ندارید", "err"); }
-    });
   }
 
   // ------------------------------------------------------- upload modal
@@ -895,9 +1598,20 @@
   document.addEventListener("click", function (event) {
     var target = event.target.closest(
       "[data-close], [data-cat], [data-tool], [data-route], [data-recharge], [data-role-for]," +
-      " [data-tu-amount], [data-tu-method], [data-tu-create], [data-tu-receipt], [data-tu-resume]"
+      " [data-tu-amount], [data-tu-method], [data-tu-create], [data-tu-receipt], [data-tu-resume]," +
+      " [data-atab], [data-act]"
     );
     if (!target) { return; }
+
+    if (target.hasAttribute("data-atab")) {
+      S.adminTab = target.getAttribute("data-atab");
+      render();
+      return;
+    }
+    if (target.hasAttribute("data-act")) {
+      adminAction(target.getAttribute("data-act"), target);
+      return;
+    }
 
     if (target.hasAttribute("data-close")) { closeModal(); }
     if (target.hasAttribute("data-cat")) { S.category = target.getAttribute("data-cat"); render(); }
@@ -945,7 +1659,7 @@
     var userId = select.getAttribute("data-role-for");
     call(API.adminRole, { method: "POST", body: { init_data: INIT, user_id: userId, role: select.value } })
       .then(function (res) {
-        if (res.ok && res.data.ok) { toast("نقش کاربر به‌روزرسانی شد", "ok"); loadAdmin(); }
+        if (res.ok && res.data.ok) { toast("نقش کاربر به‌روزرسانی شد", "ok"); loadAdminTab(); }
         else { toast(res.data.error || "تغییر نقش ممکن نشد", "err"); }
       });
   });

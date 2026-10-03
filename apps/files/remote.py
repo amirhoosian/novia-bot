@@ -57,6 +57,22 @@ class RemoteError(Exception):
     """Raised when a link is unsafe, unreachable or too large."""
 
 
+def _timeouts() -> tuple[int, int]:
+    """Return the ``(connect, read)`` timeouts for one download.
+
+    The read side comes from the live ``task_timeout_seconds`` service
+    quota (SuperAdmin panel); an unreadable store falls back to
+    :data:`TIMEOUT`, so this can never fail a request.
+    """
+    try:
+        from apps.core.system_config import service_limits
+
+        read = int(service_limits().get("task_timeout_seconds", TIMEOUT[1]))
+    except Exception:  # pragma: no cover - store already guards itself
+        read = TIMEOUT[1]
+    return (TIMEOUT[0], read if read > 0 else TIMEOUT[1])
+
+
 def _assert_public(host: str) -> None:
     """Reject hosts that resolve to a non-global address.
 
@@ -198,7 +214,7 @@ def fetch_url(
         response = requester(
             target,
             stream=True,
-            timeout=TIMEOUT,
+            timeout=_timeouts(),
             allow_redirects=True,
             headers={"User-Agent": USER_AGENT},
         )
@@ -268,6 +284,25 @@ def handle_download(handler: CommandHandler, chat_id: str, user_id: str, cmd: st
             "فقط لینک‌های http/https بدون رمز، حداکثر "
             f"{human_size(MAX_DOWNLOAD_BYTES)}.",
         )
+        return
+
+    # Plan gates: an explicit feature flag and the daily download quota,
+    # both checked before a single byte leaves the origin server.
+    from apps.billing.services import QuotaError, QuotaService
+
+    if not QuotaService.feature_allowed(
+        user_id=user_id, platform=handler.platform_name, feature="url_downloader"
+    ):
+        handler.send_message(
+            chat_id, "⛔️ دانلود مستقیم در پلن فعلی شما فعال نیست.\nبرای ارتقا: /plans"
+        )
+        return
+    try:
+        QuotaService.consume(
+            user_id=user_id, platform=handler.platform_name, scope="download", action="url"
+        )
+    except QuotaError as exc:
+        handler.send_message(chat_id, str(exc))
         return
 
     progress = Progress(platform=handler.platform_name, chat_id=str(chat_id), title="دانلود لینک")

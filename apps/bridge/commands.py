@@ -879,7 +879,7 @@ class BaleCommandHandler(CommandHandler):
         self._subscribe_wallet(chat_id, user_id, command)
 
     def _subscribe_card(self, chat_id: str, user_id: str, command: str) -> None:
-        """Start a manual card-to-card payment for a plan."""
+        """Start a manual card-to-card payment for a plan (with coupon)."""
         from apps.payments.commands import start_card_payment
         from apps.subscriptions.services import SubscriptionService
 
@@ -903,7 +903,11 @@ class BaleCommandHandler(CommandHandler):
                 f"✅ اشتراک «{plan.title}» فعال شد (پلن رایگان).\n" "برای مشاهده: /my_subscription",
             )
             return
-        start_card_payment(self, chat_id, user_id, plan)
+        discount_code = parts[2] if len(parts) > 2 else ""
+        quote = SubscriptionService.quote(user_id=user_id, plan=plan, discount_code=discount_code)
+        if discount_code and not quote.discount_code and not quote.is_exempt:
+            self.send_message(chat_id, "⚠️ کد تخفیف معتبر نیست یا منقضی شده است؛ ادامه بدون تخفیف.")
+        start_card_payment(self, chat_id, user_id, plan, quote)
 
     @feature_ready(["BALE_PROVIDER_TOKEN"], "سیستم پرداخت")
     def _subscribe_wallet(self, chat_id: str, user_id: str, command: str = "") -> None:
@@ -929,6 +933,8 @@ class BaleCommandHandler(CommandHandler):
 
         discount_code = parts[2] if len(parts) > 2 else ""
         quote = SubscriptionService.quote(user_id=user_id, plan=plan, discount_code=discount_code)
+        if discount_code and not quote.discount_code and not quote.is_exempt:
+            self.send_message(chat_id, "⚠️ کد تخفیف معتبر نیست یا منقضی شده است؛ ادامه بدون تخفیف.")
 
         if quote.is_free:
             SubscriptionService.activate(
@@ -960,6 +966,7 @@ class BaleCommandHandler(CommandHandler):
             amount=quote.final_price,
             platform=self.platform_name,
             discount_amount=quote.discount_amount,
+            discount_code=quote.discount_code,
         )
         try:
             BalePaymentService.sendInvoice(payment, chat_id=chat_id)

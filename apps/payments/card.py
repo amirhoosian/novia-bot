@@ -88,7 +88,14 @@ def build_instructions(*, amount: int, card: CardInfo | None) -> str:
     )
 
 
-def set_card(*, card_number: str, card_holder: str, bank_name: str, updated_by: str) -> CardInfo:
+def set_card(
+    *,
+    card_number: str,
+    card_holder: str,
+    bank_name: str,
+    updated_by: str,
+    daily_limit: int = 0,
+) -> CardInfo:
     """Store a new active card, deactivating the previous one.
 
     Args:
@@ -96,24 +103,79 @@ def set_card(*, card_number: str, card_holder: str, bank_name: str, updated_by: 
         card_holder: Name printed on the card.
         bank_name: Bank name (optional).
         updated_by: Id of the admin who set it.
+        daily_limit: Optional daily cap on card top-ups in rials (``0`` = off).
 
     Returns:
         The newly active :class:`CardInfo`.
 
     Raises:
-        CardPaymentError: When the card number is not plausible.
+        CardPaymentError: When the card number is not plausible or the daily
+            limit is invalid.
     """
     digits = "".join(ch for ch in card_number if ch.isdigit())
     if not 13 <= len(digits) <= 19:
         raise CardPaymentError("شماره کارت معتبر نیست (باید ۱۶ رقم باشد).")
+    try:
+        limit = int(daily_limit or 0)
+    except (TypeError, ValueError) as exc:
+        raise CardPaymentError("سقف روزانه باید عدد باشد.") from exc
+    if limit < 0:
+        raise CardPaymentError("سقف روزانه نمی‌تواند منفی باشد.")
     CardInfo.objects.filter(is_active=True).update(is_active=False)
     return CardInfo.objects.create(
         card_number=card_number.strip(),
         card_holder=card_holder.strip(),
         bank_name=bank_name.strip(),
         is_active=True,
+        daily_limit=limit,
         updated_by=str(updated_by),
     )
+
+
+def update_card(*, card_id: int, fields: dict, updated_by: str) -> CardInfo:
+    """Edit an existing card row in place (SuperAdmin panel operation).
+
+    Args:
+        card_id: Target card id.
+        fields: Any of ``card_number``/``card_holder``/``bank_name``/
+            ``daily_limit``/``is_active``.
+        updated_by: Id of the admin making the change.
+
+    Returns:
+        The updated :class:`CardInfo`.
+
+    Raises:
+        CardPaymentError: When the card is missing, a field is unknown or a
+            value is invalid.
+    """
+    allowed = {"card_number", "card_holder", "bank_name", "daily_limit", "is_active"}
+    unknown = set(fields) - allowed
+    if unknown:
+        raise CardPaymentError(f"فیلد غیرمجاز: {', '.join(sorted(unknown))}")
+    card = CardInfo.objects.filter(pk=card_id).first()
+    if card is None:
+        raise CardPaymentError("کارت مورد نظر پیدا نشد.")
+    for key, value in fields.items():
+        if key == "card_number":
+            digits = "".join(ch for ch in str(value) if ch.isdigit())
+            if not 13 <= len(digits) <= 19:
+                raise CardPaymentError("شماره کارت معتبر نیست (باید ۱۶ رقم باشد).")
+            card.card_number = str(value).strip()
+        elif key == "daily_limit":
+            try:
+                limit = int(value)
+            except (TypeError, ValueError) as exc:
+                raise CardPaymentError("سقف روزانه باید عدد باشد.") from exc
+            if limit < 0:
+                raise CardPaymentError("سقف روزانه نمی‌تواند منفی باشد.")
+            card.daily_limit = limit
+        elif key == "is_active":
+            card.is_active = bool(value)
+        else:  # card_holder / bank_name
+            setattr(card, key, str(value or "").strip()[: 128 if key == "card_holder" else 64])
+    card.updated_by = str(updated_by)
+    card.save()
+    return card
 
 
 def create_request(
@@ -123,6 +185,7 @@ def create_request(
     plan,
     amount: int,
     username: str = "",
+    discount_code: str = "",
 ) -> PaymentRequest:
     """Create a pending payment request for a plan.
 
@@ -130,8 +193,10 @@ def create_request(
         user_id: Buyer id.
         platform: Platform name.
         plan: The :class:`subscriptions.Plan` being bought.
-        amount: Amount to charge.
+        amount: Amount to charge (after any discount).
         username: Optional @username for the admin notification.
+        discount_code: Promotion code applied at quote time (consumed when
+            the receipt is approved).
 
     Returns:
         The created :class:`PaymentRequest`.
@@ -142,6 +207,7 @@ def create_request(
         username=username,
         plan=plan,
         amount=int(amount),
+        discount_code=str(discount_code or "")[:50],
     )
 
 
@@ -221,6 +287,16 @@ def approve(request_id: int, *, reviewer: str) -> tuple[PaymentRequest | None, s
         platform=obj.platform,
         source="card",
     )
+    # The coupon is consumed on approval, not at quote time: a rejected or
+    # abandoned receipt must not burn a redemption.
+    code = str(obj.discount_code or "")
+    if code:
+        from apps.billing.services import CouponService
+
+        discount = max(0, int(obj.plan.price) - int(obj.amount))
+        CouponService.consume(
+            code=code, user_id=obj.user_id, platform=obj.platform, amount=discount
+        )
     return obj, "✅ پرداخت تایید شد و اشتراک فعال شد."
 
 

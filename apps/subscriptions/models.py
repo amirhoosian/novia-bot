@@ -21,6 +21,11 @@ class Plan(models.Model):
     is_active = models.BooleanField(default=True)
     is_default = models.BooleanField(default=False)
     sort_order = models.PositiveIntegerField(default=0)
+    #: Daily quotas enforced per subscriber (keys: ``file_max_mb``,
+    #: ``tool_uses_per_day``, ``downloads_per_day``; absent/0 = unlimited).
+    quotas = models.JSONField(default=dict, blank=True)
+    #: Per-plan feature flags (``{feature: bool}``; absent = allowed).
+    features = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

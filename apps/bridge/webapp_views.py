@@ -209,6 +209,20 @@ class WebAppConvertView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        # Plan quota: one slot per attempt, counted only once the size gate
+        # passed so a rejected upload never burns the user's daily budget.
+        from apps.billing.services import QuotaError, QuotaService
+
+        try:
+            QuotaService.consume(
+                user_id=user_id,
+                platform=PLATFORM,
+                scope="tool",
+                action=str(request.data.get("action", ""))[:50],
+            )
+        except QuotaError as exc:
+            return Response({"ok": False, "error": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+
         data = upload.read()
         try:
             result = _run_action(
