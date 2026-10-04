@@ -21,6 +21,9 @@ variable in ``.env``::
     FEATURE_FILE_PV_DELIVERY=true
     FEATURE_AI_GATEWAY=true
     FEATURE_ADMIN_INLINE=true
+    FEATURE_MENU_V2=true
+    FEATURE_USER_DASHBOARDS=true
+    FEATURE_PANEL_LIFECYCLE=true
 
 Disabled blocks in the codebase are tagged with ``# [DISABLED:FEATURE_NAME]``
 (see ``docs/DISABLED_FEATURES.md``). Never delete a disabled block.
@@ -87,6 +90,15 @@ DEFAULT_FLAGS: dict[str, bool] = {
     "AI_GATEWAY": True,  # apps/ai: /api/v1/admin/ai/keys/ + rotated chat calls
     # Native inline glass-button super-admin panel for /admin.
     "ADMIN_INLINE": True,  # inline glass-button super-admin panel for /admin
+    # Role-based persistent reply keyboards: the five-button user menu plus
+    # the owner-only "⚙️ پنل مدیریت ارشد" trigger row.
+    "MENU_V2": True,  # role-based reply keyboards (regular user / admins)
+    # User dashboard screens behind the same reply keys: subscription status +
+    # plan tiers with inline checkout, wallet balance + quick top-up, support.
+    "USER_DASHBOARDS": True,  # user: inline dashboards (plans/wallet/support)
+    # Zero-clutter chat lifecycle: DB-backed last_active_inline_msg_id (FSM),
+    # the universal "❌ بستن" action and parent-menu cleanup on workflow start.
+    "PANEL_LIFECYCLE": True,  # single active panel + close button + cleanup
 }
 
 

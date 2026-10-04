@@ -100,6 +100,7 @@ MENU_ITEMS: tuple[tuple[str, str], ...] = (
 _PENDING: dict[str, str] = {}
 
 _BACK_LABEL = "◀️ بازگشت"
+_CLOSE_LABEL = "❌ بستن"
 
 
 @dataclass
@@ -119,16 +120,33 @@ class _Screen:
     alert: str = ""
 
 
+def _close_row() -> list[tuple[str, str]]:
+    """The ``[❌ بستن] -> adm:close`` button row every panel screen carries.
+
+    Returns:
+        One row (a list of pairs), or an empty list while ``PANEL_LIFECYCLE``
+        is off (the flag-off layout stays byte-identical to the legacy panel).
+    """
+    if not FEATURE_FLAGS["PANEL_LIFECYCLE"]:
+        # [DISABLED:PANEL_LIFECYCLE] no close action without the lifecycle.
+        # Re-enable: FEATURE_PANEL_LIFECYCLE=true
+        return []
+    return [(_CLOSE_LABEL, f"{PANEL_PREFIX}close")]
+
+
 def _with_back(rows: list[list[tuple[str, str]]]) -> list[list[tuple[str, str]]]:
-    """Append the ``[◀️ باзگشت] → adm:home`` row every screen must end with.
+    """Append the ``[◀️ بازگشت] -> adm:home`` row every screen must end with.
 
     Args:
         rows: The screen's own button rows.
 
     Returns:
-        ``rows`` plus the back row.
+        ``rows`` plus the close row (when on) and the back row; back stays
+        last, close sits right before it.
     """
-    return [*rows, [(_BACK_LABEL, f"{PANEL_PREFIX}home")]]
+    close = _close_row()
+    back = [(_BACK_LABEL, f"{PANEL_PREFIX}home")]
+    return [*rows, close, back] if close else [*rows, back]
 
 
 def _with_notice(text: str, note: str) -> str:
@@ -162,9 +180,12 @@ def panel_menu_buttons() -> list[list[tuple[str, str]]]:
     """Return the six-section main menu as glass buttons (one row each).
 
     Returns:
-        Rows of ``(label, callback_data)`` pairs with the exact mission labels.
+        Rows of ``(label, callback_data)`` pairs with the exact mission labels,
+        plus the ``❌ بستن`` row while ``PANEL_LIFECYCLE`` is on.
     """
-    return [[(label, f"{PANEL_PREFIX}{token}")] for label, token in MENU_ITEMS]
+    rows = [[(label, f"{PANEL_PREFIX}{token}")] for label, token in MENU_ITEMS]
+    close = _close_row()
+    return [*rows, close] if close else rows
 
 
 def register() -> None:
@@ -204,17 +225,24 @@ def _answer(platform: str, callback_query_id: str, text: str, *, show_alert: boo
         logger.exception("Could not answer the panel callback query")
 
 
-def _show(platform: str, *, chat_id: str, message_id: str, screen: _Screen) -> None:
+def _show(
+    platform: str, *, chat_id: str, message_id: str, screen: _Screen, user_id: str = ""
+) -> None:
     """Render one screen: edit in place when possible, else send a new message.
+
+    Both branches keep the single-active-panel FSM in sync (a rendered panel
+    is recorded so a later reply-key press or ``❌ بستن`` can remove it).
 
     Args:
         platform: Platform name.
         chat_id: Chat the pressed message belongs to.
         message_id: Id of the pressed message; numeric truthy values edit it.
         screen: The screen to render.
+        user_id: Owner who triggered the render (recorded in the FSM row).
     """
     if not screen.text and not screen.buttons:
         return
+    from apps.bridge.uistate import remember_render
     from apps.platforms.bale import build_inline_markup
 
     markup = build_inline_markup(screen.buttons)
@@ -222,8 +250,13 @@ def _show(platform: str, *, chat_id: str, message_id: str, screen: _Screen) -> N
         connector = _connector(platform)
         if str(message_id).strip().isdigit():
             connector.edit_message_text(chat_id, int(message_id), screen.text, markup)
+            remember_render(platform, chat_id, message_id, markup, user_id=user_id)
         else:
-            connector.send_inline_keyboard(chat_id, screen.text, screen.buttons)
+            result = connector.send_inline_keyboard(chat_id, screen.text, screen.buttons)
+            if isinstance(result, dict):
+                remember_render(
+                    platform, chat_id, result.get("message_id", ""), markup, user_id=user_id
+                )
     except Exception:  # pragma: no cover - network errors are logged, never raised
         logger.exception("Could not render the admin panel screen on %s", platform)
 
@@ -909,13 +942,20 @@ def handle_panel_callback(
     _answer(platform, callback_query_id, "")
 
     token = callback_data[len(PANEL_PREFIX) :] if callback_data.startswith(PANEL_PREFIX) else ""
+    if token == "close":
+        # Universal close: the spinner is cleared, now delete the panel and
+        # forget the FSM row that pointed at it (zero-clutter rule B).
+        from apps.bridge.uistate import close_panel
+
+        close_panel(platform, chat_id, message_id, user_id=user_id)
+        return
     screen = _route(token, platform=platform, user_id=user_id)
     if screen.alert:
         _answer(platform, callback_query_id, screen.alert, show_alert=True)
         return
     if screen.toast:
         _answer(platform, callback_query_id, screen.toast)
-    _show(platform, chat_id=chat_id, message_id=message_id, screen=screen)
+    _show(platform, chat_id=chat_id, message_id=message_id, screen=screen, user_id=user_id)
 
 
 # --- pending prompt store ---------------------------------------------------

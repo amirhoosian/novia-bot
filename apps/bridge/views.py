@@ -178,6 +178,16 @@ class BasePlatformWebhookAPIView(APIView):
                 first_name=str((sender or {}).get("first_name") or ""),
             ):
                 return True
+        # Zero-clutter policy: a reply-keyboard press deletes the inline panel
+        # alive in this chat before the new interface is sent (the id lives in
+        # bridge.UIState, so every gunicorn worker sees it). Runs after the
+        # pending states — they recognise navigation and let labels through.
+        if FEATURE_FLAGS["PANEL_LIFECYCLE"] and text:
+            from apps.bridge.menu import is_reply_key_label
+            from apps.bridge.uistate import retire_active
+
+            if is_reply_key_label(text):
+                retire_active(self.source_platform, chat_id, user_id=user_id)
         # Admin menu reply-keyboard labels are plain text, not commands.
         if FEATURE_FLAGS["ADMIN_PANEL"] and text:
             handler = get_command_handler(self.source_platform)
@@ -447,7 +457,8 @@ class BasePlatformWebhookAPIView(APIView):
         from apps.support import callbacks as _support_callbacks  # noqa: F401
 
         # Importing the nav module registers the nav:/act: handlers (idempotent).
-        # Registers join: — the "I joined, check again" button (idempotent).
+        # Registers user: — the dashboards + the universal ❌ بستن (idempotent).
+        from . import dashboard as _dashboard  # noqa: F401
         from . import join_gate as _join_gate  # noqa: F401
         from . import nav as _nav  # noqa: F401
         from .callbacks import dispatch_callback

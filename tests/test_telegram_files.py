@@ -485,10 +485,14 @@ class TestFileFirstFlow:
             "🔍 OCR",
             "🔙 بازگشت",
             "🏠 منوی اصلی",
+            "❌ بستن",
         ]
         for label, data in _buttons(markup):
             if label in {"🏠 منوی اصلی", "🔙 بازگشت"}:
                 assert data.startswith("nav:")
+                continue
+            if label == "❌ بستن":
+                assert data == "user:close"
                 continue
             # Short database handle, never the (too long) platform file id.
             assert data.startswith("filetool:")
@@ -569,10 +573,16 @@ class TestFileFirstFlow:
         markup = box.keyboard_after(DONE_LINE)
         assert markup is not None, "the finished run offers no follow-up"
         pairs = _buttons(markup)
-        assert [label for label, _ in pairs] == ["🔁 دوباره", "📚 ابزارهای دیگه", "🏠 منو"]
+        assert [label for label, _ in pairs] == [
+            "🔁 دوباره",
+            "📚 ابزارهای دیگه",
+            "🏠 منو",
+            "❌ بستن",
+        ]
         assert pairs[0][1].startswith("filetool:extract:"), "دوباره must re-run the same tool"
         assert pairs[1][1].startswith("filetool:tools:"), "ابزارهای دیگه must reopen the picker"
         assert pairs[2][1] == "nav:home"
+        assert pairs[3][1] == "user:close", "the result screen must close like every panel"
 
     def test_other_tools_button_reopens_the_picker(self, box) -> None:
         """``📚 ابزارهای دیگه`` brings the tool picker back for the same file."""
@@ -623,16 +633,21 @@ class TestCleanFileUX:
         assert markup is not None, "the file-received message has no tool keyboard"
         return dict(_buttons(markup))[label]
 
-    def test_pressing_a_tool_strips_the_keyboard_that_offered_it(self, box) -> None:
-        """The row that offered the tool must not outlive the choice."""
+    def test_pressing_a_tool_retires_the_menu_that_offered_it(self, box) -> None:
+        """The menu that offered the tool must not outlive the choice.
+
+        ``PANEL_LIFECYCLE`` deletes the whole parent message; only the
+        flag-off path strips its buttons in place.
+        """
         _post(_doc_update(1, 1120))
+        before = len(box.deletes)
         box.markup_edits.clear()
 
         response = _post(_callback_update(self._press(box, "📄 استخراج متن"), chat_id=1120))
         assert response.status_code == 200
 
-        assert box.markup_edits, "the receipt kept its buttons after the press"
-        assert box.markup_edits[-1] == {"inline_keyboard": []}
+        assert len(box.deletes) > before, "the receipt kept its buttons after the press"
+        assert not box.markup_edits, "the menu was stripped instead of deleted"
 
     def test_the_tool_prompt_has_no_inline_buttons(self, box) -> None:
         """A prompt that waits for a file must not carry a glass row."""
@@ -670,6 +685,7 @@ class TestCleanFileUX:
             "🔁 دوباره",
             "📚 ابزارهای دیگه",
             "🏠 منو",
+            "❌ بستن",
         ]
 
     def test_redo_rearms_the_tool_when_the_file_expired(self, box) -> None:

@@ -59,3 +59,41 @@ class BridgeTransfer(models.Model):
         self.error_message = message
         self.completed_at = timezone.now()
         self.save(update_fields=["status", "error_message", "completed_at", "updated_at"])
+
+
+class UIState(models.Model):
+    """The single-active-panel FSM context of one chat (``last_active_inline_msg_id``).
+
+    A persistent reply key (or a ``❌ بستن`` close press) has to delete the
+    inline panel that is currently alive in the chat before the new interface
+    is sent — and gunicorn runs several workers, so that id cannot live in a
+    per-process dict. One row per ``(platform, chat_id)`` keeps the id where
+    every worker can see it: in the private chats where the panel lives the
+    chat id **is** the user id, so this is the user's FSM context; in a group
+    the row stays scoped to the group the panel was opened in.
+
+    Attributes:
+        platform: Platform name (``telegram`` / ``bale``).
+        chat_id: Chat holding the panel.
+        user_id: Who opened it (informational; may be empty).
+        last_active_inline_msg_id: Message id of the alive panel, or empty.
+        updated_at: Last write, for diagnostics.
+    """
+
+    platform = models.CharField(max_length=32)
+    chat_id = models.CharField(max_length=64)
+    user_id = models.CharField(max_length=64, blank=True, default="")
+    last_active_inline_msg_id = models.CharField(max_length=32, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "bridge_ui_state"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["platform", "chat_id"], name="uq_bridge_ui_state_platform_chat"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Render ``platform:chat → message`` for logs and the shell."""
+        return f"{self.platform}:{self.chat_id} → {self.last_active_inline_msg_id or '—'}"

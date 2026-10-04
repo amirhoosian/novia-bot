@@ -260,12 +260,12 @@ def handle_support_menu_label(handler, chat_id: str, user_id: str, label: str) -
         handler: Command handler.
         chat_id: Chat to answer in.
         user_id: Caller id.
-        label: The pressed label.
+        label: The pressed label (the legacy key or its ``MENU_V2`` twin).
 
     Returns:
         ``True`` when the label belonged to the support section.
     """
-    if label == "📩 پشتیبانی":
+    if label in {"📩 پشتیبانی", "📩 پشتیبانی و ثبت تیکت"}:
         set_pending(handler.platform_name, user_id, PENDING_MESSAGE)
         handler.send_message(chat_id, ASK_MESSAGE)
         return True

@@ -177,10 +177,9 @@ def test_convert_pdf_to_txt(flow, stub_connector) -> None:
     assert uploads[0].filename == "converted.txt"
     assert PDF_TEXT.decode() in uploads[0].content.decode()
     assert any("✅ انجام شد" in message for message in sent)
-    # The picker is spent: its buttons were stripped from the message.
-    assert any(
-        markup_edit.get("inline_keyboard") == [] for markup_edit in stub_connector.markup_edits
-    )
+    # The picker is spent: PANEL_LIFECYCLE deletes the whole message (the
+    # flag-off path would only strip its buttons in place).
+    assert "1" in stub_connector.deletes, "the picker outlived the choice"
 
 
 def test_convert_pdf_to_docx(flow, stub_connector) -> None:

@@ -292,10 +292,11 @@ class TestSubscriptionCommands:
         return handler, sent
 
     def test_plans_lists_seeded_plans(self) -> None:
+        """The MENU_V2 dashboard lists the seeded tiers with the free one marked."""
         SubscriptionService.seed_default_plans()
         handler, sent = self._handler()
         handler.handle_plans("1", "2")
-        assert "پلن‌های موجود" in sent[0]
+        assert "خرید اشتراک" in sent[0]
         assert "رایگان" in sent[0]
 
     def test_plans_when_empty(self) -> None:

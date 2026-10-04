@@ -52,7 +52,8 @@ SECTION_DISABLED = "بخش غیرفعال است."
 BACK_LABEL = "◀️ بازگشت"
 CHANNEL_ID = "-100123456789"
 
-#: The six menu entries in the exact order the panel ships them.
+#: The menu entries in the exact order the panel ships them (plus the
+#: universal close row while PANEL_LIFECYCLE is on).
 MENU: list[tuple[str, str]] = [
     ("📊 آمار و گزارشات مالی", "adm:stats"),
     ("💳 مدیریت درگاه‌ها و کارت‌ها", "adm:gateway"),
@@ -60,6 +61,7 @@ MENU: list[tuple[str, str]] = [
     ("👥 مدیریت کاربران و CRM", "adm:crm"),
     ("🩺 سلامت سیستم و خطاها", "adm:health"),
     ("📢 تنظیمات کانال لاگ", "adm:logs"),
+    ("❌ بستن", "adm:close"),
 ]
 
 

@@ -11,6 +11,7 @@ import logging
 
 from . import keyboards as K
 from .callbacks import register_callback
+from .uistate import remember_render, retire_message
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +135,7 @@ def _render(
     text: str,
     markup: dict,
     message_id: str,
+    user_id: str = "",
 ) -> None:
     """Show a screen, editing in place when possible.
 
@@ -143,15 +145,20 @@ def _render(
         text: Screen text.
         markup: The screen keyboard.
         message_id: Id of the message being navigated, when known.
+        user_id: Who triggered the render (recorded in the FSM row).
     """
     connector = _connector(platform)
     if message_id and message_id.isdigit():
         try:
             connector.edit_message_text(chat_id, int(message_id), text, markup)
+            # The edited message *is* the panel now — keep the FSM in sync.
+            remember_render(platform, chat_id, message_id, markup, user_id=user_id)
             return
         except Exception:
             logger.info("editMessageText failed, sending a new message instead")
-    connector.send_message_with_markup(chat_id, text, markup)
+    result = connector.send_message_with_markup(chat_id, text, markup)
+    if isinstance(result, dict):
+        remember_render(platform, chat_id, result.get("message_id", ""), markup, user_id=user_id)
 
 
 def show_screen(
@@ -162,6 +169,7 @@ def show_screen(
     text: str | None = None,
     markup: dict | None = None,
     message_id: str = "",
+    user_id: str = "",
 ) -> None:
     """Render a screen to the user (used by commands and by navigation).
 
@@ -172,6 +180,7 @@ def show_screen(
         text: Optional override for the screen text.
         markup: Optional override for the keyboard.
         message_id: Message to edit in place; empty sends a new message.
+        user_id: Who triggered the render (recorded in the FSM row).
     """
     _render(
         platform=platform,
@@ -179,6 +188,7 @@ def show_screen(
         text=text or screen_text(screen),
         markup=markup if markup is not None else K.keyboard_for(screen) or K.main_menu_ikb(),
         message_id=message_id,
+        user_id=user_id,
     )
 
 
@@ -271,7 +281,7 @@ def _run_screen_command(
     handler = get_command_handler(platform)
     if handler is None:  # pragma: no cover - platform always registered in v1
         return False
-    clear_inline_buttons(platform, target, message_id)
+    retire_message(platform, target, message_id)
     try:
         handler.handle_command(target, user_id, command)
     except Exception:  # pragma: no cover - never break the webhook
@@ -291,9 +301,9 @@ def handle_act_callback(
 ) -> None:
     """Handle a pressed action button by running the matching command.
 
-    The keyboard of the pressed message is removed first: the button starts a
-    new state, and a keyboard left behind would offer actions the chat has
-    already moved past.
+    The pressed menu is retired first — deleted under ``PANEL_LIFECYCLE``,
+    its buttons stripped otherwise: the button starts a new state, and a
+    menu left behind would offer actions the chat has already moved past.
 
     Args:
         platform: Platform name.
@@ -331,7 +341,9 @@ def handle_act_callback(
     if command is None:
         handler.send_message(target, "این دکمه هنوز فعال نشده است.")
         return
-    clear_inline_buttons(platform, target, message_id)
+    # Zero-clutter rule: the menu that offered the workflow must not survive
+    # it — delete the parent (legacy behaviour: strip its buttons).
+    retire_message(platform, target, message_id)
     try:
         handler.handle_command(target, user_id, command)
     except Exception:  # pragma: no cover

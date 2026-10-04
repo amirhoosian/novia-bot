@@ -86,7 +86,11 @@ def test_start_menu_has_all_sections(outbox) -> None:
 
 
 def test_plans_keyboard_offers_one_buy_button_per_plan(outbox) -> None:
-    """/plans renders a clickable buy button for every active plan."""
+    """/plans renders a clickable buy button for every active plan.
+
+    The MENU_V2 dashboard prices each tier inline, so the buttons carry the
+    ``user:plan:`` callback (the legacy ``act:buy:`` row is the flag-off path).
+    """
     from apps.subscriptions.models import Plan
 
     Plan.objects.create(code="pro", title="حرفه‌ای", price=50_000, duration_days=30)
@@ -94,8 +98,8 @@ def test_plans_keyboard_offers_one_buy_button_per_plan(outbox) -> None:
 
     post(text_update("/plans"))
     buttons = [b for row in outbox.markups[-1]["inline_keyboard"] for b in row]
-    buys = [b for b in buttons if b.get("callback_data", "").startswith("act:buy:")]
-    assert {b["callback_data"] for b in buys} == {"act:buy:pro", "act:buy:free"}
+    buys = [b for b in buttons if b.get("callback_data", "").startswith(("user:plan:", "act:buy:"))]
+    assert {b["callback_data"] for b in buys} == {"user:plan:pro", "user:plan:free"}
 
 
 def test_nav_press_edits_message_in_place(outbox) -> None:

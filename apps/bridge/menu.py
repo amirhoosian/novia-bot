@@ -22,9 +22,12 @@ logger = logging.getLogger(__name__)
 
 #: Hard-keyboard label → the screen it opens (labels handled by a command or
 #: by the support app are listed here too, so nothing is silently dropped).
+#: Carries both the ``MENU_V2`` rows and the legacy labels: a client whose
+#: keyboard predates the rollout must keep navigating.
 SCREEN_LABELS: dict[str, str] = {
     "📚 خدمات دانشجویی": kb.HOME,
     "🤖 هوش مصنوعی": kb.AI,
+    "🤖 ابزارهای هوش مصنوعی": kb.AI,
     "ℹ️ راهنما": kb.HELP,
 }
 
@@ -39,13 +42,15 @@ def _account_text(handler: CommandHandler, user_id: str) -> str:
     Returns:
         The Persian card text.
     """
+    plans_key = "📦 خرید اشتراک و پلن‌ها" if FEATURE_FLAGS["MENU_V2"] else "💎 اشتراک من"
+    wallet_key = "💳 کیف پول من" if FEATURE_FLAGS["MENU_V2"] else "💰 کیف پول"
     return (
         "👤 حساب کاربری\n"
         "━━━━━━━━━━━━━━━━━\n"
         f"🆔 شناسه شما: {user_id}\n"
         f"📱 پلتفرم: {handler.platform_name}\n\n"
-        "برای دیدن وضعیت اشتراک: «💎 اشتراک من»\n"
-        "برای موجودی و شارژ: «💰 کیف پول»\n"
+        f"برای دیدن وضعیت اشتراک: «{plans_key}»\n"
+        f"برای موجودی و شارژ: «{wallet_key}»\n"
         "(دکمه‌های پایین صفحه)"
     )
 
@@ -76,14 +81,25 @@ def handle_main_menu_text(handler: CommandHandler, chat_id: str, user_id: str, t
     if label == "💎 اشتراک من":
         handler.handle_my_subscription(chat_id, user_id)
         return True
-    if label == "💰 کیف پول":
+    if label in {"💰 کیف پول", "💳 کیف پول من"}:
         handler.handle_wallet(chat_id, user_id)
+        return True
+    if label == "📦 خرید اشتراک و پلن‌ها":
+        # The plans dashboard: subscription status + the buyable tiers.
+        handler.handle_plans(chat_id, user_id)
+        return True
+    if label == kb.ADMIN_TRIGGER_LABEL:
+        # Dynamic RBAC: the row only exists on an admin's keyboard, and the
+        # command itself denies anyone who is not an admin anyway.
+        from apps.adminpanel.commands import handle_admin
+
+        handle_admin(handler, chat_id, user_id, "/admin")
         return True
     if label == "👤 حساب کاربری":
         handler.send_screen(chat_id, _account_text(handler, user_id), kb.HOME)
         return True
 
-    if label in {"📩 پشتیبانی", "📋 تیکت‌های من"}:
+    if label in {"📩 پشتیبانی", "📩 پشتیبانی و ثبت تیکت", "📋 تیکت‌های من"}:
         if not FEATURE_FLAGS["SUPPORT"]:
             handler.send_message(chat_id, "🚧 بخش پشتیبانی هنوز فعال نیست.")
             return True
@@ -106,8 +122,30 @@ def is_main_menu_label(text: str) -> bool:
     return (text or "").strip() in set(kb.menu_labels())
 
 
+def is_reply_key_label(text: str) -> bool:
+    """Whether ``text`` was a press of *any* hard (reply) keyboard.
+
+    Covers the main menu (``MENU_V2`` + legacy rows + the admin trigger) and
+    the legacy admin reply keyboard. Every such press is navigation: it must
+    retire the inline panel alive in the chat (zero-clutter rule) and never
+    be treated as a typed message.
+
+    Args:
+        text: Raw message text.
+
+    Returns:
+        ``True`` for a reply-keyboard label.
+    """
+    if is_main_menu_label(text):
+        return True
+    from apps.adminpanel.keyboards import permission_keys_from_labels
+
+    return bool(permission_keys_from_labels([(text or "").strip()]))
+
+
 __all__ = [
     "SCREEN_LABELS",
     "handle_main_menu_text",
     "is_main_menu_label",
+    "is_reply_key_label",
 ]

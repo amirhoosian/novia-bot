@@ -25,7 +25,7 @@ import logging
 
 from apps.bridge import keyboards as kb
 from apps.bridge.callbacks import register_callback
-from apps.bridge.nav import clear_inline_buttons
+from apps.bridge.uistate import retire_message
 
 from .models import FileAction
 
@@ -136,8 +136,9 @@ def handle_filetool_callback(
         return
 
     # A tool was chosen: the buttons that offered it are history now, and a
-    # second press must not bring them back over whatever comes next.
-    clear_inline_buttons(platform, target, message_id)
+    # second press must not bring them back over whatever comes next — the
+    # whole parent menu goes (legacy: its buttons are stripped).
+    retire_message(platform, target, message_id)
 
     if stored is None:
         from .commands import PendingActionStore, _ask, _file_hint
@@ -170,7 +171,7 @@ def handle_convert_callback(
 ) -> None:
     """Run ``/convert`` with the target format the user pressed.
 
-    The picker itself is cleared first (its buttons are spent), then the file
+    The picker itself is retired first (its buttons are spent), then the file
     it pointed at is loaded from the parked copy — no second download — and
     the conversion runs with the pressed target.
 
@@ -180,7 +181,7 @@ def handle_convert_callback(
         callback_query_id: Id used to acknowledge the press.
         user_id: User who pressed the button.
         chat_id: Chat the button belongs to.
-        message_id: Message carrying the button, stripped before the run.
+        message_id: Message carrying the button, retired before the run.
     """
     from config.feature_flags import FEATURE_FLAGS
 
@@ -196,7 +197,7 @@ def handle_convert_callback(
 
     payload = callback_data[len(CONVERT_PREFIX) :]
     wanted, _, ref = payload.partition(":")
-    clear_inline_buttons(platform, target, message_id)
+    retire_message(platform, target, message_id)
     stored = _resolve(platform, user_id, ref) if wanted in CONVERTIBLE_TARGETS else None
 
     from .commands import PendingActionStore, _ask, _file_hint

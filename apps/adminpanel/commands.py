@@ -75,10 +75,24 @@ def handle_admin(handler: CommandHandler, chat_id: str, user_id: str, _cmd: str)
 
         from . import panel
 
+        buttons = panel.panel_menu_buttons()
         try:
-            get_connector(handler.platform_name).send_inline_keyboard(
-                chat_id, panel.panel_text(), panel.panel_menu_buttons()
+            result = get_connector(handler.platform_name).send_inline_keyboard(
+                chat_id, panel.panel_text(), buttons
             )
+            # Record the panel in the single-active-panel FSM (flag-aware),
+            # so the reply keys and ❌ بستن can remove it later.
+            if isinstance(result, dict):
+                from apps.bridge.uistate import remember_render
+                from apps.platforms.bale import build_inline_markup
+
+                remember_render(
+                    handler.platform_name,
+                    chat_id,
+                    result.get("message_id", ""),
+                    build_inline_markup(buttons),
+                    user_id=str(user_id),
+                )
             return
         except Exception:  # pragma: no cover - network errors must not swallow the command
             logger.exception("Could not send the inline admin panel; using the legacy menu")

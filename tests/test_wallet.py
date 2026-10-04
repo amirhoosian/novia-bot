@@ -124,10 +124,11 @@ class TestWalletCommands:
         return handler, sent
 
     def test_wallet_shows_balance(self) -> None:
+        """The MENU_V2 wallet dashboard leads with the balance."""
         WalletService.deposit(user_id="77", amount=25000)
         handler, sent = self._handler()
         handler.handle_wallet("1", "77")
-        assert "کیف پول شما" in sent[0]
+        assert "کیف پول" in sent[0]
         assert "25,000" in sent[0]
 
     def test_history_empty(self) -> None:

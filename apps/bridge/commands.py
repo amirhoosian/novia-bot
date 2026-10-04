@@ -13,6 +13,10 @@ from . import keyboards as kb
 
 logger = logging.getLogger(__name__)
 
+#: Transient status shown while the AI works (rule: removed the moment the
+#: answer lands, so the chat keeps no lingering "processing" line).
+AI_STATUS_TEXT = "⏳ در حال پردازش با هوش مصنوعی..."
+
 
 class CommandHandler(ABC):
     """Base class for platform-specific command handlers."""
@@ -85,6 +89,54 @@ class CommandHandler(ABC):
         except Exception:  # pragma: no cover - the glass menu below still lands
             logger.debug("Could not attach the reply keyboard", exc_info=True)
 
+    def ai_status_start(self, chat_id: str) -> str:
+        """Show the transient "AI is working" status message.
+
+        Part of the zero-clutter lifecycle: a multi-step AI task shows the
+        status while it works and :meth:`ai_status_end` removes it as soon as
+        the answer is out — never a leftover processing line, never a bare
+        spinner.
+
+        Args:
+            chat_id: Chat the task runs in.
+
+        Returns:
+            The status message id to pass to :meth:`ai_status_end`, or ``""``
+            when the status could not be sent (never raises).
+        """
+        if not FEATURE_FLAGS["PANEL_LIFECYCLE"]:
+            # [DISABLED:PANEL_LIFECYCLE] answers go out without a status line.
+            # Re-enable: FEATURE_PANEL_LIFECYCLE=true
+            return ""
+        try:
+            from apps.platforms.registry import get_connector
+
+            connector = get_connector(self.platform_name)
+            send_with_id = getattr(connector, "send_message_with_id", None)
+            if send_with_id is None:  # pragma: no cover - connector without the extra
+                return ""
+            return str(send_with_id(str(chat_id), AI_STATUS_TEXT) or "")
+        except Exception:  # pragma: no cover - a missing status is cosmetic
+            logger.debug("Could not send the AI processing status", exc_info=True)
+            return ""
+
+    def ai_status_end(self, chat_id: str, message_id: str) -> None:
+        """Remove the transient status message (idempotent, never raises).
+
+        Args:
+            chat_id: Chat the status was sent to.
+            message_id: Id returned by :meth:`ai_status_start`.
+        """
+        mid = str(message_id or "").strip()
+        if not mid.lstrip("-").isdigit():
+            return
+        try:
+            from apps.platforms.registry import get_connector
+
+            get_connector(self.platform_name).delete_message(str(chat_id), int(mid))
+        except Exception:  # pragma: no cover - a leftover status is cosmetic
+            logger.debug("Could not remove the AI processing status", exc_info=True)
+
     def handle_start(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /start command.
 
@@ -111,7 +163,11 @@ class CommandHandler(ABC):
             )
         welcome_msg = self.get_welcome_message(user_id)
         self.send_screen(chat_id, welcome_msg, kb.HOME)
-        self.send_keyboard(chat_id, kb.MENU_INTRO, kb.MENU_KEYBOARD)
+        # Role-based keyboard: admins get the extra ⚙️ trigger row (dynamic
+        # RBAC — a regular user's keyboard never mentions the admin panel).
+        self.send_keyboard(
+            chat_id, kb.menu_intro(), kb.menu_keyboard_for(user_id, self.platform_name)
+        )
 
     def handle_help(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /help command."""
@@ -354,7 +410,15 @@ class CommandHandler(ABC):
             self.send_message(chat_id, f"⚠️ ارسال دکمه اپلیکیشن ممکن نشد: {exc}")
 
     def handle_plans(self, chat_id: str, user_id: str, _command: str = "") -> None:
-        """Handle /plans — list available subscription plans."""
+        """Handle /plans — the plans dashboard (status + tiers + checkout)."""
+        if FEATURE_FLAGS["USER_DASHBOARDS"]:
+            from .dashboard import show_plans
+
+            show_plans(self, chat_id, user_id)
+            return
+        # [DISABLED:USER_DASHBOARDS] the legacy flat plan list with act:buy:
+        # buttons (no status header, no inline balance check).
+        # Re-enable: FEATURE_USER_DASHBOARDS=true
         from apps.subscriptions.services import SubscriptionService
 
         plans = SubscriptionService.active_plans()
@@ -427,7 +491,14 @@ class CommandHandler(ABC):
             self.send_screen(chat_id, "ℹ️ اشتراک فعالی برای لغو پیدا نشد.", kb.SUBS)
 
     def handle_wallet(self, chat_id: str, user_id: str, _command: str = "") -> None:
-        """Handle /wallet — show the user's wallet balance."""
+        """Handle /wallet — the wallet dashboard (balance + history + top-up)."""
+        if FEATURE_FLAGS["USER_DASHBOARDS"]:
+            from .dashboard import show_wallet
+
+            show_wallet(self, chat_id, user_id)
+            return
+        # [DISABLED:USER_DASHBOARDS] the legacy one-card wallet text.
+        # Re-enable: FEATURE_USER_DASHBOARDS=true
         from apps.wallet.services import WalletService
 
         wallet = WalletService.get_wallet(user_id=user_id, platform=self.platform_name)
@@ -709,9 +780,14 @@ class BaleCommandHandler(CommandHandler):
         # Extract the question from the command
         parts = command.split(maxsplit=1)
         if len(parts) < 2:
+            # Multi-step flow: arm the state, the next plain message is the
+            # question (see handle_pending_text).
+            from apps.files.commands import PendingActionStore
+
+            PendingActionStore.set(self.platform_name, user_id, "ask")
             self.send_screen(
                 chat_id,
-                "❌ لطفاً سوال خود را بعد از /ask بنویسید.\nمثال: /ask پایتون چیه؟",
+                "✍️ لطفاً سوال خود را در پیام بعدی بنویسید:\nمثال: پایتون چیه؟",
                 kb.AI,
             )
             return
@@ -750,32 +826,38 @@ class BaleCommandHandler(CommandHandler):
             messages.append(AIMessage(role=msg.role, content=msg.content))
 
         # Call AI through the multi-key gateway (LRU pick + 429 failover;
-        # falls back to the env key while no keys are stored).
+        # falls back to the env key while no keys are stored). The status line
+        # covers the whole wait and is removed in ``finally`` — error paths
+        # must not leave it behind either.
         from apps.ai.services import chat as gateway_chat
 
+        status_id = self.ai_status_start(chat_id)
         try:
-            response = gateway_chat(messages)
-            answer = response.content
-        except AIServiceError as exc:
-            logger.error(f"AI service error: {exc}")
-            self.send_message(chat_id, f"❌ خطا در ارتباط با هوش مصنوعی: {exc}")
-            return
+            try:
+                response = gateway_chat(messages)
+                answer = response.content
+            except AIServiceError as exc:
+                logger.error(f"AI service error: {exc}")
+                self.send_message(chat_id, f"❌ خطا در ارتباط با هوش مصنوعی: {exc}")
+                return
 
-        # Save assistant response
-        ChatService.append(
-            platform=self.platform_name,
-            platform_user_id=user_id,
-            role="assistant",
-            content=answer,
-        )
+            # Save assistant response
+            ChatService.append(
+                platform=self.platform_name,
+                platform_user_id=user_id,
+                role="assistant",
+                content=answer,
+            )
 
-        # Send answer (split if too long for Bale); the first chunk carries the
-        # "reset / back home" glass buttons so the conversation stays navigable.
-        max_len = 4000
-        chunks = [answer[i : i + max_len] for i in range(0, len(answer), max_len)] or [""]
-        self.send_screen(chat_id, chunks[0], kb.AI, markup=kb.ai_answer_ikb())
-        for chunk in chunks[1:]:
-            self.send_message(chat_id, chunk)
+            # Send answer (split if too long for Bale); the first chunk carries the
+            # "reset / back home" glass buttons so the conversation stays navigable.
+            max_len = 4000
+            chunks = [answer[i : i + max_len] for i in range(0, len(answer), max_len)] or [""]
+            self.send_screen(chat_id, chunks[0], kb.AI, markup=kb.ai_answer_ikb())
+            for chunk in chunks[1:]:
+                self.send_message(chat_id, chunk)
+        finally:
+            self.ai_status_end(chat_id, status_id)
 
     @feature_ready(["AI_API_KEY"], "سرویس هوش مصنوعی")
     def handle_summarize(self, chat_id: str, user_id: str, command: str) -> None:
@@ -801,21 +883,25 @@ class BaleCommandHandler(CommandHandler):
             )
             return
 
+        status_id = self.ai_status_start(chat_id)
         try:
-            result = summarize(text, style)
-        except AICommandError as exc:
-            self.send_message(chat_id, f"❌ {exc}")
-            return
+            try:
+                result = summarize(text, style)
+            except AICommandError as exc:
+                self.send_message(chat_id, f"❌ {exc}")
+                return
 
-        ChatService.append(
-            platform=self.platform_name,
-            platform_user_id=user_id,
-            role="user",
-            content=f"[summarize:{style}] {text[:500]}",
-        )
-        self.send_screen(chat_id, f"📝 خلاصه:\n\n{result}", kb.AI, markup=kb.ai_answer_ikb())
-        for chunk in split_for_send(result)[1:]:
-            self.send_message(chat_id, chunk)
+            ChatService.append(
+                platform=self.platform_name,
+                platform_user_id=user_id,
+                role="user",
+                content=f"[summarize:{style}] {text[:500]}",
+            )
+            self.send_screen(chat_id, f"📝 خلاصه:\n\n{result}", kb.AI, markup=kb.ai_answer_ikb())
+            for chunk in split_for_send(result)[1:]:
+                self.send_message(chat_id, chunk)
+        finally:
+            self.ai_status_end(chat_id, status_id)
 
     @feature_ready(["AI_API_KEY"], "سرویس هوش مصنوعی")
     def handle_translate(self, chat_id: str, user_id: str, command: str) -> None:
@@ -834,17 +920,21 @@ class BaleCommandHandler(CommandHandler):
             )
             return
         target, text = parts[1], parts[2].strip()
+        status_id = self.ai_status_start(chat_id)
         try:
-            result = translate(text, target)
-        except AICommandError as exc:
-            self.send_message(chat_id, f"❌ {exc}")
-            return
-        self.send_screen(chat_id, f"🌐 ترجمه:\n\n{result}", kb.AI, markup=kb.ai_answer_ikb())
-        for chunk in split_for_send(result)[1:]:
-            self.send_message(chat_id, chunk)
+            try:
+                result = translate(text, target)
+            except AICommandError as exc:
+                self.send_message(chat_id, f"❌ {exc}")
+                return
+            self.send_screen(chat_id, f"🌐 ترجمه:\n\n{result}", kb.AI, markup=kb.ai_answer_ikb())
+            for chunk in split_for_send(result)[1:]:
+                self.send_message(chat_id, chunk)
+        finally:
+            self.ai_status_end(chat_id, status_id)
 
     def handle_pending_text(self, chat_id: str, user_id: str, text: str) -> bool:
-        """Run a pending AI text command (``/summarize`` then a message).
+        """Run a pending AI text command (``/summarize`` or ``/ask`` then a message).
 
         Args:
             chat_id: Chat id.
@@ -857,11 +947,18 @@ class BaleCommandHandler(CommandHandler):
         from apps.files.commands import PendingActionStore
 
         pending = PendingActionStore.get(self.platform_name, user_id)
-        if pending is None or pending[0] != "summarize":
+        if pending is None:
             return False
-        PendingActionStore.pop(self.platform_name, user_id)
-        self.handle_summarize(chat_id, user_id, f"/summarize {text}")
-        return True
+        action = pending[0]
+        if action == "summarize":
+            PendingActionStore.pop(self.platform_name, user_id)
+            self.handle_summarize(chat_id, user_id, f"/summarize {text}")
+            return True
+        if action == "ask":
+            PendingActionStore.pop(self.platform_name, user_id)
+            self.handle_ask(chat_id, user_id, f"/ask {text}")
+            return True
+        return False
 
     def handle_reset(self, chat_id: str, user_id: str, _command: str = "") -> None:
         """Handle /reset command."""
