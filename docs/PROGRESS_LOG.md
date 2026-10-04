@@ -629,3 +629,62 @@
   failure degradation, the approval card lifecycle with idempotent re-presses
   and the exact denial string, every event hook, and the error record,
   middleware, signal, report and `/health_errors` paths).
+
+- 2026-10-04 | Skills expansion, WebApp→PV file delivery, AI multi-key gateway & inline super-admin panel
+
+  1. **Agent skills (mission §1).** The harness ships no `retriever:expand_skills`
+     tool, so discovery ran through the built-in `find-skills` skill and
+     `npx skills find`, which installed two user-level skills —
+     `telegram-bot-builder` (webhook/inline-keyboard/media/429 patterns) and
+     `telegram-webapps` (Mini App initData chain, navigation, UI) — both loaded
+     into context **before any code was written**. Recorded in
+     `docs/AGENT_SKILLS.md` §10; installs live in `~/.agents/skills`, not the repo.
+  2. **Log-channel enablement repair.** The owner's forward now writes
+     `{"channel_id": …, "enabled": True}` in a single step, so
+     `ENABLE_CHANNEL_LOGS` flips on automatically (the DB section beats the env
+     var) and the confirmation reads "✅ کانال لاگ ثبت و فعال شد". The `#/admin`
+     card exposes an explicit switch labelled «ارسال گزارشات به کانال
+     (ENABLE_CHANNEL_LOGS)» beside the channel-id input, with a hint that dispatch
+     starts immediately after save (audit `detail.enabled` recorded).
+  3. **File tools → Telegram PV (flag `FEATURE_FILE_PV_DELIVERY`).**
+     `WebAppConvertView` no longer streams an HTTP attachment: binary results are
+     pushed into the user's private chat through the connector's `sendDocument`
+     port (tool summary as caption) and the browser renders the exact
+     «فایل پردازش‌شده به پی‌وی تلگرام شما ارسال شد 📥» — no raw download links.
+     A failed send answers a clean `502` with a Persian retry message; the
+     flag-off branch keeps the legacy attachment, tagged
+     `[DISABLED:FILE_PV_DELIVERY]`. The native bot path was already PV-native
+     (`_send_binary → upload_file`), so both surfaces now deliver the same way.
+  4. **AI gateway (`apps/ai`, flag `FEATURE_AI_GATEWAY`).** `AIKey` rows
+     (provider, masked key, model, `rate_limited_until`, `last_used_at`,
+     `fail_count`) feed an LRU failover router: a 429/quota answer cools that key
+     for 60 s and the next key answers seamlessly; a dead credential is skipped
+     without cooldown and nothing ever auto-deactivates — the admin owns `active`.
+     Zero rows falls back to the env `AI_API_KEY`; the flag-off branch is a
+     pass-through to legacy `AIService()`. `/ask`, `/summarize`, `/translate` and
+     the Mini App ask all route through it, and the gateway never touches
+     `ChatService` — conversation context is keyed by user, not by key, so
+     rotating keys cannot wipe a thread. CRUD lives in
+     `/api/v1/admin/ai/keys[/update]/` (owner-only, mandatory reason, audit
+     `ai_key_*`, masked responses only) plus a `🤖 کلیدهای AI` card in `#/admin`.
+  5. **Native inline super-admin panel (flag `FEATURE_ADMIN_INLINE`).** `/admin`
+     now answers the owner with six glass buttons — 📊 آمار و گزارشات مالی
+     (revenue, ARPU, conversions), 💳 مدیریت درگاه‌ها و کارت‌ها (زرین‌پال/آیدی‌پی/قطع
+     + کارت به کارت), 🤖 مدیریت کلیدهای AI (masked list, toggle/delete/add via
+     prompt), 👥 مدیریت کاربران و CRM (search prompt, ±۵۰٬۰۰۰ شارژ, هدیه ۷ روز),
+     🩺 سلامت سیستم و خطاها (`format_health_report` + `[🧹 پاک‌سازی لاگ‌ها]`),
+     📢 تنظیمات کانال لاگ (toggle + set-id prompt) — navigation edits the message
+     in place and every screen ends with `[◀️ بازگشت]`. Every `adm:` press is
+     owner-only (`rbac.DENIED` with `show_alert=True` *before* any routing) and
+     every mutation lands in the audit log with a fixed Persian reason; sub-admins
+     and flag-off runs keep the byte-identical legacy reply keyboard (two legacy
+     tests now pin `ADMIN_INLINE=False`). The three prompts (AI key / user id /
+     channel id) are consumed by an owner-only hook in `_handle_webhook_text`.
+
+  Gates: `black`, `isort`, `ruff` clean; `mypy apps config` 47 errors (baseline
+  46, cap 48); `makemigrations --check` clean (1 new migration
+  `ai/0001_initial`); **1096 passed, 1 skipped** (baseline 1056 — 40 new tests:
+  16 gateway/CRUD + context-preservation, 22 panel RBAC/sections/prompts, 2
+  WebApp PV-delivery). A pre-existing flake was fixed on the way: the image→PDF
+  parity test now normalises the second-granularity `/CreationDate` both renders
+  stamp, so a second-boundary race can no longer fail the suite.
