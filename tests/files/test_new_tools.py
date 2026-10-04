@@ -8,6 +8,7 @@ reading it back, not by trusting the summary line.
 from __future__ import annotations
 
 import io
+import re
 
 import pytest
 
@@ -152,9 +153,25 @@ def test_all_new_tools_work() -> None:
         assert result.summary.strip(), "a tool returned without a summary"
 
 
+def _pdf_body(data: bytes | None) -> bytes:
+    """Blank out the volatile PDF timestamps before comparing two renderings.
+
+    ``image_to_pdf`` stamps ``/CreationDate`` and ``/ModDate`` with the
+    current second, so two otherwise identical renders made across a second
+    boundary differ in exactly those two places.
+
+    Args:
+        data: Raw PDF bytes (``None`` counts as empty).
+
+    Returns:
+        The same bytes with both date values normalised.
+    """
+    return re.sub(rb"/(CreationDate|ModDate) \(D:\d{14}Z\)", rb"/\1 (D:0)", data or b"")
+
+
 def test_image_to_pdf_helper_matches_the_command() -> None:
     """``/convert`` to PDF goes through the same helper as ``img2pdf``."""
     converted = run_file_action("convert", dim_photo(), "pic.png", "pdf")
     direct = image_to_pdf(dim_photo(), "pic.png")
-    assert converted.data == direct.data, "the two image→PDF paths disagree"
+    assert _pdf_body(converted.data) == _pdf_body(direct.data), "the two image→PDF paths disagree"
     assert converted.filename == direct.filename
