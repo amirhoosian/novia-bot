@@ -80,6 +80,9 @@ SUBSCRIPTION_ENABLED=   # true
 FEATURE_AI_GATEWAY=true         # چرخش خودکار کلیدهای AI (apps/ai) — بدون کلید دیتابیس از AI_API_KEY
 FEATURE_FILE_PV_DELIVERY=true   # تحویل فایل خروجی وب‌اپ در پی‌وی تلگرام (بدون لینک دانلود خام)
 FEATURE_ADMIN_INLINE=true       # پنل اینلاین دکمه‌ای /admin برای مدیر اصلی
+FEATURE_MENU_V2=true            # کیبورد نقش‌محور منوی اصلی: ۵ دکمه کاربر + ردیف ⚙️ برای ادمین
+FEATURE_USER_DASHBOARDS=true    # داشبوردهای کاربر: 💳 کیف پول، 📦 پلن‌ها و تسویه، 📩 پشتیبانی
+FEATURE_PANEL_LIFECYCLE=true    # پنل واحد: ثبت آخرین پیام اینلاین، ❌ بستن، حذف منوی والد
 ```
 
 توکن آزمایشی سندباکس: `WALLET-TEST-1111111111111111` (بدون جابه‌جایی پول واقعی).

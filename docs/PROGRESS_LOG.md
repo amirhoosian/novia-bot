@@ -688,3 +688,52 @@
   WebApp PV-delivery). A pre-existing flake was fixed on the way: the image→PDF
   parity test now normalises the second-granularity `/CreationDate` both renders
   stamp, so a second-boundary race can no longer fail the suite.
+
+- 2026-10-04 | MENU_V2 role keyboards, user dashboards & single-panel lifecycle
+
+  1. **Role-based reply keyboard (flag `FEATURE_MENU_V2`).** `/start` now sends
+     the five product keys — 🤖 ابزارهای هوش مصنوعی / 💳 کیف پول من / 📦 خرید
+     اشتراک و پلن‌ها / 📩 پشتیبانی و ثبت تیکت / 👤 حساب کاربری — plus a sixth
+     `⚙️ پنل مدیریت ارشد` row only for admins (dynamic RBAC through
+     `AdminService.is_admin`: main admin or active sub-admin record).
+     `menu_keyboard_for` / `menu_intro` pick the layout and text, `menu.py`
+     routes every label of **both** keyboard generations so a stale keyboard
+     keeps navigating, and the new `is_reply_key_label` (menu labels ∪
+     permission-key labels) feeds the retire branch of the text router. Regular
+     users never see admin content; ⚙️ always routes to
+     `apps.adminpanel.commands.handle_admin` (owner → glass panel, sub-admin →
+     the legacy menu).
+  2. **User dashboards (flag `FEATURE_USER_DASHBOARDS`, new
+     `apps/bridge/dashboard.py`).** 💳 renders balance, the latest transactions
+     and quick top-up amounts (100k/200k/500k ریال); 📦 renders subscription
+     status, wallet balance and one `user:plan:<code>` button per tier with a
+     balance pre-check — enough balance offers «💳 پرداخت از کیف پول» (+ کارت به
+     کارت), a short balance offers «⬆️ شارژ کیف پول و خرید» first, a free tier
+     offers «✅ فعال‌سازی رایگان». `user:buy:` withdraws and activates inside one
+     `transaction.atomic()` (a `WalletError` rolls back — refund-by-rollback),
+     the sales gate mirrors `/subscribe`, and 📩 retires the parent menu before
+     opening the clean ticket prompt. Flag-off keeps the legacy
+     `handle_wallet` / `handle_plans` bodies tagged
+     `[DISABLED:USER_DASHBOARDS]`.
+  3. **Single-active-panel lifecycle (flag `FEATURE_PANEL_LIFECYCLE`,
+     `apps/bridge/uistate.py` + `UIState`, migration `bridge/0004_uistate`).**
+     Rule A — a reply-key press deletes `last_active_inline_msg_id` before the
+     new screen goes out (retire-on-label branch in `_handle_webhook_text`).
+     Rule B — every inline screen ends with `❌ بستن` (`with_close()` in all 14
+     screen builders plus the panel's own row): `user:close` / `adm:close`
+     answer the press, delete the message and clear the FSM row; a platform
+     that cannot delete (Bale) or the flag-off branch falls back to stripping
+     the buttons, exactly as before. Rule C — `/ask`, `/summarize` and
+     `/translate` show a transient «⏳ در حال پردازش با هوش مصنوعی…» line via
+     `send_message_with_id` and remove it in `finally`; screens record into
+     `UIState` through `remember_render`, while AI answers (no close button)
+     deliberately stay unrecorded. File/convert pickers now *delete* their
+     parent menu instead of stripping it.
+
+  Gates: `black`, `isort`, `ruff` clean; `mypy apps config` 47 errors
+  (baseline 47, cap 48); `makemigrations --check` clean (1 new migration
+  `bridge/0004_uistate`); **1146 passed, 1 skipped** (baseline 1096 — 50 new
+  tests: 16 menu-v2 rows/routing/start, 21 dashboard
+  wallet/plans/checkout/purchase/top-up/support/flag-off, 13 lifecycle
+  record/retire/close/status/fallbacks; 6 pinned tests updated for the new
+  delete-instead-of-strip behaviour and the close rows).
