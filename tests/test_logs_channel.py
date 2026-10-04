@@ -6,8 +6,9 @@ Four boundaries are under test:
   ids are refused, and every mutation is owner-only behind a mandatory
   ``reason`` that lands in the immutable audit log;
 * **forwarding** — only the owner's forward of a channel/group post sets the
-  channel id (answered with ``channel_forward``, proving the text router
-  never saw the forwarded caption);
+  channel id *and* flips ``ENABLE_CHANNEL_LOGS`` on (answered with
+  ``channel_forward``, proving the text router never saw the forwarded
+  caption);
 * **dispatch** — events mirror into the channel with severity prefixes, and a
   bot without posting rights degrades to a single ``channel_error`` event
   instead of a broken flow or a dispatch loop;
@@ -306,8 +307,10 @@ class TestForwardedChannelSetup:
             response = post_webhook(forward_message(user_id=int(OWNER), origin=channel_origin()))
         assert response.status_code == 200
         assert response.json()["event"] == "channel_forward"
-        assert channel.settings()["channel_id"] == CARD_ID
-        assert any("✅ کانال لاگ ثبت شد" in str(call.args[1]) for call in send.call_args_list)
+        assert channel.settings() == {"enabled": True, "channel_id": CARD_ID}
+        assert any(
+            "✅ کانال لاگ ثبت و فعال شد" in str(call.args[1]) for call in send.call_args_list
+        )
         audit = AdminAuditLog.objects.get(action="logs_cfg")
         assert audit.target_id == CARD_ID
         assert audit.admin_id == OWNER
@@ -323,7 +326,7 @@ class TestForwardedChannelSetup:
         response = post_webhook(update)
         assert response.status_code == 200
         assert response.json()["event"] == "channel_forward"
-        assert channel.settings()["channel_id"] == CARD_ID
+        assert channel.settings() == {"enabled": True, "channel_id": CARD_ID}
 
     def test_a_forward_from_anybody_else_is_ignored(self, env, outbox):
         response = post_webhook(forward_message(user_id=555, origin=channel_origin()))

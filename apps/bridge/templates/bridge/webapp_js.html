@@ -50,6 +50,9 @@
     configLimits: "/api/v1/admin/config/limits/",
     // Log-channel toggle + channel id (event log feature, owner-only).
     configLogs: "/api/v1/admin/config/logs/",
+    // AI gateway keys: list/create (masked) + toggle/delete (owner-only).
+    aiKeys: "/api/v1/admin/ai/keys/",
+    aiKeysUpdate: "/api/v1/admin/ai/keys/update/",
     cards: "/api/v1/admin/cards/",
     cardUpdate: "/api/v1/admin/cards/update/",
     analytics: "/api/v1/admin/analytics/",
@@ -72,7 +75,7 @@
     chat: [],
     // Admin panel: active tab + the payloads each tab renders from.
     adminTab: "overview",
-    admin: { plans: [], coupons: [], config: null, analytics: null, profile: null },
+    admin: { plans: [], coupons: [], config: null, analytics: null, profile: null, aiKeys: null },
     analyticsDays: 30
   };
 
@@ -936,13 +939,61 @@
           '<p class="font-bold text-sm">📢 کانال لاگ</p>' +
           '<span class="text-[11px] text-muted">' + (lc.enabled ? "فعال" : "غیرفعال") + "</span>" +
         "</div>" +
-        '<label class="flex items-center gap-2 text-[12px]">' +
-          '<input type="checkbox" id="cfg-log-enabled" ' + (lc.enabled ? "checked" : "") +
-          "> ارسال رویدادها، هشدارها و کارت تایید شارژ به کانال</label>" +
+        '<label class="flex items-center justify-between gap-3 rounded-xl px-3 py-2 border border-white/10 cursor-pointer">' +
+          '<span class="text-[12px] font-bold">ارسال گزارشات به کانال (ENABLE_CHANNEL_LOGS)</span>' +
+          '<input type="checkbox" id="cfg-log-enabled" class="w-5 h-5 shrink-0 accent-emerald-500" ' +
+            (lc.enabled ? "checked" : "") + ">" +
+        "</label>" +
+        '<p class="text-[11px] text-muted">پس از ذخیره، مقدار دیتابیس بر متغیر محیطی اولویت دارد و ' +
+          "ارسال همان لحظه شروع می‌شود.</p>" +
         af("شناسه کانال (مثل ‎-100123456789)", "cfg-log-channel", lc.channel_id || "") +
         '<p class="text-[11px] text-muted">برای ثبت خودکار شناسه، یک پیام از کانال را برای ربات ' +
-          "فوروارد کنید — ربات باید در کانال ادمین باشد.</p>" +
+          "فوروارد کنید — ربات باید در کانال ادمین باشد و ارسال گزارشات خودکار روشن می‌شود.</p>" +
         '<button data-act="logs-save" class="btn-primary w-full py-2 text-[13px]">ذخیره کانال لاگ</button>' +
+      "</div>";
+  }
+
+  function clock(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) { return "—"; }
+    return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+  }
+
+  function keyStatusBadge(key) {
+    if (!key.active) { return '<span class="text-err">غیرفعال</span>'; }
+    if (key.rate_limited_until && new Date(key.rate_limited_until) > new Date()) {
+      return '<span class="text-warn">مهلت 429 تا ' + esc(clock(key.rate_limited_until)) + "</span>";
+    }
+    return '<span class="text-ok">فعال</span>';
+  }
+
+  function aiKeysCard(keys) {
+    var rows = (keys || []).map(function (key) {
+      return '<div class="flex items-center justify-between gap-2 glass-soft px-3 py-2">' +
+          '<div class="min-w-0">' +
+            '<p class="text-[12px] font-bold truncate">' + esc(key.label) +
+              ' <span class="text-muted num">' + esc(key.masked) + "</span></p>" +
+            '<p class="text-[11px] text-muted truncate">' + esc(key.provider) +
+              (key.model ? " — " + esc(key.model) : "") + " — " + keyStatusBadge(key) +
+              (key.fail_count ? " — " + fa(key.fail_count) + " خطا" : "") + "</p>" +
+          "</div>" +
+          '<div class="text-left shrink-0 flex gap-2">' +
+            '<button data-act="aikey-toggle" data-id="' + esc(key.id) + '" class="text-[11px] text-violet">' +
+              (key.active ? "غیرفعال کردن" : "فعال کردن") + "</button>" +
+            '<button data-act="aikey-delete" data-id="' + esc(key.id) + '" class="text-[11px] text-err">حذف</button>' +
+          "</div>" +
+        "</div>";
+    }).join("");
+    return '<div class="glass p-4 space-y-2">' +
+        '<div class="flex items-center justify-between">' +
+          '<p class="font-bold text-sm">🤖 کلیدهای AI</p>' +
+          '<span class="text-[11px] text-muted">' + fa((keys || []).length) + " کلید</span>" +
+        "</div>" +
+        (rows || '<p class="text-[12px] text-muted">کلیدی ثبت نشده است؛ تا آن زمان کلید .env استفاده می‌شود.</p>') +
+        af("عنوان کلید", "aikey-label", "") +
+        af("کلید API (مثل sk-…)", "aikey-key", "") +
+        af("مدل (اختیاری — پیشفرض از .env)", "aikey-model", "") +
+        '<button data-act="aikey-add" class="btn-primary w-full py-2 text-[13px]">افزودن کلید</button>' +
       "</div>";
   }
 
@@ -952,6 +1003,7 @@
     var sw = c.switches || {};
     return gatewayCard(c.gateway) + limitsCard(c) + cardsCard(c.cards) +
       (c.log_channel ? logChannelCard(c.log_channel) : "") +
+      (S.admin.aiKeys ? aiKeysCard(S.admin.aiKeys) : "") +
       '<div class="glass p-4 space-y-1">' +
         '<p class="font-bold text-sm">🚨 کلیدهای سراسری (نمایشی)</p>' +
         '<p class="text-[12px] text-muted">تعمیرات: <b class="' + (sw.global_bot_maintenance === "on" ? "text-warn" : "text-ok") + '">' +
@@ -1069,6 +1121,11 @@
         if (res.ok && res.data.ok) { S.admin.config = res.data; renderAdminTab(); }
         else { toast(res.data.error || "پیکربندی بارگذاری نشد", "err"); }
       });
+      // AI keys ride along so the config tab renders them in one go.
+      // A missing endpoint (flag off) silently keeps the card hidden.
+      call(API.aiKeys, { method: "GET" }).then(function (res) {
+        if (res.ok && res.data.ok) { S.admin.aiKeys = res.data.keys || []; renderAdminTab(); }
+      });
       return;
     }
     loadAnalytics();
@@ -1120,6 +1177,13 @@
         toast("خروجی CSV آماده شد", "ok");
       })
       .catch(function () { toast("خروجی CSV در دسترس نیست", "err"); });
+  }
+
+  function reloadAiKeys() {
+    /* Re-fetch the masked key list after a mutation and re-render the tab. */
+    call(API.aiKeys, { method: "GET" }).then(function (res) {
+      if (res.ok && res.data.ok) { S.admin.aiKeys = res.data.keys || []; renderAdminTab(); }
+    });
   }
 
   function adminAction(act, target) {
@@ -1319,6 +1383,30 @@
           renderAdminTab();
           toast("کانال لاگ ذخیره شد", "ok");
         } else { toast((res.data && res.data.error) || "ذخیره کانال لاگ ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "aikey-add" || act === "aikey-toggle" || act === "aikey-delete") {
+      var aikeyReason = requireReason("config-reason");
+      if (!aikeyReason) { return; }
+      var aikeyCall = act === "aikey-add"
+        ? adminPost(API.aiKeys, {
+            label: val("aikey-label"),
+            api_key: val("aikey-key"),
+            model: val("aikey-model"),
+            reason: aikeyReason
+          })
+        : adminPost(API.aiKeysUpdate, {
+            id: parseInt(target.getAttribute("data-id"), 10),
+            action: act === "aikey-toggle" ? "toggle" : "delete",
+            reason: aikeyReason
+          });
+      aikeyCall.then(function (res) {
+        if (res.ok && res.data.ok) {
+          reloadAiKeys();
+          toast(act === "aikey-add" ? "کلید AI اضافه شد"
+            : (act === "aikey-toggle" ? "وضعیت کلید عوض شد" : "کلید AI حذف شد"), "ok");
+        } else { toast((res.data && res.data.error) || "عملیات روی کلید ممکن نشد", "err"); }
       });
       return;
     }
@@ -1588,9 +1676,15 @@
       if (contentType.indexOf("application/json") >= 0) {
         var payload = JSON.parse(xhr.responseText || "{}");
         phase("انجام شد", 100);
-        showResult('<div class="glass-soft p-3 text-[12px] leading-relaxed max-h-56 overflow-y-auto">' +
-          esc(payload.text || payload.summary || "") + "</div>" +
-          '<p class="text-[11px] text-ok mt-2">✅ ' + esc(payload.summary || "انجام شد") + "</p>");
+        if (payload.delivered) {
+          showResult('<div class="glass-soft p-3 text-[13px] font-semibold text-center leading-relaxed">📥 ' +
+            esc(payload.text || "فایل پردازش‌شده به پی‌وی تلگرام شما ارسال شد 📥") + "</div>" +
+            (payload.summary ? '<p class="text-[11px] text-ok mt-2 text-center">✅ ' + esc(payload.summary) + "</p>" : ""));
+        } else {
+          showResult('<div class="glass-soft p-3 text-[12px] leading-relaxed max-h-56 overflow-y-auto">' +
+            esc(payload.text || payload.summary || "") + "</div>" +
+            '<p class="text-[11px] text-ok mt-2">✅ ' + esc(payload.summary || "انجام شد") + "</p>");
+        }
         refreshState();
       } else {
         var summary = xhr.getResponseHeader("X-Result-Summary") || "";

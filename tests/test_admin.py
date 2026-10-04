@@ -20,6 +20,7 @@ from apps.adminpanel.models import (
 )
 from apps.adminpanel.services import AdminError, AdminService, normalize_permissions
 from apps.bridge.commands import BaleCommandHandler
+from config.feature_flags import FEATURE_FLAGS
 
 pytestmark = pytest.mark.django_db
 
@@ -305,7 +306,10 @@ class TestAdminCommands:
         handler.handle_command("1", "999", "/admin")
         assert "دسترسی" in sent[0]
 
-    def test_admin_menu_for_main(self) -> None:
+    def test_admin_menu_for_main(self, monkeypatch) -> None:
+        """The legacy reply keyboard is still what the owner gets when the
+        inline glass-button panel (``ADMIN_INLINE``) is switched off."""
+        monkeypatch.setitem(FEATURE_FLAGS, "ADMIN_INLINE", False)
         handler, sent = make_handler()
         with patch("apps.platforms.registry.get_connector"):
             handler.handle_command("1", MAIN, "/admin")

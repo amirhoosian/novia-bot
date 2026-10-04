@@ -89,5 +89,10 @@ def register() -> None:
     register_callback(APPROVE_PREFIX, handle_approval_callback)
     register_callback(REJECT_PREFIX, handle_approval_callback)
 
+    # Native inline glass-button panel for ``/admin`` (``adm:`` prefix).
+    from . import panel  # noqa: PLC0415
+
+    panel.register()
+
 
 register()

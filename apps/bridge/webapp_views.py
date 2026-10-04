@@ -44,6 +44,9 @@ TOPUP_RESULT_PATH = "/webapp/#/topup"
 #: The Mini App is a Telegram surface, so its users are Telegram users.
 PLATFORM = "telegram"
 
+#: What the browser shows once a processed file landed in the user's Telegram PM.
+PV_DELIVERY_TEXT = "فایل پردازش‌شده به پی‌وی تلگرام شما ارسال شد 📥"
+
 
 def _user_facts(user_id: str, platform: str = "telegram") -> dict:
     """Collect what we know about a user, for the Mini App panel.
@@ -181,11 +184,14 @@ class WebAppConvertView(APIView):
     parser_classes = [MultiPartParser, FormParser]
 
     def post(self, request, *args, **kwargs):
-        """Convert a file and stream the result back.
+        """Convert a file and hand the result back.
 
         Returns:
-            ``200`` with the converted bytes (binary) or the transformed text,
-            ``403`` for an over-limit file, ``400`` for a bad tool request.
+            ``200`` with the transformed text, or — for a binary result with
+            ``FILE_PV_DELIVERY`` on — a JSON confirmation after the file was
+            pushed to the user's Telegram PM; the legacy ``200`` attachment
+            when the flag is off, ``403`` for an over-limit file, ``400`` for
+            a bad tool request and ``502`` when the PM delivery failed.
         """
         try:
             user_id = _authenticate(request)
@@ -244,7 +250,7 @@ class WebAppConvertView(APIView):
                 {"ok": False, "error": "پردازش فایل ممکن نشد."}, status=status.HTTP_400_BAD_REQUEST
             )
 
-        return _tool_response(result, facts)
+        return _tool_response(result, facts, user_id=user_id)
 
 
 def _rejected(error: str) -> Response:
@@ -384,13 +390,32 @@ def webapp_topup_receipt(request):
     return Response({"ok": True, "topup": TopUpService.as_dict(topup)})
 
 
-def _tool_response(result: FileResult, facts: RoleFacts) -> HttpResponse:
-    """Serialise a :class:`FileResult` as a download or as JSON.
+def _tool_response(result: FileResult, facts: RoleFacts, *, user_id: str) -> HttpResponse:
+    """Serialise a :class:`FileResult` for the Mini App.
 
-    Binary results are streamed as a file so the browser saves them under the
-    right name; text results come back as JSON for the inline viewer.
+    Text results come back as JSON for the inline viewer. Binary results are
+    pushed straight into the user's Telegram private message through the
+    platform connector (``FILE_PV_DELIVERY``): the browser only renders the
+    Persian confirmation — it never receives a raw download link. With the
+    flag off the legacy behaviour streams the bytes as an HTTP attachment.
+
+    Args:
+        result: Outcome of the offline tool.
+        facts: Role facts of the caller (echoed in the JSON payload).
+        user_id: Telegram user id — the private chat that receives the file.
+
+    Returns:
+        JSON ``Response`` for text results and delivered files; an
+        ``HttpResponse`` attachment when the flag is off; a ``502`` JSON
+        answer with a Persian retry message when the Telegram send fails.
     """
+    from config.feature_flags import FEATURE_FLAGS
+
     if result.data:
+        if FEATURE_FLAGS["FILE_PV_DELIVERY"]:
+            return _deliver_to_pv(result, facts, user_id=user_id)
+        # [DISABLED:FILE_PV_DELIVERY] legacy browser download — used only
+        # while FEATURE_FILE_PV_DELIVERY=false (never delete this branch).
         response = HttpResponse(
             result.data, content_type=result.mime_type or "application/octet-stream"
         )
@@ -402,6 +427,53 @@ def _tool_response(result: FileResult, facts: RoleFacts) -> HttpResponse:
         {
             "ok": True,
             "text": result.text,
+            "summary": result.summary,
+            "stats": result.stats,
+            "role": facts.as_dict(),
+        }
+    )
+
+
+def _deliver_to_pv(result: FileResult, facts: RoleFacts, *, user_id: str) -> HttpResponse:
+    """Send a binary result to the user's Telegram private message.
+
+    Uses the platform connector's ``sendDocument`` port so the same bytes the
+    bot path would upload land in the PM, with the tool summary as caption.
+
+    Args:
+        result: Binary outcome of the offline tool.
+        facts: Role facts of the caller (echoed in the JSON payload).
+        user_id: Telegram user id — the private chat that receives the file.
+
+    Returns:
+        JSON ``200`` ``{"delivered": true, "text": PV_DELIVERY_TEXT, …}`` on
+        success, or JSON ``502`` with a Persian retry message when the
+        connector refuses (bot blocked, network, oversized file).
+    """
+    from apps.platforms.base import PlatformFile
+    from apps.platforms.registry import get_connector
+
+    try:
+        get_connector(PLATFORM).upload_file(
+            PlatformFile(
+                content=result.data or b"",
+                filename=result.filename or "result",
+                mime_type=result.mime_type or "application/octet-stream",
+            ),
+            target_chat_ref=str(user_id),
+            caption=(result.summary or "")[:1024],
+        )
+    except Exception:  # noqa: BLE001 - a failed PM send must degrade to a message
+        logger.warning("PV delivery failed for user %s", user_id, exc_info=True)
+        return Response(
+            {"ok": False, "error": "ارسال فایل به پی‌وی تلگرام ممکن نشد؛ لطفاً دوباره تلاش کنید."},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+    return Response(
+        {
+            "ok": True,
+            "delivered": True,
+            "text": PV_DELIVERY_TEXT,
             "summary": result.summary,
             "stats": result.stats,
             "role": facts.as_dict(),

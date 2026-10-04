@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
+from apps.ai import views as ai_views
 from apps.analytics import views as analytics_views
 from apps.billing import views as billing_views
 from apps.bridge.views import health_check
@@ -145,6 +146,23 @@ urlpatterns = [
             ),
         ]
         if FEATURE_FLAGS["LOGS"]
+        else []
+    ),
+    # AI gateway key rotation (multi-key /ask): owner-only CRUD, masked rows.
+    *(
+        [
+            path(
+                "api/v1/admin/ai/keys/",
+                ai_views.admin_ai_keys,
+                name="admin-ai-keys",
+            ),
+            path(
+                "api/v1/admin/ai/keys/update/",
+                ai_views.admin_ai_key_update,
+                name="admin-ai-keys-update",
+            ),
+        ]
+        if FEATURE_FLAGS["AI_GATEWAY"]
         else []
     ),
     # Revenue/consumption dashboards and CSV export (read-only, owner-only).

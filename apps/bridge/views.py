@@ -154,6 +154,15 @@ class BasePlatformWebhookAPIView(APIView):
         """
         if text and text.startswith("/"):
             return handle_command(self.source_platform, chat_id, user_id, text)
+        # A pending owner prompt armed by the inline admin panel (the AI key,
+        # a CRM user id or the log channel id typed right after the button).
+        if FEATURE_FLAGS["ADMIN_INLINE"] and text:
+            from apps.adminpanel import panel
+
+            if panel.consume_prompt(
+                platform=self.source_platform, chat_id=chat_id, user_id=user_id, text=text
+            ):
+                return True
         # Support is a pending state: the *next* message is the ticket or the
         # admin's answer, so it must be matched before any menu label.
         if FEATURE_FLAGS["SUPPORT"] and text:
@@ -486,12 +495,15 @@ class BasePlatformWebhookAPIView(APIView):
         return "", ""
 
     def _handle_channel_forward(self, data: dict) -> bool:
-        """Set the log channel from a channel post the owner forwarded.
+        """Set and enable the log channel from an owner's forwarded post.
 
         The owner forwards any message from the target channel to the bot;
-        the origin chat id becomes the configured ``channel_id`` and an
-        audit row explains who did it and why (a forward carries no typed
-        reason, so the reason is recorded as this automatic one).
+        the origin chat id becomes the configured ``channel_id`` **and**
+        ``ENABLE_CHANNEL_LOGS`` is switched on in the same write (the DB
+        section wins over the env var, so dispatching starts immediately —
+        no second trip through the panel is needed).  An audit row explains
+        who did it and why (a forward carries no typed reason, so the reason
+        is recorded as this automatic one).
 
         Args:
             data: Raw webhook JSON body.
@@ -527,7 +539,9 @@ class BasePlatformWebhookAPIView(APIView):
 
         chat_id = str((message.get("chat") or {}).get("id") or user_id)
         try:
-            merged = channel.set_settings({"channel_id": channel_id}, updated_by=user_id)
+            merged = channel.set_settings(
+                {"channel_id": channel_id, "enabled": True}, updated_by=user_id
+            )
         except ConfigError:  # pragma: no cover - the regex accepts real ids
             self._notify(self.source_platform, chat_id, "❌ شناسه کانال قابل ثبت نیست.")
             return True
@@ -537,16 +551,16 @@ class BasePlatformWebhookAPIView(APIView):
             action="logs_cfg",
             target_id=channel_id,
             reason="ثبت خودکار با فوروارد پیام کانال",
-            detail={"via": "forward", "title": title},
+            detail={"via": "forward", "title": title, "enabled": bool(merged.get("enabled"))},
         )
-        state = "روشن" if merged.get("enabled") else "خاموش — از پیکربندی پنل روشن کنید"
+        state = "روشن 🟢" if merged.get("enabled") else "خاموش — از پیکربندی پنل روشن کنید"
         self._notify(
             self.source_platform,
             chat_id,
-            "✅ کانال لاگ ثبت شد:\n"
+            "✅ کانال لاگ ثبت و فعال شد:\n"
             f"شناسه: {channel_id}\n"
             f"عنوان: {title or '—'}\n"
-            f"ارسال پیام: {state}",
+            f"ارسال گزارشات: {state}",
         )
         return True
 

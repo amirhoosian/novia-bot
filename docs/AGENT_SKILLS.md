@@ -117,3 +117,28 @@ verified to exist upstream).
 .venv/bin/pytest                     # 349 passed
 .venv/bin/pre-commit run --all-files # ruff/black/isort → Passed
 ```
+
+## 10. Agent skills (expanded 2026-10-04)
+
+The coding-agent skill layer for this repo (mission requirement: expand the development
+skills **before** writing or refactoring any code):
+
+| Skill | Source | Used for |
+|---|---|---|
+| `find-skills` | built into the agent harness | discovering installable skills from skills.sh |
+| `telegram-bot-builder` | `davila7/claude-code-templates` (installed via `npx skills add … -g`) | webhook/inline-keyboard/callback/media/429 patterns for the bot |
+| `telegram-webapps` | `yaniv-golan/telegram-webapps-skill` (installed via `npx skills add … -g`) | Mini App initData validation, SPA navigation, UI/API patterns |
+
+- The harness ships **no `retriever:expand_skills` tool**; discovery goes through the
+  `find-skills` skill and `npx skills find <query>`. Installs are **user-level**
+  (`-g`, `~/.agents/skills/`) so the repository itself stays clean.
+- Skills are loaded into the agent's context at the start of the mission (`skill` tool)
+  and their guidance informs generated code — e.g. the "always `answerCallbackQuery` to
+  clear the spinner" rule and the exact initData HMAC chain used in this pass.
+
+```bash
+npx skills find telegram bot python                                   # search
+npx skills add davila7/claude-code-templates -s "Telegram Bot Builder" -g -y
+npx skills add yaniv-golan/telegram-webapps-skill -g -y
+npx skills list -g                                                    # installed
+```

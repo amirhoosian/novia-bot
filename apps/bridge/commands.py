@@ -703,7 +703,7 @@ class BaleCommandHandler(CommandHandler):
     def handle_ask(self, chat_id: str, user_id: str, command: str) -> None:
         """Handle /ask <question> command."""
         # Import here to avoid circular imports at module load time
-        from services.ai import AIService, AIServiceError
+        from services.ai import AIServiceError
         from services.chat import ChatService
 
         # Extract the question from the command
@@ -749,10 +749,12 @@ class BaleCommandHandler(CommandHandler):
         for msg in history:
             messages.append(AIMessage(role=msg.role, content=msg.content))
 
-        # Call AI
+        # Call AI through the multi-key gateway (LRU pick + 429 failover;
+        # falls back to the env key while no keys are stored).
+        from apps.ai.services import chat as gateway_chat
+
         try:
-            ai_service = AIService()
-            response = ai_service.chat(messages)
+            response = gateway_chat(messages)
             answer = response.content
         except AIServiceError as exc:
             logger.error(f"AI service error: {exc}")

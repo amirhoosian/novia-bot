@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 import pytest
 
+from config.feature_flags import FEATURE_FLAGS
+
 pytestmark = pytest.mark.django_db
 
 BALE = "bale"
@@ -231,10 +233,15 @@ class TestKeyboardParity:
             tg_markup = tg.markups[0] if tg.markups else None
             assert bale_markup == tg_markup, f"{command} markup differs"
 
-    def test_admin_reply_keyboard_identical(self, box) -> None:
-        """The hard admin keyboard keeps the same layout on Telegram."""
+    def test_admin_reply_keyboard_identical(self, box, monkeypatch) -> None:
+        """The hard admin keyboard keeps the same layout on Telegram.
+
+        The owner's ``/admin`` now opens the inline glass-button panel; this
+        test is about the *legacy* keyboard, so ``ADMIN_INLINE`` is off here.
+        """
         from apps.bridge import commands as bridge_commands
 
+        monkeypatch.setitem(FEATURE_FLAGS, "ADMIN_INLINE", False)
         box.keyboards.clear()
         box.messages.clear()
         bale = run(BALE, box, "/admin", user=ADMIN[BALE])

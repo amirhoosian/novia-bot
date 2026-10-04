@@ -41,6 +41,8 @@ INSTALLED_APPS = [
     "apps.analytics",
     # Operational event log + Telegram log channel (channel approvals).
     "apps.logs",
+    # Multi-key AI gateway: rotating provider credentials + owner-only CRUD.
+    "apps.ai",
 ]
 
 MIDDLEWARE = [

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 
-from services.ai import AIMessage, AIService, AIServiceError
+from services.ai import AIMessage, AIServiceError
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +47,11 @@ def _chat(system: str, user: str) -> str:
         AICommandError: If the provider fails or returns nothing.
     """
     try:
-        service = AIService()
-        response = service.chat(
+        # Multi-key gateway: LRU pick + 429 failover (falls back to the
+        # env key while no keys are stored or the flag is off).
+        from apps.ai.services import chat as gateway_chat
+
+        response = gateway_chat(
             [
                 AIMessage(role="system", content=system),
                 AIMessage(role="user", content=user),
@@ -142,7 +145,9 @@ def answer(question: str, history: list | None = None) -> str:
         )
     messages.append(AIMessage(role="user", content=question))
     try:
-        return AIService().chat(messages).content.strip()
+        from apps.ai.services import chat as gateway_chat
+
+        return gateway_chat(messages).content.strip()
     except AIServiceError as exc:
         logger.error("AI provider error: %s", exc)
         raise AICommandError(f"ارتباط با سرویس هوش مصنوعی برقرار نشد: {exc}") from exc

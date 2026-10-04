@@ -57,12 +57,31 @@ def _ask_approval(
 
 
 def handle_admin(handler: CommandHandler, chat_id: str, user_id: str, _cmd: str) -> None:
-    """``/admin`` — open the admin panel with the caller's keyboard."""
+    """``/admin`` — open the admin panel with the caller's keyboard.
+
+    The main admin gets the **native inline glass-button panel**
+    (``send_inline_keyboard`` + the ``adm:`` router) whenever the
+    ``ADMIN_INLINE`` flag is on; sub-admins and every other case keep the
+    legacy reply-keyboard menu unchanged. A transport failure falls back to
+    the legacy menu so ``/admin`` never answers with silence.
+    """
     from .services import AdminService
 
     if not AdminService.is_admin(user_id, platform=handler.platform_name):
         _deny(handler, chat_id)
         return
+    if FEATURE_FLAGS["ADMIN_INLINE"] and is_main_admin(user_id, handler.platform_name):
+        from apps.platforms.registry import get_connector
+
+        from . import panel
+
+        try:
+            get_connector(handler.platform_name).send_inline_keyboard(
+                chat_id, panel.panel_text(), panel.panel_menu_buttons()
+            )
+            return
+        except Exception:  # pragma: no cover - network errors must not swallow the command
+            logger.exception("Could not send the inline admin panel; using the legacy menu")
     record = AdminService.get(user_id, platform=handler.platform_name)
     # The main admin always sees the full menu (``None`` = no restriction).
     permissions = None if record is None or record.is_main else list(record.permissions or [])

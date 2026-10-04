@@ -247,7 +247,47 @@ class TestConvertAPI:
         assert response.status_code == 200
         assert response.json()["ok"] is True
 
-    def test_convert_returns_a_downloadable_file(self, client, env):
+    def test_binary_result_is_delivered_to_the_users_telegram_pm(self, client, env, monkeypatch):
+        from unittest.mock import patch
+
+        from apps.platforms.base import PlatformFile
+        from config.feature_flags import FEATURE_FLAGS
+
+        sent = []
+
+        class _Stub:
+            def upload_file(self, file, target_chat_ref, caption=""):
+                sent.append((file, target_chat_ref, caption))
+                return {"ok": True}
+
+        monkeypatch.setitem(FEATURE_FLAGS, "FILE_PV_DELIVERY", True)
+        with patch("apps.platforms.registry.get_connector", return_value=_Stub()):
+            response = client.post(
+                "/api/v1/webapp/tools/convert/",
+                {
+                    "init_data": make_init_data(555),
+                    "action": "img2pdf",
+                    "file": _upload(_png(), "pic.png", "image/png"),
+                },
+                format="multipart",
+            )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["ok"] is True
+        assert payload["delivered"] is True
+        assert payload["text"] == "فایل پردازش‌شده به پی‌وی تلگرام شما ارسال شد 📥"
+        assert not response.has_header("Content-Disposition")
+        file, chat_id, caption = sent[0]
+        assert isinstance(file, PlatformFile)
+        assert chat_id == "555"
+        assert file.content.startswith(b"%PDF")
+        assert file.filename.endswith(".pdf")
+        assert isinstance(caption, str)
+
+    def test_flag_off_falls_back_to_the_http_attachment(self, client, env, monkeypatch):
+        from config.feature_flags import FEATURE_FLAGS
+
+        monkeypatch.setitem(FEATURE_FLAGS, "FILE_PV_DELIVERY", False)
         response = client.post(
             "/api/v1/webapp/tools/convert/",
             {
@@ -261,6 +301,28 @@ class TestConvertAPI:
         assert response["Content-Type"] == "application/pdf"
         assert response.content.startswith(b"%PDF")
         assert "attachment" in response["Content-Disposition"]
+
+    def test_a_failed_pm_delivery_is_a_clean_502(self, client, env):
+        from unittest.mock import patch
+
+        class _Boom:
+            def upload_file(self, file, target_chat_ref, caption=""):
+                raise RuntimeError("telegram down")
+
+        with patch("apps.platforms.registry.get_connector", return_value=_Boom()):
+            response = client.post(
+                "/api/v1/webapp/tools/convert/",
+                {
+                    "init_data": make_init_data(555),
+                    "action": "img2pdf",
+                    "file": _upload(_png(), "pic.png", "image/png"),
+                },
+                format="multipart",
+            )
+        assert response.status_code == 502
+        body = response.json()
+        assert body["ok"] is False
+        assert "پی‌وی تلگرام" in body["error"]
 
     def test_free_user_cannot_upload_over_five_megabytes(self, client, env):
         response = client.post(

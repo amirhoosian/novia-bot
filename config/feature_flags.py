@@ -18,6 +18,9 @@ variable in ``.env``::
     FEATURE_ANALYTICS=true
     FEATURE_LOGS=true
     FEATURE_ERROR_MONITOR=true
+    FEATURE_FILE_PV_DELIVERY=true
+    FEATURE_AI_GATEWAY=true
+    FEATURE_ADMIN_INLINE=true
 
 Disabled blocks in the codebase are tagged with ``# [DISABLED:FEATURE_NAME]``
 (see ``docs/DISABLED_FEATURES.md``). Never delete a disabled block.
@@ -76,6 +79,14 @@ DEFAULT_FLAGS: dict[str, bool] = {
     "LOGS": True,  # apps/logs: event records + channel dispatch + #/admin config
     # Uncaught-exception interceptor: SystemErrorLog rows + /health_errors.
     "ERROR_MONITOR": True,  # apps/core/errors.py middleware, signal, owner report
+    # WebApp file tools push the processed file into the user's Telegram
+    # private message (sendDocument) instead of handing the browser a link.
+    "FILE_PV_DELIVERY": True,  # webapp convert -> Telegram PV delivery
+    # Multi-key AI gateway: DB-stored provider keys with LRU pick, 429
+    # cooldown and seamless failover (apps/ai). Off = legacy single env key.
+    "AI_GATEWAY": True,  # apps/ai: /api/v1/admin/ai/keys/ + rotated chat calls
+    # Native inline glass-button super-admin panel for /admin.
+    "ADMIN_INLINE": True,  # inline glass-button super-admin panel for /admin
 }
 
 
