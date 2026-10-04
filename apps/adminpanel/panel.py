@@ -96,6 +96,15 @@ MENU_ITEMS: tuple[tuple[str, str], ...] = (
     ("📢 تنظیمات کانال لاگ", "logs"),
 )
 
+#: The owner-only runtime switches. Hidden from every lower-tier admin under
+#: the strict visibility policy (they are not even rendered, not disabled).
+OWNER_ONLY_ITEMS: tuple[tuple[str, str], ...] = (
+    ("🔴 خاموش‌کردن کل ربات", "bot:toggle"),
+    ("🤖 فعال/غیرفعال هوش مصنوعی", "svc:AI_ENABLED"),
+    ("🧰 فعال/غیرفعال ابزار فایل", "svc:FILE_TOOLS_ENABLED"),
+    ("💳 فعال/غیرفعال پرداخت‌ها", "svc:PAYMENTS_ENABLED"),
+)
+
 #: One pending prompt per ``platform:user`` (in-memory; cleared on restart).
 _PENDING: dict[str, str] = {}
 
@@ -176,16 +185,67 @@ def panel_text() -> str:
     )
 
 
-def panel_menu_buttons() -> list[list[tuple[str, str]]]:
+def panel_menu_buttons(*, user_id: str = "", platform: str = "") -> list[list[tuple[str, str]]]:
     """Return the six-section main menu as glass buttons (one row each).
+
+    Args:
+        user_id: Viewer id. The global kill switch and the per-service toggles
+            are appended **only** for the main owner — a sub-admin never sees
+            them rendered (strict visibility, not a disabled button).
+        platform: Platform name for the owner lookup.
 
     Returns:
         Rows of ``(label, callback_data)`` pairs with the exact mission labels,
-        plus the ``❌ بستن`` row while ``PANEL_LIFECYCLE`` is on.
+        the owner-only switch rows when applicable, plus the ``❌ بستن`` row
+        while ``PANEL_LIFECYCLE`` is on.
     """
     rows = [[(label, f"{PANEL_PREFIX}{token}")] for label, token in MENU_ITEMS]
+    if FEATURE_FLAGS["SERVICE_TOGGLES"] and _is_owner(user_id, platform):
+        for label, token in OWNER_ONLY_ITEMS:
+            rows.append([(_switch_label(label, token), f"{PANEL_PREFIX}{token}")])
     close = _close_row()
     return [*rows, close] if close else rows
+
+
+def _is_owner(user_id: str, platform: str) -> bool:
+    """Whether the viewer is the main owner (the only role that sees the switches).
+
+    Args:
+        user_id: Viewer id.
+        platform: Platform name.
+
+    Returns:
+        ``True`` only for the configured main admin.
+    """
+    if not user_id:
+        return False
+    try:
+        return bool(is_main_admin(str(user_id), platform or None))
+    except Exception:  # pragma: no cover - defensive, hides the row on doubt
+        return False
+
+
+def _switch_label(label: str, token: str) -> str:
+    """Return the switch label reflecting its current on/off state.
+
+    Args:
+        label: Base label from :data:`OWNER_ONLY_ITEMS`.
+        token: Callback token (``bot:toggle`` or ``svc:<KEY>``).
+
+    Returns:
+        The label with a live ✅/❌ marker so the owner sees the state without
+        opening anything.
+    """
+    from apps.core import bot_settings
+
+    try:
+        if token == "bot:toggle":
+            on = bot_settings.bot_enabled()
+        else:
+            on = bot_settings.service_on(token.split(":", 1)[1])
+    except Exception:  # pragma: no cover - store failure shows the neutral mark
+        return label
+    return f"{label} — {'✅ فعال' if on else '❌ غیرفعال'}"
 
 
 def register() -> None:
@@ -327,8 +387,40 @@ def _stats_screen() -> _Screen:
         f"👥 کاربران: {users} | پرداخت‌کنندگان: {paying} ({conversions}٪ تبدیل)",
         f"✅ نرخ موفقیت شارژ: {rate_text}",
     ]
+    lines += _ai_token_lines()
     buttons = [[("🔄 به‌روزرسانی", f"{PANEL_PREFIX}stats")]]
     return _Screen(text="\n".join(lines), buttons=_with_back(buttons))
+
+
+def _ai_token_lines() -> list[str]:
+    """Build the live AI token block of the Stats section (flag ``AI_QUOTAS``).
+
+    Returns:
+        The Persian metric lines (today / month / top spenders), or ``[]``
+        while the accounting flag is off.
+    """
+    from config.feature_flags import FEATURE_FLAGS
+
+    if not FEATURE_FLAGS["AI_QUOTAS"]:
+        return ["", "🤖 هوش مصنوعی: غیرفعال (FEATURE_AI_QUOTAS=false)"]
+    from apps.ai import usage
+
+    stats = usage.admin_stats()
+    lines = [
+        "",
+        "🤖 مصرف توکن هوش مصنوعی (زنده)",
+        "━━━━━━━━━━━━━━━━━",
+        (
+            f"📅 امروز: {stats['tokens_today']:,} توکن "
+            f"(ورودی {stats['prompt_today']:,} / خروجی {stats['completion_today']:,})"
+        ),
+        f"🗓 این ماه: {stats['tokens_month']:,} توکن",
+        (f"🔁 فراخوانی‌ها: {stats['calls_today']:,} امروز / " f"{stats['calls_month']:,} این ماه"),
+        f"👥 کاربران فعال امروز: {stats['users_today']:,}",
+    ]
+    for rank, row in enumerate(stats["top_users"], start=1):
+        lines.append(f"   {rank}. {row['user_id']} — {row['tokens']:,} توکن")
+    return lines
 
 
 def _gateway_screen(*, platform: str, user_id: str, note: str = "") -> _Screen:
@@ -851,6 +943,57 @@ def _logs_set_prompt(*, platform: str, user_id: str) -> _Screen:
     return _Screen(text="\n".join(lines), buttons=_with_back([]))
 
 
+def _bot_toggle(*, platform: str, user_id: str) -> _Screen:
+    """Flip the global ``BOT_ENABLED`` kill switch (owner only).
+
+    Args:
+        platform: Platform making the change.
+        user_id: Owner id (audit actor).
+
+    Returns:
+        The refreshed panel home so the owner sees the new state at once.
+    """
+    from apps.core import bot_settings
+
+    enabled = not bot_settings.bot_enabled()
+    bot_settings.set_maintenance(enabled=not enabled, updated_by=user_id)
+    toast = "✅ ربات فعال شد." if enabled else "🔴 ربات خاموش شد (کاربران پیام نگه‌داری می‌بینند)."
+    return _Screen(
+        text=panel_text(),
+        buttons=panel_menu_buttons(user_id=user_id, platform=platform),
+        toast=toast,
+    )
+
+
+def _service_toggle(key: str, *, platform: str, user_id: str) -> _Screen:
+    """Flip one per-service visibility switch (owner only).
+
+    A service that is switched off is hidden from the user keyboards entirely
+    (strict visibility) rather than being shown as a button that refuses.
+
+    Args:
+        key: The switch name (``AI_ENABLED`` / ``FILE_TOOLS_ENABLED`` /
+            ``PAYMENTS_ENABLED``).
+        platform: Platform making the change.
+        user_id: Owner id (audit actor).
+
+    Returns:
+        The refreshed panel home, or an alert for an unknown key.
+    """
+    from apps.core import bot_settings
+
+    if key not in bot_settings.DEFAULTS:
+        return _Screen(alert=INVALID_SECTION)
+    was_on = bot_settings.service_on(key)
+    now_on = bot_settings.set_service(key, enabled=not was_on, updated_by=user_id)
+    state = "فعال ✅" if now_on else "غیرفعال ❌"
+    return _Screen(
+        text=panel_text(),
+        buttons=panel_menu_buttons(user_id=user_id, platform=platform),
+        toast=f"{key} → {state}",
+    )
+
+
 def _route(token: str, *, platform: str, user_id: str) -> _Screen:
     """Map one ``adm:`` token to the screen it must render.
 
@@ -866,9 +1009,15 @@ def _route(token: str, *, platform: str, user_id: str) -> _Screen:
         The screen to render — ``_Screen.alert`` set means "answer only".
     """
     if token in ("", "home"):
-        return _Screen(text=panel_text(), buttons=panel_menu_buttons())
+        return _Screen(
+            text=panel_text(), buttons=panel_menu_buttons(user_id=user_id, platform=platform)
+        )
     if token == "stats":
         return _stats_screen()
+    if token == "bot:toggle":
+        return _bot_toggle(platform=platform, user_id=user_id)
+    if token.startswith("svc:"):
+        return _service_toggle(token.split(":", 1)[1], platform=platform, user_id=user_id)
 
     head = token.split(":", 1)[0]
     # The gateway switches are ``adm:gw:<value>`` (short, per-button data).

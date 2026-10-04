@@ -99,27 +99,48 @@ def transcribe_image(data: bytes, filename: str = "image.jpg") -> VisionResult:
     elif lowered.endswith((".webp", ".heic", ".heif")):
         mime = "image/webp" if lowered.endswith(".webp") else "image/heic"
 
-    try:
-        from services.ai import AIMessage, AIService
-    except Exception:  # pragma: no cover - import guard
-        return VisionResult(reason="سرویس هوش مصنوعی در دسترس نیست")
+    # The gateway import is attempted first; a legacy install falls back to the
+    # single-key service inside the guarded block below.
 
     encoded = base64.b64encode(data).decode()
     payload = f"data:{mime};base64,{encoded}"
 
     try:
-        service = AIService(model=os.getenv("AI_VISION_MODEL", "").strip())
-        response = service.chat(
-            [
-                AIMessage(
-                    role="user",
-                    content=[
-                        {"type": "text", "text": _PROMPT},
-                        {"type": "image_url", "image_url": {"url": payload}},
-                    ],
-                )
-            ]
-        )
+        # Route through the core gateway (apps.ai) rather than the legacy
+        # single-key service: the vision call then shares the same key
+        # rotation, rate limiting and token accounting as every other AI call.
+        try:
+            from apps.ai.services import AIMessage as GatewayMessage
+            from apps.ai.services import chat as gateway_chat
+
+            response = gateway_chat(
+                [
+                    GatewayMessage(
+                        role="user",
+                        content=[
+                            {"type": "text", "text": _PROMPT},
+                            {"type": "image_url", "image_url": {"url": payload}},
+                        ],
+                    )
+                ],
+                model=os.getenv("AI_VISION_MODEL", "").strip(),
+                feature="vision",
+            )
+        except ImportError:
+            # The gateway module is optional (some installs run legacy only).
+            from services.ai import AIMessage, AIService
+
+            response = AIService(model=os.getenv("AI_VISION_MODEL", "").strip()).chat(
+                [
+                    AIMessage(
+                        role="user",
+                        content=[
+                            {"type": "text", "text": _PROMPT},
+                            {"type": "image_url", "image_url": {"url": payload}},
+                        ],
+                    )
+                ]
+            )
     except Exception as exc:  # includes AIServiceError
         logger.info("Vision fallback unavailable: %s", exc)
         return VisionResult(reason="مدل بینایی در دسترس نیست")

@@ -238,7 +238,7 @@ def extract_docx(data: bytes) -> FileResult:
 
 
 def extract_text(data: bytes, filename: str = "") -> str:
-    """Extract text from PDF, Word or plain text based on the file type.
+    """Extract text from PDF, Word, Excel, PowerPoint or plain text.
 
     Args:
         data: Raw file bytes.
@@ -253,7 +253,16 @@ def extract_text(data: bytes, filename: str = "") -> str:
     name = (filename or "").lower()
     if name.endswith(".pdf") or data[:5] == b"%PDF-":
         return extract_pdf(data).text
-    if name.endswith(".docx") or data[:2] == b"PK":
+    if data[:2] == b"PK" or name.endswith((".docx", ".xlsx", ".pptx")):
+        kind = _zip_kind_for(data) or "docx"
+        if kind == "xlsx":
+            from .converters import read_xlsx_rows, rows_to_text
+
+            return rows_to_text(read_xlsx_rows(data))
+        if kind == "pptx":
+            from .converters import pptx_to_text
+
+            return pptx_to_text(data)
         return extract_docx(data).text
     if name.endswith((".txt", ".md", ".csv", ".json")):
         decoded = _decode_text(data)
@@ -264,7 +273,7 @@ def extract_text(data: bytes, filename: str = "") -> str:
     decoded = _decode_text(data)
     if decoded is not None:
         return decoded
-    raise FileToolError("این نوع فایل پشتیبانی نمی‌شود. (PDF، Word یا TXT)")
+    raise FileToolError("این نوع فایل پشتیبانی نمی‌شود. (PDF، Word، Excel، PowerPoint یا TXT)")
 
 
 #: Tried in order when decoding unknown payloads as text.
@@ -312,22 +321,49 @@ def _decode_text(data: bytes) -> str | None:
 # Magic-byte type detection (bytes beat extensions) + small derived caches
 # ---------------------------------------------------------------------------
 
-#: Image types Pillow can open.
-IMAGE_TYPES = frozenset({"jpg", "png", "webp", "gif", "bmp"})
+#: Image types Pillow can open (HEIC/HEIF included — ``open_image`` registers
+#: the pillow-heif plugin on demand).
+IMAGE_TYPES = frozenset({"jpg", "png", "webp", "gif", "bmp", "heic"})
+
+#: Audio types the converter can transcode (see :mod:`apps.files.converters`).
+AUDIO_TYPES = frozenset({"mp3", "ogg", "wav"})
 
 #: Extensions accepted when the bytes carry no signature at all.
-SUPPORTED_EXTENSIONS = frozenset({"pdf", "docx", "txt", "jpg", "png", "webp", "gif", "bmp"})
+SUPPORTED_EXTENSIONS = frozenset(
+    {
+        "pdf",
+        "docx",
+        "txt",
+        "jpg",
+        "png",
+        "webp",
+        "gif",
+        "bmp",
+        "heic",
+        "xlsx",
+        "pptx",
+        "mp3",
+        "ogg",
+        "wav",
+    }
+)
 
 #: Detected type → mime type, for results that keep the input's type.
 _MIME_BY_TYPE = {
     "pdf": "application/pdf",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "txt": "text/plain",
     "jpg": "image/jpeg",
     "png": "image/png",
     "webp": "image/webp",
     "gif": "image/gif",
     "bmp": "image/bmp",
+    "heic": "image/heic",
+    "mp3": "audio/mpeg",
+    "ogg": "audio/ogg",
+    "wav": "audio/wav",
 }
 
 #: TTL (seconds) for cheap-to-read, expensive-to-compute values: the type of a
@@ -405,13 +441,81 @@ def _sniff_magic(head: bytes) -> str | None:
         return "jpg"
     if head.startswith(b"\x89PNG"):
         return "png"
-    if head.startswith(b"RIFF") and b"WEBP" in head[:16]:
+    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
         return "webp"
+    if head.startswith(b"RIFF") and head[8:12] == b"WAVE":
+        return "wav"
+    if head.startswith(b"OggS"):
+        return "ogg"
+    if head.startswith(b"ID3") or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0):
+        return "mp3"
+    # ISO base media (HEIC/HEIF/AVIF): a ftyp box whose brand names the family.
+    if head[4:8] == b"ftyp":
+        brand = head[8:12]
+        if brand[:4] in {b"heic", b"heix", b"heif", b"mif1", b"msf1", b"heim"}:
+            return "heic"
+        if brand[:3] == b"avi":
+            return "heic"
     if head.startswith(b"GIF8"):
         return "gif"
     if head.startswith(b"BM"):
         return "bmp"
     return None
+
+
+#: OOXML/ODF containers are all zips: the entries tell them apart.
+_ZIP_MARKERS: tuple[tuple[str, str], ...] = (
+    ("word/document.xml", "docx"),
+    ("xl/workbook.xml", "xlsx"),
+    ("ppt/presentation.xml", "pptx"),
+    ("content.xml", "odt"),
+)
+
+
+def _zip_kind(handle: object) -> str | None:
+    """Classify a zip payload by the entries it carries.
+
+    Args:
+        handle: An open, seekable binary file object (path or ``BytesIO``).
+
+    Returns:
+        ``docx`` / ``xlsx`` / ``pptx`` / ``zip``, or ``None`` when the
+        archive cannot be opened at all (the caller then keeps the historical
+        ``docx`` answer instead of failing).
+    """
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(handle) as archive:  # type: ignore[call-overload]
+            names = set(archive.namelist())
+    except Exception:
+        return None
+    for marker, kind in _ZIP_MARKERS:
+        if marker in names:
+            return kind
+    if any(name.startswith("xl/") for name in names):
+        return "xlsx"
+    if any(name.startswith("ppt/") for name in names):
+        return "pptx"
+    return "zip"
+
+
+def _zip_kind_for(source: bytes | bytearray | str | Path) -> str | None:
+    """Classify a zip payload from bytes or a path (``None`` when unreadable).
+
+    Args:
+        source: Raw bytes, or a path to the file.
+
+    Returns:
+        ``docx`` / ``xlsx`` / ``pptx`` / ``zip``, or ``None``.
+    """
+    try:
+        if isinstance(source, (bytes, bytearray)):
+            return _zip_kind(io.BytesIO(bytes(source)))
+        with open(source, "rb") as handle:  # noqa: PTH123 - Path.open avoids the same dance
+            return _zip_kind(handle)
+    except Exception:
+        return None
 
 
 def detect_file_type(source: bytes | bytearray | str | Path, filename: str = "") -> str:
@@ -433,6 +537,9 @@ def detect_file_type(source: bytes | bytearray | str | Path, filename: str = "")
     if not head:
         return "unknown"
     magic = _sniff_magic(head)
+    if magic == "docx":
+        # Every OOXML file is a zip: open it and see what it really holds.
+        magic = _zip_kind_for(source) or "docx"
     if magic is not None:
         key = "files:type:" + hashlib.sha256(head[:64]).hexdigest()
         cached = _derived_get(key)
@@ -460,11 +567,14 @@ def file_group(kind: str) -> str:
         kind: Result of :func:`detect_file_type`.
 
     Returns:
-        ``"pdf"``, ``"docx"``, ``"txt"``, ``"img"`` or ``"unknown"``.
+        ``"pdf"``, ``"docx"``, ``"xlsx"``, ``"pptx"``, ``"txt"``, ``"img"``,
+        ``"audio"`` or ``"unknown"``.
     """
     if kind in IMAGE_TYPES:
         return "img"
-    if kind in {"pdf", "docx", "txt"}:
+    if kind in AUDIO_TYPES:
+        return "audio"
+    if kind in {"pdf", "docx", "txt", "xlsx", "pptx"}:
         return kind
     return "unknown"
 
@@ -481,12 +591,18 @@ def file_type_label(kind: str) -> str:
     labels = {
         "pdf": "PDF",
         "docx": "Word",
+        "xlsx": "Excel",
+        "pptx": "PowerPoint",
         "txt": "متن ساده",
         "jpg": "عکس JPG",
         "png": "عکس PNG",
         "webp": "عکس WEBP",
         "gif": "عکس GIF",
         "bmp": "عکس BMP",
+        "heic": "عکس HEIC",
+        "mp3": "صدای MP3",
+        "ogg": "صدای OGG",
+        "wav": "صدای WAV",
     }
     return labels.get(kind, "نامشخص")
 
@@ -524,8 +640,23 @@ def compress_text(text: str) -> bytes:
 # Conversion / merge / split / compress / OCR
 # ---------------------------------------------------------------------------
 
-#: Supported ``/convert`` targets.
-CONVERT_TARGETS = ("txt", "pdf", "docx", "md", "csv")
+#: Supported ``/convert`` targets (flag ``FILE_TOOLS_SUITE``): documents,
+#: spreadsheets, presentations, images and audio containers.
+CONVERT_TARGETS = (
+    "txt",
+    "pdf",
+    "docx",
+    "md",
+    "csv",
+    "xlsx",
+    "pptx",
+    "png",
+    "jpg",
+    "webp",
+    "mp3",
+    "ogg",
+    "wav",
+)
 
 
 def text_to_pdf(text: str) -> bytes:
@@ -600,6 +731,24 @@ def convert_text(text: str, target: str) -> FileResult:
             filename="converted.docx",
             mime_type=("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
             summary="🔄 تبدیل به Word انجام شد.",
+        )
+    if target == "xlsx":
+        from .converters import MIME_BY_TARGET, write_xlsx
+
+        return FileResult(
+            data=write_xlsx(text),
+            filename="converted.xlsx",
+            mime_type=MIME_BY_TARGET["xlsx"],
+            summary="🔄 تبدیل به Excel انجام شد.",
+        )
+    if target == "pptx":
+        from .converters import MIME_BY_TARGET, write_pptx
+
+        return FileResult(
+            data=write_pptx(text),
+            filename="converted.pptx",
+            mime_type=MIME_BY_TARGET["pptx"],
+            summary="🔄 تبدیل به PowerPoint انجام شد.",
         )
     raise FileToolError(f"فرمت مقصد پشتیبانی نمی‌شود. گزینه‌ها: {', '.join(CONVERT_TARGETS)}")
 
@@ -748,13 +897,13 @@ def convert_file(data: bytes, filename: str = "", target: str = "") -> FileResul
 
     The source type comes from :func:`detect_file_type`, so a PDF renamed to
     ``.txt`` is still handled as a PDF — and an image can become a PDF or go
-    through OCR instead of silently turning into garbage text.
+    through OCR instead of silently turning into garbage text. Spreadsheets,
+    presentations and audio take the same route (``FILE_TOOLS_SUITE``).
 
     Args:
         data: Source file bytes.
         filename: Source file name.
-        target: Destination format (``txt``, ``pdf``, ``docx``, ``md``,
-            ``csv`` or ``png``).
+        target: Destination format, see :data:`CONVERT_TARGETS`.
 
     Returns:
         A :class:`FileResult` carrying the converted bytes or text.
@@ -763,24 +912,54 @@ def convert_file(data: bytes, filename: str = "", target: str = "") -> FileResul
         FileToolError: For an unknown target or an impossible combination.
     """
     target = (target or "").strip().lower().lstrip(".")
+    if target == "jpeg":
+        target = "jpg"
     if not target:
         raise FileToolError("فرمت مقصد انتخاب نشده است.")
+    if target not in CONVERT_TARGETS:
+        raise FileToolError(f"فرمت مقصد پشتیبانی نمی‌شود. گزینه‌ها: {', '.join(CONVERT_TARGETS)}")
     group = file_group(detect_file_type(data, filename))
 
-    if target == "png":
-        if group != "pdf":
-            raise FileToolError("تبدیل به PNG فقط از فایل PDF ممکن است.")
-        return pdf_to_png(data, filename)
+    from . import converters
+
+    if group == "audio":
+        return converters.convert_audio(data, filename, target)
 
     if group == "img":
         if target == "pdf":
             return image_to_pdf(data, filename)
         if target == "txt":
             return ocr_image(data, language=resolve_ocr_language(""), filename=filename)
-        raise FileToolError("از تصویر فقط می‌شود به PDF یا متن (OCR) تبدیل کرد.")
+        if target in converters.IMAGE_TARGETS:
+            return converters.convert_image(data, filename, target)
+        raise FileToolError("از تصویر فقط می‌شود به PDF، متن (OCR)، PNG، JPG یا WEBP تبدیل کرد.")
 
-    if target not in CONVERT_TARGETS:
-        raise FileToolError(f"فرمت مقصد پشتیبانی نمی‌شود. گزینه‌ها: {', '.join(CONVERT_TARGETS)}")
+    if group == "pdf" and target in {"png", "jpg"}:
+        if target == "png":
+            return pdf_to_png(data, filename)
+        return converters.pdf_to_jpg(data, filename)
+
+    if group == "xlsx":
+        rows = converters.read_xlsx_rows(data)
+        if target == "csv":
+            return FileResult(
+                data=converters.rows_to_csv(rows).encode("utf-8"),
+                filename="converted.csv",
+                mime_type="text/csv",
+                summary="🔄 تبدیل Excel به CSV انجام شد.",
+            )
+        if target in {"txt", "md", "pdf", "docx"}:
+            return convert_text(converters.rows_to_text(rows), target)
+        raise FileToolError("از Excel فقط می‌شود به TXT، CSV، PDF یا DOCX تبدیل کرد.")
+
+    if group == "pptx":
+        if target in {"txt", "md", "pdf", "docx"}:
+            return convert_text(converters.pptx_to_text(data), target)
+        raise FileToolError("از PowerPoint فقط می‌شود به TXT، PDF یا DOCX تبدیل کرد.")
+
+    if target in converters.IMAGE_TARGETS or target in converters.AUDIO_TARGETS:
+        raise FileToolError("برای این فرمت مقصد، ابتدا فایل را به PDF یا TXT تبدیل کنید.")
+
     return convert_text(extract_text(data, filename), target)
 
 

@@ -265,7 +265,7 @@ def handle_support_menu_label(handler, chat_id: str, user_id: str, label: str) -
     Returns:
         ``True`` when the label belonged to the support section.
     """
-    if label in {"📩 پشتیبانی", "📩 پشتیبانی و ثبت تیکت"}:
+    if label in {"📩 پشتیبانی", "📩 پشتیبانی و تیکت", "📩 پشتیبانی و ثبت تیکت"}:
         set_pending(handler.platform_name, user_id, PENDING_MESSAGE)
         handler.send_message(chat_id, ASK_MESSAGE)
         return True

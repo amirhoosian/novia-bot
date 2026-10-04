@@ -49,6 +49,7 @@ from .services import (
     trim_spaces,
     word_count,
 )
+from .special import corrupt_file, repair_file
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,8 @@ ACTION_HELP: dict[str, str] = {
     str(FileAction.FIX_PERSIAN): "تصحیح حروف عربی ي و ك به ی و ک",
     str(FileAction.ADD_NUMBERS): "شماره‌گذاری ابتدای هر خط",
     str(FileAction.REVERSE_TEXT): "وارونه کردن ترتیب خطوط",
+    str(FileAction.CORRUPT): "خراب‌کردن عمدی فایل (هدر فایل عوض می‌شود) — /corrupt",
+    str(FileAction.REPAIR): "ترمیم فایل خراب‌شده PDF یا ZIP — /repair",
 }
 
 
@@ -212,6 +215,10 @@ def run_file_action(action: str, data: bytes, filename: str = "", argument: str 
         return archive_unlock(data, filename, argument)
     if action == FileAction.IMG_WATERMARK:
         return image_watermark(data, argument, filename)
+    if action == FileAction.CORRUPT:
+        return corrupt_file(data, filename)
+    if action == FileAction.REPAIR:
+        return repair_file(data, filename)
     if action == FileAction.STEG_HIDE:
         return steg_hide(data, argument, filename)
     if action == FileAction.STEG_REVEAL:
@@ -320,6 +327,7 @@ __all__ = [
     "CONVERT_TARGETS",
     "MAX_FILE_SIZE",
     "check_size",
+    "corrupt_file",
     "human_size",
     "FileAction",
     "FileResult",
@@ -327,6 +335,7 @@ __all__ = [
     "compress_text",
     "help_text",
     "merge_uploaded",
+    "repair_file",
     "run_file_action",
     "run_text_action",
     "save_result",

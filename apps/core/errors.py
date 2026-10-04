@@ -284,9 +284,68 @@ def handle_health_errors(handler, chat_id: str, user_id: str, _cmd: str = "") ->
     handler.send_message(chat_id, format_health_report())
 
 
+def classify_webhook_error(exc: BaseException) -> str:
+    """Classify one webhook exception for the strict (``WEBHOOK_STRICT``) path.
+
+    Three kinds, three HTTP answers (see
+    ``apps.bridge.views.BasePlatformWebhookAPIView._strict_response``):
+
+    ``"client"``
+        The payload itself is wrong (bad JSON, failed validation, broken
+        signature) — a retry would fail identically, so it answers ``400``.
+    ``"transient"``
+        The database or an upstream service timed out — the platform **must**
+        retry, so it answers ``503`` and the update is not lost.
+    ``"internal"``
+        Anything else (a bug): already recorded by :func:`record_error` and
+        answered ``200`` so a defect can never spin the retry loop.
+
+    Args:
+        exc: The exception raised while dispatching an update.
+
+    Returns:
+        ``"client"``, ``"transient"`` or ``"internal"``.
+    """
+    import json
+
+    from django.core.exceptions import SuspiciousOperation
+    from django.db import InterfaceError, OperationalError
+
+    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError, SuspiciousOperation)):
+        return "client"
+    if isinstance(exc, (OperationalError, InterfaceError, TimeoutError, ConnectionError)):
+        return "transient"
+    try:
+        from rest_framework.exceptions import APIException
+
+        if isinstance(exc, APIException):
+            code = int(getattr(exc, "status_code", 500) or 500)
+            return "client" if 400 <= code < 500 else "transient"
+    except ImportError:  # pragma: no cover - DRF is a hard dependency
+        pass
+    try:
+        from django.core.exceptions import ValidationError
+
+        if isinstance(exc, ValidationError):
+            return "client"
+    except ImportError:  # pragma: no cover - impossible, Django is required
+        pass
+    try:
+        import httpx
+
+        if isinstance(exc, httpx.TimeoutException):
+            return "transient"
+        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {502, 503, 504}:
+            return "transient"
+    except ImportError:  # pragma: no cover - httpx is a hard dependency
+        pass
+    return "internal"
+
+
 __all__ = [
     "STABLE_TEXT",
     "ErrorCaptureMiddleware",
+    "classify_webhook_error",
     "connect_signals",
     "current_trace_id",
     "format_health_report",

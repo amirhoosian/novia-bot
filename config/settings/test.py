@@ -59,3 +59,11 @@ os.environ.setdefault("TELEGRAM_ADMIN_USER_ID", "1008962574")
 os.environ.setdefault("PAYMENT_MODE", "card")
 os.environ.setdefault("BALE_PROVIDER_TOKEN", "")
 os.environ.setdefault("AI_API_KEY", "")
+
+# The suite is hermetic: the throttle windows are effectively disabled by
+# default so a test that posts dozens of updates never trips the limiter of
+# another test. `tests/test_rate_limiting.py` lowers them per test instead.
+RATE_LIMIT_PER_MIN = 100_000
+RATE_LIMIT_PER_HOUR = 100_000
+AI_RATE_LIMIT_PER_MIN = 100_000
+FILE_RATE_LIMIT_PER_MIN = 100_000

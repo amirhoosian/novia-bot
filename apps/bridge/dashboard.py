@@ -192,7 +192,7 @@ def plans_text(user_id: str, platform: str) -> str:
 
     balance = WalletService.balance_of(user_id=user_id, platform=platform)
     lines = [
-        "📦 خرید اشتراک و پلن‌ها",
+        "📦 خرید اشتراک & پلن‌ها",
         "━━━━━━━━━━━━━━━━━",
         f"⭐ وضعیت اشتراک: {_status_line(user_id, platform)}",
         f"💳 موجودی کیف پول: {balance:,} ریال",

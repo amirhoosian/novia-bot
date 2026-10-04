@@ -12,7 +12,7 @@ import logging
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from django.utils import timezone
 
@@ -61,6 +61,9 @@ FILE_ACTIONS = {
     FileAction.IMG_WATERMARK,
     FileAction.STEG_HIDE,
     FileAction.STEG_REVEAL,
+    # --- special (universal file suite) -----------------------------------
+    FileAction.CORRUPT,
+    FileAction.REPAIR,
 }
 
 #: File actions that are useless without one more detail typed by the user
@@ -646,6 +649,8 @@ _FILE_HINTS: dict[str, str] = {
     str(FileAction.PDF_ROTATE): "🔄 برای «چرخاندن صفحات» یک فایل PDF بفرست.",
     str(FileAction.PDF_DELETE_PAGES): "🗑 برای «حذف صفحات» یک فایل PDF بفرست.",
     str(FileAction.PDF_EXTRACT_PAGES): "✂️ برای «استخراج صفحات» یک فایل PDF بفرست.",
+    str(FileAction.CORRUPT): "🔥 برای «خراب‌کردن فایل» فایل مورد نظر را بفرست.",
+    str(FileAction.REPAIR): "🩹 برای «ترمیم فایل» فایل خراب‌شده (PDF یا ZIP) را بفرست.",
 }
 
 
@@ -699,6 +704,9 @@ MENU_LABELS: dict[str, str] = {
     "✏️ تصحیح حروف فارسی": str(FileAction.FIX_PERSIAN),
     "🔢 شماره‌گذاری خطوط": str(FileAction.ADD_NUMBERS),
     "↩️ وارونه‌سازی متن": str(FileAction.REVERSE_TEXT),
+    # --- special (universal file suite) -----------------------------------
+    "🔥 خراب‌کردن فایل": str(FileAction.CORRUPT),
+    "🩹 ترمیم فایل": str(FileAction.REPAIR),
     # --- protection / hiding -------------------------------------------
     "🔒 قفل فایل": str(FileAction.ARCHIVE_LOCK),
     "🔓 باز کردن قفل فایل": str(FileAction.ARCHIVE_UNLOCK),
@@ -935,6 +943,55 @@ def _run_stored(
     )
 
 
+def _run_tool(action: str, data: bytes, name: str, argument: str) -> FileResult:
+    """Execute one file tool, off the request thread when the flag is on.
+
+    With ``FILE_TOOLS_SUITE`` enabled the run goes through the bounded worker
+    pool of :mod:`apps.files.executor` (concurrent runs stay bounded and a
+    stuck tool is reported instead of pinning a gunicorn worker forever).
+    Flag off keeps the historical in-thread call verbatim.
+
+    Args:
+        action: Action id to run.
+        data: Source bytes.
+        name: Source file name.
+        argument: Command argument.
+
+    Returns:
+        The tool :class:`~apps.files.services.FileResult`.
+    """
+    from config.feature_flags import FEATURE_FLAGS
+
+    if not FEATURE_FLAGS["FILE_TOOLS_SUITE"]:
+        # [DISABLED:FILE_TOOLS_SUITE] synchronous execution on the request
+        # thread. Re-enable: FEATURE_FILE_TOOLS_SUITE=true
+        return run_file_action(action, data, name, argument)
+    from .executor import run_tool
+    from .services import FileResult
+
+    return cast(FileResult, run_tool(run_file_action, action, data, name, argument))
+
+
+def _throttle_text_action(handler: CommandHandler, chat_id: str, user_id: str) -> bool:
+    """Apply the per-user window to a text-only tool run.
+
+    Args:
+        handler: Command handler.
+        chat_id: Chat the answer goes to.
+        user_id: User id.
+
+    Returns:
+        ``True`` when the run must be skipped (the notice was already sent).
+    """
+    from apps.core import ratelimit
+
+    key = ratelimit.key_for(handler.platform_name, user_id)
+    if ratelimit.check("file", key).allowed:
+        return False
+    handler.send_message(chat_id, ratelimit.NOTICE)
+    return True
+
+
 def _run_text(
     handler: CommandHandler,
     chat_id: str,
@@ -944,6 +1001,8 @@ def _run_text(
     argument: str = "",
 ) -> None:
     """Execute a text action and send the result (never raises)."""
+    if _throttle_text_action(handler, chat_id, user_id):
+        return
     try:
         result = run_text_action(action, text, argument)
     except FileToolError as exc:
@@ -1498,6 +1557,16 @@ def _process(
         return True
 
     from apps.billing.services import QuotaError, QuotaService
+    from apps.core import ratelimit
+
+    # Per-user sliding window (flag RATE_LIMITING): a flooded tool user is told
+    # exactly once per cooldown window and the run is skipped — their file is
+    # cleaned up like any other failure.
+    throttle_key = ratelimit.key_for(handler.platform_name, user_id)
+    if not ratelimit.check("file", throttle_key).allowed:
+        progress.finish(ratelimit.NOTICE)
+        _finish_temp(temp, "rate_limited")
+        return True
 
     try:
         check_size(data)
@@ -1510,7 +1579,7 @@ def _process(
             action=action,
             detail={"file_name": str(name)[:100], "size_bytes": len(data)},
         )
-        result = run_file_action(action, data, name, argument)
+        result = _run_tool(action, data, name, argument)
     except QuotaError as exc:
         progress.fail(str(exc))
         _finish_temp(temp, str(exc))

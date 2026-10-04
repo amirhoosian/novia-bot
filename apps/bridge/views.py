@@ -704,6 +704,13 @@ class BasePlatformWebhookAPIView(APIView):
         ``200`` — the platform must never retry a message we already broke on
         — and the failure is persisted by the error monitor first.
 
+        With ``WEBHOOK_STRICT`` **on** the answer instead follows the *kind*
+        of failure (see :meth:`_strict_response`): a malformed payload answers
+        ``400`` (a retry cannot fix it), a transient DB/service timeout answers
+        ``503`` (the platform retries and the message is not lost), and
+        anything else still answers ``200`` so a bug can never spin the
+        platform's retry loop.
+
         Args:
             request: The incoming webhook request.
 
@@ -723,7 +730,79 @@ class BasePlatformWebhookAPIView(APIView):
                 platform=self.source_platform,
                 context={"method": str(getattr(request, "method", "POST"))},
             )
+            if FEATURE_FLAGS["WEBHOOK_STRICT"]:
+                return self._strict_response(exc)
             return Response({"ok": True, "error": "handled"}, status=status.HTTP_200_OK)
+
+    def _strict_response(self, exc: Exception) -> Response:
+        """Translate one webhook exception into its strict HTTP answer.
+
+        Args:
+            exc: The exception :meth:`_dispatch` raised.
+
+        Returns:
+            ``400`` for a client error (bad JSON/signature/validation — a
+            retry would fail the same way), ``503`` for a transient
+            DB/service timeout (the platform **must** retry) and ``200`` for
+            anything else (already recorded by :func:`record_error`).
+        """
+        from apps.core.errors import classify_webhook_error
+
+        kind = classify_webhook_error(exc)
+        if kind == "client":
+            return Response(
+                {"ok": False, "error": "bad_request", "detail": str(exc)[:500]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if kind == "transient":
+            return Response(
+                {"ok": False, "error": "transient", "retry": True},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers={"Retry-After": "5"},
+            )
+        return Response({"ok": True, "error": "handled"}, status=status.HTTP_200_OK)
+
+    def _throttle(self, data: dict):
+        """Apply the per-user sliding window to this update (flag on only).
+
+        Payments are never throttled — money must not be dropped by a rate
+        limit, exactly like it is never dropped by the maintenance gate.
+
+        Args:
+            data: Raw webhook JSON body.
+
+        Returns:
+            ``None`` when the update may proceed, otherwise the ``429``
+            response carrying the Persian notice (also sent to the user's
+            private message, once per cooldown window).
+        """
+        from apps.core import ratelimit
+
+        if data.get("pre_checkout_query") or data.get("successful_payment"):
+            return None
+        message = data.get("message") if isinstance(data.get("message"), dict) else {}
+        if message.get("successful_payment"):
+            return None
+        chat_id, user_id = self._update_actor(data)
+        if not user_id:
+            return None
+        key = ratelimit.key_for(self.source_platform, user_id)
+        decision = ratelimit.check("webhook", key)
+        if decision.allowed:
+            return None
+        if ratelimit.notice_due("webhook", key):
+            self._notify(self.source_platform, chat_id or user_id, ratelimit.NOTICE)
+        logger.warning("Rate limited %s update from %s", self.source_platform, user_id)
+        return Response(
+            {
+                "ok": False,
+                "event": "rate_limited",
+                "detail": ratelimit.NOTICE,
+                "retry_after": int(decision.retry_after),
+            },
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(int(decision.retry_after))},
+        )
 
     def _dispatch(self, request, *args, **kwargs):
         """Handle one authorised webhook update (may raise; see :meth:`_post`)."""
@@ -736,6 +815,10 @@ class BasePlatformWebhookAPIView(APIView):
         gate = self._gate_update(data)
         if gate:
             return Response({"ok": True, "event": gate}, status=status.HTTP_200_OK)
+
+        throttled = self._throttle(data)
+        if throttled is not None:
+            return throttled
 
         # An admin forwarding a post out of the target channel configures the
         # log channel in one gesture — handled before any text routing, so a

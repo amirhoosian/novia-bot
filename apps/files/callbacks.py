@@ -39,8 +39,11 @@ PICKER_ACTION = "tools"
 #: :mod:`apps.files.keyboards` only to keep the dispatch table in one module.
 CONVERT_PREFIX = "convert:"
 
-#: Destination formats ``convert_file`` accepts (``png`` is PDF-only).
-CONVERTIBLE_TARGETS = frozenset({"txt", "pdf", "docx", "md", "csv", "png"})
+#: Destination formats ``convert_file`` accepts (image and audio targets are
+#: only reachable from the right source group, see ``CONVERT_TARGETS_BY_GROUP``).
+CONVERTIBLE_TARGETS = frozenset(
+    {"txt", "pdf", "docx", "md", "csv", "xlsx", "pptx", "png", "jpg", "webp", "mp3", "ogg", "wav"}
+)
 
 
 def _ack(platform: str, callback_query_id: str) -> None:

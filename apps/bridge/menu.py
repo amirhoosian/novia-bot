@@ -22,12 +22,14 @@ logger = logging.getLogger(__name__)
 
 #: Hard-keyboard label → the screen it opens (labels handled by a command or
 #: by the support app are listed here too, so nothing is silently dropped).
-#: Carries both the ``MENU_V2`` rows and the legacy labels: a client whose
-#: keyboard predates the rollout must keep navigating.
+#: Carries the ``MENU_V2`` rows, the relabelled predecessors of those rows and
+#: the legacy labels: a client whose keyboard predates the rollout must keep
+#: navigating.
 SCREEN_LABELS: dict[str, str] = {
     "📚 خدمات دانشجویی": kb.HOME,
     "🤖 هوش مصنوعی": kb.AI,
     "🤖 ابزارهای هوش مصنوعی": kb.AI,
+    "🛠️ ابزارهای هوش مصنوعی و فایل": kb.AI,
     "ℹ️ راهنما": kb.HELP,
 }
 
@@ -42,7 +44,7 @@ def _account_text(handler: CommandHandler, user_id: str) -> str:
     Returns:
         The Persian card text.
     """
-    plans_key = "📦 خرید اشتراک و پلن‌ها" if FEATURE_FLAGS["MENU_V2"] else "💎 اشتراک من"
+    plans_key = "📦 خرید اشتراک & پلن‌ها" if FEATURE_FLAGS["MENU_V2"] else "💎 اشتراک من"
     wallet_key = "💳 کیف پول من" if FEATURE_FLAGS["MENU_V2"] else "💰 کیف پول"
     return (
         "👤 حساب کاربری\n"
@@ -84,7 +86,7 @@ def handle_main_menu_text(handler: CommandHandler, chat_id: str, user_id: str, t
     if label in {"💰 کیف پول", "💳 کیف پول من"}:
         handler.handle_wallet(chat_id, user_id)
         return True
-    if label == "📦 خرید اشتراک و پلن‌ها":
+    if label in {"📦 خرید اشتراک & پلن‌ها", "📦 خرید اشتراک و پلن‌ها"}:
         # The plans dashboard: subscription status + the buyable tiers.
         handler.handle_plans(chat_id, user_id)
         return True
@@ -99,7 +101,12 @@ def handle_main_menu_text(handler: CommandHandler, chat_id: str, user_id: str, t
         handler.send_screen(chat_id, _account_text(handler, user_id), kb.HOME)
         return True
 
-    if label in {"📩 پشتیبانی", "📩 پشتیبانی و ثبت تیکت", "📋 تیکت‌های من"}:
+    if label in {
+        "📩 پشتیبانی",
+        "📩 پشتیبانی و تیکت",
+        "📩 پشتیبانی و ثبت تیکت",
+        "📋 تیکت‌های من",
+    }:
         if not FEATURE_FLAGS["SUPPORT"]:
             handler.send_message(chat_id, "🚧 بخش پشتیبانی هنوز فعال نیست.")
             return True

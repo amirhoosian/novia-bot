@@ -145,3 +145,26 @@ CELERY_TASK_ALWAYS_EAGER = (not FEATURE_FLAGS["ASYNC_TASKS"]) or (
 )
 CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_TIME_LIMIT = int(os.getenv("CELERY_TASK_TIME_LIMIT", "300"))
+
+# --- per-user rate limiting (flag RATE_LIMITING) ---------------------------
+# Sliding windows enforced by apps/core/ratelimit.py in front of the webhook,
+# the AI gateway and the file tools. `0` switches a window off.
+RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "30"))
+RATE_LIMIT_PER_HOUR = int(os.getenv("RATE_LIMIT_PER_HOUR", "100"))
+AI_RATE_LIMIT_PER_MIN = int(os.getenv("AI_RATE_LIMIT_PER_MIN", "20"))
+FILE_RATE_LIMIT_PER_MIN = int(os.getenv("FILE_RATE_LIMIT_PER_MIN", "20"))
+
+# --- AI token quotas (flag AI_QUOTAS) --------------------------------------
+# Tier ceilings in tokens (input + output) for the daily and the monthly
+# window. A plan's `quotas` payload (`ai_tokens_per_day` /
+# `ai_tokens_per_month`) overrides these; `0` means "unlimited".
+AI_TOKENS_PER_DAY_FREE = int(os.getenv("AI_TOKENS_PER_DAY_FREE", "40000"))
+AI_TOKENS_PER_MONTH_FREE = int(os.getenv("AI_TOKENS_PER_MONTH_FREE", "800000"))
+AI_TOKENS_PER_DAY_PAID = int(os.getenv("AI_TOKENS_PER_DAY_PAID", "400000"))
+AI_TOKENS_PER_MONTH_PAID = int(os.getenv("AI_TOKENS_PER_MONTH_PAID", "8000000"))
+
+# --- universal file suite (flag FILE_TOOLS_SUITE) --------------------------
+# Upper bound of one tool run: the async executor hands the file back (with a
+# Persian message) instead of blocking a gunicorn worker forever.
+FILE_TOOL_TIMEOUT_SECONDS = int(os.getenv("FILE_TOOL_TIMEOUT_SECONDS", "120"))
+FILE_TOOL_WORKERS = int(os.getenv("FILE_TOOL_WORKERS", "4"))

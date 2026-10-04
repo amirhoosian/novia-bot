@@ -81,12 +81,35 @@ MENU_KEYBOARD: list[list[str]] = [
 
 #: The ``MENU_V2`` reply keyboard — every regular user (product spec rows).
 USER_MENU_KEYBOARD: list[list[str]] = [
-    ["🤖 ابزارهای هوش مصنوعی"],
-    ["💳 کیف پول من", "📦 خرید اشتراک و پلن‌ها"],
-    ["📩 پشتیبانی و ثبت تیکت", "👤 حساب کاربری"],
+    ["🛠️ ابزارهای هوش مصنوعی و فایل"],
+    ["💳 کیف پول من", "📦 خرید اشتراک & پلن‌ها"],
+    ["📩 پشتیبانی و تیکت", "👤 حساب کاربری"],
 ]
 
-#: Extra row appended for admins only — the glass admin-panel trigger.
+#: The combined AI + file tools row label (owned by *both* switches).
+TOOLS_LABEL = "🛠️ ابزارهای هوش مصنوعی و فایل"
+
+# Switch names, imported once so the keyboards never hardcode a string.
+AI_KEY = "AI_ENABLED"
+FILES_KEY = "FILE_TOOLS_ENABLED"
+PAYMENTS_KEY = "PAYMENTS_ENABLED"
+
+#: Reply-keyboard label → the switch that hides it ("" = never hidden).
+SERVICE_LABELS: dict[str, str] = {
+    "💳 کیف پول من": PAYMENTS_KEY,
+    "📦 خرید اشتراک & پلن‌ها": PAYMENTS_KEY,
+}
+
+#: The labels the very first ``MENU_V2`` rollout used. A client whose keyboard
+#: predates the relabel must keep navigating, so both generations are routed
+#: (see :mod:`apps.bridge.menu`).
+PREVIOUS_MENU_V2_LABELS: tuple[str, ...] = (
+    "🤖 ابزارهای هوش مصنوعی",
+    "📦 خرید اشتراک و پلن‌ها",
+    "📩 پشتیبانی و ثبت تیکت",
+)
+
+#: Extra row prepended for admins only — the glass admin-panel trigger.
 ADMIN_TRIGGER_LABEL = "⚙️ پنل مدیریت ارشد"
 
 #: Text sent together with the reply keyboard while ``MENU_V2`` is off.
@@ -99,9 +122,9 @@ MENU_INTRO = (
 #: ``MENU_V2`` intro — explains the five keys and the admin trigger.
 MENU_INTRO_V2 = (
     "👇 دکمه‌های زیر همیشه در پایین صفحه در دسترس شما هستند:\n"
-    "🤖 ابزارهای هوش مصنوعی — پرسش، خلاصه و ترجمه\n"
-    "💳 کیف پول من و 📦 خرید اشتراک — موجودی، پلن‌ها و خرید\n"
-    "📩 پشتیبانی و ثبت تیکت — پیام مستقیم به ادمین"
+    "🛠️ ابزارهای هوش مصنوعی و فایل — پرسش، خلاصه، ترجمه و ابزارهای فایل\n"
+    "💳 کیف پول من و 📦 خرید اشتراک & پلن‌ها — موجودی، پلن‌ها و خرید\n"
+    "📩 پشتیبانی و تیکت — پیام مستقیم به ادمین"
 )
 
 #: The universal close button: label + ``callback_data``.
@@ -137,6 +160,160 @@ def with_close(rows: list[list[tuple[str, str]]]) -> list[list[tuple[str, str]]]
     return [*rows, extra] if extra else rows
 
 
+# ---------------------------------------------------------------------------
+# Strict visibility policy
+# ---------------------------------------------------------------------------
+# A service the owner switched off must not leave a dead button behind: the
+# button is removed from the rendered markup entirely, so a user never meets a
+# "not available" popup. These helpers own that decision so the reply keyboard
+# and every inline panel stay consistent.
+
+
+def _service_of(label: str) -> str:
+    """Return the service switch that governs a reply-keyboard label.
+
+    The combined tools row covers **both** AI and files, so it survives while
+    either is on and disappears only when both are hidden.
+
+    Args:
+        label: A reply-keyboard button label.
+
+    Returns:
+        The switch name, or ``""`` when the label is unconditional.
+    """
+    from apps.core import bot_settings
+
+    if label == TOOLS_LABEL:
+        ai_on = bot_settings.service_visible(AI_KEY)
+        files_on = bot_settings.service_visible(FILES_KEY)
+        return "" if ai_on or files_on else AI_KEY
+    return SERVICE_LABELS.get(label, "")
+
+
+def _balance(rows: list[list[str]]) -> list[list[str]]:
+    """Keep the grid tidy after hiding without disturbing the spec layout.
+
+    Hiding a label can leave a row with a single button (which Telegram renders
+    full width). That is already balanced, so the row structure is preserved
+    as-is; only rows that lost *every* button were already dropped by the
+    caller. Re-packing would silently reorder the owner's admin trigger row, so
+    the rows are returned unchanged apart from being copied.
+
+    Args:
+        rows: Rows after hiding (no empty rows).
+
+    Returns:
+        The same rows, each copied.
+    """
+    return [list(row) for row in rows]
+
+
+def prune_rows(
+    rows: list[list[str]], *, user_id: str = "", platform: str | None = None
+) -> list[list[str]]:
+    """Drop the reply-keyboard labels whose service is hidden.
+
+    Args:
+        rows: Rows as defined in :data:`USER_MENU_KEYBOARD`.
+        user_id: Viewer id — the owner keeps every row so a hidden service can
+            always be turned back on from the panel.
+        platform: Platform name for the owner lookup.
+
+    Returns:
+        The rows to render: hidden labels removed, emptied rows dropped and the
+        survivors re-balanced.
+    """
+    from apps.core import bot_settings
+
+    if not FEATURE_FLAGS["SERVICE_TOGGLES"]:
+        # [DISABLED:SERVICE_TOGGLES] every row stays visible.
+        # Re-enable: FEATURE_SERVICE_TOGGLES=true
+        return [list(row) for row in rows]
+    kept: list[list[str]] = []
+    for row in rows:
+        visible = []
+        for label in row:
+            service = _service_of(label)
+            if service and not bot_settings.service_visible(
+                service, user_id=user_id, platform=platform
+            ):
+                continue
+            visible.append(label)
+        if visible:
+            kept.append(visible)
+    return _balance(kept)
+
+
+#: ``callback_data`` prefixes that each service switch owns ("" = always shown).
+_INLINE_SERVICE_PREFIXES: dict[str, str] = {
+    "nav:ai": AI_KEY,
+    "ai:": AI_KEY,
+    "nav:files": FILES_KEY,
+    "f:": FILES_KEY,
+    "nav:wallet": PAYMENTS_KEY,
+    "nav:subs": PAYMENTS_KEY,
+    "nav:plans": PAYMENTS_KEY,
+    "w:": PAYMENTS_KEY,
+    "s:": PAYMENTS_KEY,
+}
+
+
+def _inline_service(data: str) -> str:
+    """Return the switch governing one inline ``callback_data``.
+
+    Args:
+        data: Raw ``callback_data``.
+
+    Returns:
+        The switch name, or ``""`` when the button is unconditional (help,
+        about, close, back, status …).
+    """
+    if not FEATURE_FLAGS["SERVICE_TOGGLES"]:
+        return ""
+    for prefix, service in _INLINE_SERVICE_PREFIXES.items():
+        if data.startswith(prefix):
+            return service
+    return ""
+
+
+def prune_inline(
+    rows: list[list[tuple[str, str]]],
+    *,
+    user_id: str = "",
+    platform: str | None = None,
+) -> list[list[tuple[str, str]]]:
+    """Drop inline buttons (and now-empty rows) whose service is hidden.
+
+    Args:
+        rows: Inline button rows.
+        user_id: Viewer id (the owner keeps everything).
+        platform: Platform name for the owner lookup.
+
+    Returns:
+        The rows to render, with hidden buttons removed and any row that lost
+        every button dropped as well.
+    """
+    from apps.core import bot_settings
+
+    if not FEATURE_FLAGS["SERVICE_TOGGLES"]:
+        # [DISABLED:SERVICE_TOGGLES] every button stays visible.
+        # Re-enable: FEATURE_SERVICE_TOGGLES=true
+        return rows
+    out: list[list[tuple[str, str]]] = []
+    for row in rows:
+        keep = [
+            (label, data)
+            for label, data in row
+            if not _inline_service(data)
+            or bot_settings.service_visible(
+                _inline_service(data), user_id=user_id, platform=platform
+            )
+        ]
+        if keep:
+            out.append(keep)
+    return out
+
+
 def _is_admin(user_id: str, platform: str) -> bool:
     """Whether the reply keyboard of this user must carry the admin trigger.
 
@@ -168,8 +345,9 @@ def menu_keyboard_for(user_id: str, platform: str) -> list[list[str]]:
         platform: Platform name.
 
     Returns:
-        The ``MENU_V2`` rows — plus the ``⚙️ پنل مدیریت ارشد`` row for
-        admins; the legacy keyboard while ``MENU_V2`` is off.
+        The ``MENU_V2`` rows — plus the owner/admin ``⚙️ پنل مدیریت ارشد``
+        row as the **top** row (product spec: an exclusive first row for the
+        owner / super-admin); the legacy keyboard while ``MENU_V2`` is off.
     """
     if not FEATURE_FLAGS["MENU_V2"]:
         # [DISABLED:MENU_V2] the four-row legacy keyboard.
@@ -177,8 +355,10 @@ def menu_keyboard_for(user_id: str, platform: str) -> list[list[str]]:
         return [list(row) for row in MENU_KEYBOARD]
     rows = [list(row) for row in USER_MENU_KEYBOARD]
     if _is_admin(user_id, platform):
-        rows.append([ADMIN_TRIGGER_LABEL])
-    return rows
+        rows.insert(0, [ADMIN_TRIGGER_LABEL])
+    # Strict visibility: rows whose service is switched off never reach the
+    # chat at all (the owner keeps everything so they can re-enable them).
+    return prune_rows(rows, user_id=user_id, platform=platform)
 
 
 def menu_intro() -> str:
@@ -206,23 +386,34 @@ def menu_labels() -> list[str]:
     """
     labels = [label for row in USER_MENU_KEYBOARD for label in row]
     labels.append(ADMIN_TRIGGER_LABEL)
+    labels += list(PREVIOUS_MENU_V2_LABELS)
     labels += [label for row in MENU_KEYBOARD for label in row]
     return labels
 
 
-def main_menu_ikb() -> dict:
+def main_menu_ikb(*, user_id: str = "", platform: str | None = None) -> dict:
     """Main menu shown after /start and on the home screen.
 
+    Args:
+        user_id: Viewer id, so the owner keeps buttons for services they have
+            switched off (otherwise nobody could turn them back on).
+        platform: Platform name for the owner lookup.
+
     Returns:
-        An ``InlineKeyboardMarkup`` with the five main sections.
+        An ``InlineKeyboardMarkup`` with the main sections. Sections whose
+        service is hidden are absent — never rendered as a dead button.
     """
     return build_inline_markup(
-        with_close(
-            [
-                [nav_button("🤖 هوش مصنوعی", AI), nav_button("🧰 ابزار فایل", FILES)],
-                [nav_button("👛 کیف پول", WALLET), nav_button("⭐ اشتراک", SUBS)],
-                [nav_button("❓ راهنما", HELP), nav_button("ℹ️ درباره", ABOUT)],
-            ]
+        prune_inline(
+            with_close(
+                [
+                    [nav_button("🤖 هوش مصنوعی", AI), nav_button("🧰 ابزار فایل", FILES)],
+                    [nav_button("👛 کیف پول", WALLET), nav_button("⭐ اشتراک", SUBS)],
+                    [nav_button("❓ راهنما", HELP), nav_button("ℹ️ درباره", ABOUT)],
+                ]
+            ),
+            user_id=user_id,
+            platform=platform,
         )
     )
 
@@ -262,67 +453,75 @@ def files_ikb() -> dict:
     way. Every label here is one of :data:`apps.files.commands.MENU_LABELS`
     exactly once — ``test_every_menu_label_matches_the_keyboard`` enforces it.
 
+    The last "🛠 ابزارهای ویژه" row (🔥 خراب‌کردن / 🩹 ترمیم) is only built
+    while ``FILE_TOOLS_SUITE`` is on.
+
     Returns:
         An ``InlineKeyboardMarkup`` with all the offline tools plus home.
     """
-    return build_inline_markup(
-        with_close(
+    rows: list[list[tuple[str, str]]] = [
+        # 📄 PDF
+        [act_button("🧩 ادغام", "f:merge"), act_button("✂️ تقسیم", "f:split")],
+        [
+            act_button("🗜 فشرده‌سازی", "f:compress"),
+            act_button("📄 استخراج متن", "f:extract"),
+        ],
+        [act_button("🔄 تبدیل", "f:convert"), act_button("🔒 قفل PDF", "f:pdf_lock")],
+        [
+            act_button("🔓 باز کردن قفل", "f:pdf_unlock"),
+            act_button("💧 واترمارک", "f:pdf_watermark"),
+        ],
+        [
+            act_button("🔄 چرخاندن صفحات", "f:pdf_rotate"),
+            act_button("🗑 حذف صفحات", "f:pdf_delete_pages"),
+        ],
+        [act_button("✂️ استخراج صفحات", "f:pdf_extract_pages")],
+        # 🖼️ عکس
+        [
+            act_button("🖼️ عکس به PDF", "f:img2pdf"),
+            act_button("🔍 تایپ نوری (OCR)", "f:ocr"),
+        ],
+        [
+            act_button("🖼️ PDF به عکس", "f:pdf2img"),
+            act_button("🎛 تغییر اندازه", "f:resize"),
+        ],
+        [act_button("🗜️ فشرده‌سازی عکس", "f:compress_img")],
+        # 📝 متن
+        [
+            act_button("🔢 شمارش کلمات", "f:wordcount"),
+            act_button("🔢 شمارش عبارت", "f:count"),
+        ],
+        [act_button("🧹 حذف تکراری", "f:dedupe"), act_button("✂️ حذف فاصله", "f:trim")],
+        [act_button("🔠 بزرگ", "f:upper"), act_button("🔡 کوچک", "f:lower")],
+        [
+            act_button("🔤 مرتب‌سازی خطوط", "f:sort_lines"),
+            act_button("✏️ تصحیح حروف فارسی", "f:fix_persian"),
+        ],
+        [
+            act_button("🔢 شماره‌گذاری خطوط", "f:add_numbers"),
+            act_button("↩️ وارونه‌سازی متن", "f:reverse_text"),
+        ],
+        # 🔒 امنیت و مخفی‌سازی
+        [
+            act_button("🔒 قفل فایل", "f:archive_lock"),
+            act_button("🔓 باز کردن قفل فایل", "f:archive_unlock"),
+        ],
+        [
+            act_button("💧 واترمارک عکس", "f:img_watermark"),
+            act_button("🕵️ متن مخفی", "f:steg_hide"),
+        ],
+        [act_button("👁 استخراج متن مخفی", "f:steg_reveal")],
+    ]
+    if FEATURE_FLAGS["FILE_TOOLS_SUITE"]:
+        # 🛠 ابزارهای ویژه
+        rows.append(
             [
-                # 📄 PDF
-                [act_button("🧩 ادغام", "f:merge"), act_button("✂️ تقسیم", "f:split")],
-                [
-                    act_button("🗜 فشرده‌سازی", "f:compress"),
-                    act_button("📄 استخراج متن", "f:extract"),
-                ],
-                [act_button("🔄 تبدیل", "f:convert"), act_button("🔒 قفل PDF", "f:pdf_lock")],
-                [
-                    act_button("🔓 باز کردن قفل", "f:pdf_unlock"),
-                    act_button("💧 واترمارک", "f:pdf_watermark"),
-                ],
-                [
-                    act_button("🔄 چرخاندن صفحات", "f:pdf_rotate"),
-                    act_button("🗑 حذف صفحات", "f:pdf_delete_pages"),
-                ],
-                [act_button("✂️ استخراج صفحات", "f:pdf_extract_pages")],
-                # 🖼️ عکس
-                [
-                    act_button("🖼️ عکس به PDF", "f:img2pdf"),
-                    act_button("🔍 تایپ نوری (OCR)", "f:ocr"),
-                ],
-                [
-                    act_button("🖼️ PDF به عکس", "f:pdf2img"),
-                    act_button("🎛 تغییر اندازه", "f:resize"),
-                ],
-                [act_button("🗜️ فشرده‌سازی عکس", "f:compress_img")],
-                # 📝 متن
-                [
-                    act_button("🔢 شمارش کلمات", "f:wordcount"),
-                    act_button("🔢 شمارش عبارت", "f:count"),
-                ],
-                [act_button("🧹 حذف تکراری", "f:dedupe"), act_button("✂️ حذف فاصله", "f:trim")],
-                [act_button("🔠 بزرگ", "f:upper"), act_button("🔡 کوچک", "f:lower")],
-                [
-                    act_button("🔤 مرتب‌سازی خطوط", "f:sort_lines"),
-                    act_button("✏️ تصحیح حروف فارسی", "f:fix_persian"),
-                ],
-                [
-                    act_button("🔢 شماره‌گذاری خطوط", "f:add_numbers"),
-                    act_button("↩️ وارونه‌سازی متن", "f:reverse_text"),
-                ],
-                # 🔒 امنیت و مخفی‌سازی
-                [
-                    act_button("🔒 قفل فایل", "f:archive_lock"),
-                    act_button("🔓 باز کردن قفل فایل", "f:archive_unlock"),
-                ],
-                [
-                    act_button("💧 واترمارک عکس", "f:img_watermark"),
-                    act_button("🕵️ متن مخفی", "f:steg_hide"),
-                ],
-                [act_button("👁 استخراج متن مخفی", "f:steg_reveal")],
-                back_home(),
+                act_button("🔥 خراب‌کردن فایل", "f:corrupt"),
+                act_button("🩹 ترمیم فایل", "f:repair"),
             ]
         )
-    )
+    rows.append(back_home())
+    return build_inline_markup(with_close(rows))
 
 
 #: ``callback_data`` prefix of a "run this tool on this stored file" button.

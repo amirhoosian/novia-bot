@@ -600,7 +600,7 @@ def webapp_ask(request):
     if not FEATURE_FLAGS["AI_ASK"]:
         return _rejected("دستیار هوش مصنوعی غیرفعال است.")
     try:
-        _authenticate(request)
+        caller = _authenticate(request)
     except MiniAppError as exc:
         return _rejected(str(exc))
 
@@ -612,7 +612,7 @@ def webapp_ask(request):
             {"ok": False, "error": "سؤالتان را بنویسید."}, status=status.HTTP_400_BAD_REQUEST
         )
     try:
-        text = answer(question)
+        text = answer(question, user_id=caller, platform=PLATFORM, feature="webapp_ask")
     except AICommandError as exc:
         return Response({"ok": False, "error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except Exception:  # pragma: no cover - provider/network failures

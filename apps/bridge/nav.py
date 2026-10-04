@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 
+from config.feature_flags import FEATURE_FLAGS
+
 from . import keyboards as K
 from .callbacks import register_callback
 from .uistate import remember_render, retire_message
@@ -116,9 +118,18 @@ def screen_text(screen: str) -> str:
         screen: Screen id.
 
     Returns:
-        The Persian screen text.
+        The Persian screen text (the file screen also lists the special tools
+        while ``FILE_TOOLS_SUITE`` is on).
     """
-    return _SCREEN_TEXT.get(screen, _SCREEN_TEXT[K.HOME])
+    text = _SCREEN_TEXT.get(screen, _SCREEN_TEXT[K.HOME])
+    if screen == K.FILES and FEATURE_FLAGS["FILE_TOOLS_SUITE"]:
+        return (
+            f"{text}\n\n"
+            "🛠 <b>ابزارهای ویژه</b>\n"
+            "🔥 خراب‌کردن فایل — هدر فایل عمداً خراب می‌شود\n"
+            "🩹 ترمیم فایل — بازسازی PDF یا آرشیو آسیب‌دیده"
+        )
+    return text
 
 
 def _connector(platform: str):
@@ -186,7 +197,11 @@ def show_screen(
         platform=platform,
         chat_id=chat_id,
         text=text or screen_text(screen),
-        markup=markup if markup is not None else K.keyboard_for(screen) or K.main_menu_ikb(),
+        markup=(
+            markup
+            if markup is not None
+            else K.keyboard_for(screen) or K.main_menu_ikb(user_id=user_id, platform=platform)
+        ),
         message_id=message_id,
         user_id=user_id,
     )

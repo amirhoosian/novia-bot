@@ -24,6 +24,11 @@ variable in ``.env``::
     FEATURE_MENU_V2=true
     FEATURE_USER_DASHBOARDS=true
     FEATURE_PANEL_LIFECYCLE=true
+    FEATURE_RATE_LIMITING=true
+    FEATURE_AI_QUOTAS=true
+    FEATURE_WEBHOOK_STRICT=true
+    FEATURE_FILE_TOOLS_SUITE=true
+    FEATURE_SERVICE_TOGGLES=true
 
 Disabled blocks in the codebase are tagged with ``# [DISABLED:FEATURE_NAME]``
 (see ``docs/DISABLED_FEATURES.md``). Never delete a disabled block.
@@ -99,6 +104,23 @@ DEFAULT_FLAGS: dict[str, bool] = {
     # Zero-clutter chat lifecycle: DB-backed last_active_inline_msg_id (FSM),
     # the universal "❌ بستن" action and parent-menu cleanup on workflow start.
     "PANEL_LIFECYCLE": True,  # single active panel + close button + cleanup
+    # Sliding-window per-user throttling in front of the webhook, the AI
+    # gateway and the file tools (apps/core/ratelimit.py).
+    "RATE_LIMITING": True,  # per-user sliding-window rate limiter
+    # Exact input/output token accounting per user plus daily/monthly token
+    # quotas driven by the subscription tier (apps/ai/usage.py).
+    "AI_QUOTAS": True,  # AI token accounting + tier quotas + admin metrics
+    # Webhook error semantics: 400 for client errors, 503 for transient
+    # DB/service timeouts (so the platform retries), 200 for internal bugs.
+    "WEBHOOK_STRICT": True,  # strict 400/503 webhook error handling
+    # Universal file suite: full format converter (docx/xlsx/pptx/images/
+    # audio), PDF lock/unlock, corrupt & repair tools, async execution.
+    "FILE_TOOLS_SUITE": True,  # converter + corrupt/repair + async execution
+    # Strict visibility policy: a switched-off service is HIDDEN from the
+    # rendered keyboards entirely (no dead button, no "access denied" popup),
+    # driven by the runtime AI_ENABLED / FILE_TOOLS_ENABLED / PAYMENTS_ENABLED
+    # switches in apps/core/bot_settings.py.
+    "SERVICE_TOGGLES": True,  # hide disabled services instead of showing them
 }
 
 

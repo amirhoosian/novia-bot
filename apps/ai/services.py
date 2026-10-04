@@ -55,6 +55,22 @@ class AIKeyError(Exception):
     """Raised when an admin key operation is rejected (invalid payload)."""
 
 
+class AIRateLimited(AIServiceError):
+    """Raised when the per-user AI window is spent (flag ``RATE_LIMITING``).
+
+    The message is the shared Persian throttle notice, ready to be shown
+    as-is — never wrapped in an extra error prefix.
+    """
+
+
+class AIQuotaExceeded(AIServiceError):
+    """Raised when the daily/monthly token quota is spent (flag ``AI_QUOTAS``).
+
+    The message is the Persian refusal of :mod:`apps.ai.usage`; it is shown
+    verbatim so the user learns *which* window ran out.
+    """
+
+
 # --- key selection --------------------------------------------------------
 
 
@@ -138,37 +154,109 @@ def _env_chat(messages: list[AIMessage]) -> AIResponse:
     return AIService().chat(messages)
 
 
+def _guard(*, user_id: str, platform: str, feature: str) -> None:
+    """Apply the per-user throttle and the token quota before a provider call.
+
+    Args:
+        user_id: Caller id (``""`` = anonymous — neither check applies).
+        platform: Platform name.
+        feature: Surface that is asking (``ask`` / ``summarize`` / …).
+
+    Raises:
+        AIRateLimited: When the sliding window for this user is spent.
+        AIQuotaExceeded: When the daily or monthly token budget is gone.
+    """
+    if not user_id:
+        return
+    from apps.core import ratelimit
+
+    key = ratelimit.key_for(platform, user_id)
+    if not ratelimit.check("ai", key).allowed:
+        logger.warning("AI rate limit hit for %s", key)
+        raise AIRateLimited(ratelimit.NOTICE)
+
+    from . import usage
+
+    try:
+        usage.ensure_quota(user_id=user_id, platform=platform)
+    except usage.AIQuotaError as exc:
+        logger.warning("AI quota exhausted for %s (%s)", key, feature)
+        raise AIQuotaExceeded(str(exc)) from exc
+
+
+def _accounted(response: AIResponse, *, user_id: str, platform: str, feature: str) -> AIResponse:
+    """Record the exact token cost of a successful call (flag ``AI_QUOTAS``).
+
+    Args:
+        response: The provider reply (its ``usage`` payload is the source of
+            truth for the input/output token counts).
+        user_id: Caller id (``""`` records nothing).
+        platform: Platform name.
+        feature: Surface that asked.
+
+    Returns:
+        The very same response, so the call chain stays transparent.
+    """
+    if user_id:
+        from . import usage
+
+        # ``getattr`` on purpose: a provider stub (and the tests that stand in
+        # for one) may not carry a model or a usage payload at all.
+        usage.record(
+            user_id=user_id,
+            platform=platform,
+            feature=feature,
+            model=str(getattr(response, "model", "") or ""),
+            usage=getattr(response, "usage", None),
+        )
+    return response
+
+
 def chat(
     messages: list[AIMessage],
     *,
     system: str = "",
     model: str = "",
+    user_id: str = "",
+    platform: str = "",
+    feature: str = "ask",
 ) -> AIResponse:
     """Send one chat completion through the key rotation.
 
     Never touches the conversation store (see the module docstring): the
     caller owns ``messages`` and the stored history alike.
 
+    With ``user_id`` supplied the call also passes through the per-user
+    sliding window (``RATE_LIMITING``) and the token accounting/quota check
+    (``AI_QUOTAS``) — every successful call is stored with its exact
+    input/output tokens.
+
     Args:
         messages: Full message list, history included.
         system: Optional system prompt, prepended when non-empty.
         model: Optional model override for this single call.
+        user_id: The human behind the call (empty for internal/anonymous use).
+        platform: Platform the call came from.
+        feature: Surface name for the accounting rows.
 
     Returns:
         The provider reply.
 
     Raises:
+        AIRateLimited: When this user has spent their request window.
+        AIQuotaExceeded: When the daily/monthly token budget is spent.
         AIServiceError: When every candidate fails (or the legacy env key
             fails while no keys are stored / the flag is off).
     """
     prepared = list(messages)
     if system:
         prepared.insert(0, AIMessage(role="system", content=system))
+    _guard(user_id=user_id, platform=platform, feature=feature)
 
     # [DISABLED:AI_GATEWAY] legacy single-key path: config comes straight
     # from AI_API_KEY / AI_API_BASE / AI_MODEL. Kept verbatim, never deleted.
     if not FEATURE_FLAGS["AI_GATEWAY"]:
-        return _env_chat(prepared)
+        return _accounted(_env_chat(prepared), user_id=user_id, platform=platform, feature=feature)
 
     keys = candidate_keys()
     if not keys:
@@ -176,7 +264,7 @@ def chat(
             # Rows exist but every one is inactive or cooling down.
             raise AIServiceError(NO_USABLE_KEY)
         # No keys stored yet: the env key is the single legacy credential.
-        return _env_chat(prepared)
+        return _accounted(_env_chat(prepared), user_id=user_id, platform=platform, feature=feature)
 
     for key in keys:
         try:
@@ -192,7 +280,7 @@ def chat(
         key.last_used_at = timezone.now()
         key.fail_count = 0
         key.save()
-        return response
+        return _accounted(response, user_id=user_id, platform=platform, feature=feature)
     raise AIServiceError(ALL_KEYS_FAILED)
 
 
@@ -312,6 +400,8 @@ def mutate_key(key_id: int, action: str) -> AIKey:
 
 __all__ = [
     "AIKeyError",
+    "AIQuotaExceeded",
+    "AIRateLimited",
     "ALL_KEYS_FAILED",
     "NO_USABLE_KEY",
     "candidate_keys",

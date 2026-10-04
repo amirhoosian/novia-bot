@@ -43,6 +43,9 @@ class FileAction(models.TextChoices):
     FIX_PERSIAN = "fix_persian", "تصحیح حروف فارسی"
     ADD_NUMBERS = "add_numbers", "شماره‌گذاری خطوط"
     REVERSE_TEXT = "reverse_text", "وارونه‌سازی متن"
+    # --- special (universal file suite) ----------------------------------
+    CORRUPT = "corrupt", "خراب‌کردن فایل"
+    REPAIR = "repair", "ترمیم فایل"
 
 
 class UploadedFile(models.Model):

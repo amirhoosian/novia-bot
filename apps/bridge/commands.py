@@ -29,7 +29,12 @@ class CommandHandler(ABC):
         raise NotImplementedError
 
     def send_screen(
-        self, chat_id: str, text: str, screen: str | None = None, markup: dict | None = None
+        self,
+        chat_id: str,
+        text: str,
+        screen: str | None = None,
+        markup: dict | None = None,
+        user_id: str = "",
     ) -> None:
         """Send ``text`` together with an inline ("glass") keyboard.
 
@@ -42,6 +47,8 @@ class CommandHandler(ABC):
             text: Message body.
             screen: Screen id from :mod:`apps.bridge.keyboards` (default: home).
             markup: Explicit keyboard; overrides the screen's default.
+            user_id: Viewer id, so the owner keeps buttons for services they
+                have switched off.
         """
         target = screen or kb.HOME
         try:
@@ -55,7 +62,10 @@ class CommandHandler(ABC):
                 markup=(
                     markup
                     if markup is not None
-                    else (kb.keyboard_for(target) or kb.main_menu_ikb())
+                    else (
+                        kb.keyboard_for(target)
+                        or kb.main_menu_ikb(user_id=user_id, platform=self.platform_name)
+                    )
                 ),
                 message_id="",
             )
@@ -829,13 +839,25 @@ class BaleCommandHandler(CommandHandler):
         # falls back to the env key while no keys are stored). The status line
         # covers the whole wait and is removed in ``finally`` — error paths
         # must not leave it behind either.
+        from apps.ai.services import AIQuotaExceeded, AIRateLimited
         from apps.ai.services import chat as gateway_chat
 
         status_id = self.ai_status_start(chat_id)
         try:
             try:
-                response = gateway_chat(messages)
+                response = gateway_chat(
+                    messages,
+                    user_id=user_id,
+                    platform=self.platform_name,
+                    feature="ask",
+                )
                 answer = response.content
+            except (AIRateLimited, AIQuotaExceeded) as exc:
+                # The throttle/quota refusal is already a clean Persian
+                # message — show it as-is, never wrapped in "خطا".
+                logger.info("AI guard refused %s:%s", self.platform_name, user_id)
+                self.send_message(chat_id, str(exc))
+                return
             except AIServiceError as exc:
                 logger.error(f"AI service error: {exc}")
                 self.send_message(chat_id, f"❌ خطا در ارتباط با هوش مصنوعی: {exc}")
@@ -862,7 +884,7 @@ class BaleCommandHandler(CommandHandler):
     @feature_ready(["AI_API_KEY"], "سرویس هوش مصنوعی")
     def handle_summarize(self, chat_id: str, user_id: str, command: str) -> None:
         """Handle /summarize [short|detailed|bullets] <text>."""
-        from apps.ai_services import AICommandError, split_for_send, summarize
+        from apps.ai_services import AICommandError, ai_error_text, split_for_send, summarize
         from apps.files.commands import PendingActionStore
         from services.chat import ChatService
 
@@ -886,9 +908,9 @@ class BaleCommandHandler(CommandHandler):
         status_id = self.ai_status_start(chat_id)
         try:
             try:
-                result = summarize(text, style)
+                result = summarize(text, style, user_id=user_id, platform=self.platform_name)
             except AICommandError as exc:
-                self.send_message(chat_id, f"❌ {exc}")
+                self.send_message(chat_id, ai_error_text(exc))
                 return
 
             ChatService.append(
@@ -906,7 +928,13 @@ class BaleCommandHandler(CommandHandler):
     @feature_ready(["AI_API_KEY"], "سرویس هوش مصنوعی")
     def handle_translate(self, chat_id: str, user_id: str, command: str) -> None:
         """Handle /translate <lang> <text>."""
-        from apps.ai_services import LANGUAGES, AICommandError, split_for_send, translate
+        from apps.ai_services import (
+            LANGUAGES,
+            AICommandError,
+            ai_error_text,
+            split_for_send,
+            translate,
+        )
 
         parts = command.split(maxsplit=2)
         if len(parts) < 3:
@@ -923,9 +951,9 @@ class BaleCommandHandler(CommandHandler):
         status_id = self.ai_status_start(chat_id)
         try:
             try:
-                result = translate(text, target)
+                result = translate(text, target, user_id=user_id, platform=self.platform_name)
             except AICommandError as exc:
-                self.send_message(chat_id, f"❌ {exc}")
+                self.send_message(chat_id, ai_error_text(exc))
                 return
             self.send_screen(chat_id, f"🌐 ترجمه:\n\n{result}", kb.AI, markup=kb.ai_answer_ikb())
             for chunk in split_for_send(result)[1:]:

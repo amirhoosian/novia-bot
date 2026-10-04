@@ -24,5 +24,11 @@ def _progress_env(monkeypatch, tmp_path, settings):
     monkeypatch.setattr(progress, "ANIMATE_SECONDS", 3600.0)
     progress.reset_rate_limits()
     settings.MEDIA_ROOT = str(tmp_path / "media")
+    # The throttle windows are process-global: without a reset a burst counted
+    # by one test would refuse the next test's first request.
+    from apps.core import ratelimit
+
+    ratelimit.reset()
     yield
     progress.reset_rate_limits()
+    ratelimit.reset()

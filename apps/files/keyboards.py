@@ -23,10 +23,32 @@ CONVERT_PREFIX = "convert:"
 #: :func:`apps.files.services.detect_file_type`), so the picker only offers
 #: combinations that actually work instead of every format the bot knows.
 CONVERT_TARGETS_BY_GROUP: dict[str, dict[str, str]] = {
-    "pdf": {"txt": "📄 PDF → TXT", "docx": "📄 PDF → DOCX", "png": "🖼️ PDF → PNG"},
-    "docx": {"pdf": "📄 DOCX → PDF", "txt": "📄 DOCX → TXT"},
-    "txt": {"pdf": "📄 TXT → PDF", "docx": "📄 TXT → DOCX"},
-    "img": {"pdf": "📄 IMG → PDF", "txt": "📄 IMG → TXT (OCR)"},
+    "pdf": {
+        "txt": "📄 PDF → TXT",
+        "docx": "📄 PDF → DOCX",
+        "png": "🖼️ PDF → PNG",
+        "jpg": "🖼️ PDF → JPG",
+    },
+    "docx": {"pdf": "📄 DOCX → PDF", "txt": "📄 DOCX → TXT", "pptx": "📄 DOCX → PPTX"},
+    "txt": {
+        "pdf": "📄 TXT → PDF",
+        "docx": "📄 TXT → DOCX",
+        "xlsx": "📊 TXT → XLSX",
+        "pptx": "📄 TXT → PPTX",
+    },
+    "img": {
+        "pdf": "📄 IMG → PDF",
+        "txt": "📄 IMG → TXT (OCR)",
+        "jpg": "🖼️ IMG → JPG",
+        "webp": "🖼️ IMG → WEBP",
+    },
+    "xlsx": {"txt": "📊 XLSX → TXT", "csv": "📊 XLSX → CSV", "pdf": "📄 XLSX → PDF"},
+    "pptx": {"txt": "📄 PPTX → TXT", "pdf": "📄 PPTX → PDF"},
+    "audio": {
+        "mp3": "🎵 MP3",
+        "ogg": "🎵 OGG",
+        "wav": "🎵 WAV",
+    },
 }
 
 
