@@ -808,3 +808,69 @@ with their tunables.
   raise `AIQuotaError` at their thresholds; the three-way webhook classifier
   verified against all 8 representative exception types; the owner keyboard row
   verified present for the real owner id and absent for a normal user.
+
+---
+
+## Step 9 — Dynamic Service Toggles & Strict Visibility (2026-10-05)
+
+**Release**: `73e0dda` feat(security) + `125cf5b` feat(ui) — pushed to `origin/main`.
+
+**Actions**
+
+1. **`SERVICE_TOGGLES` — strict visibility policy.** A switched-off service is
+   *removed from the rendered markup*, never shown as a dead button and never
+   answered with an "access denied" popup. New runtime switches
+   `AI_ENABLED` / `FILE_TOOLS_ENABLED` / `PAYMENTS_ENABLED` live in
+   `apps/core/bot_settings.py` (default `on`, so a fresh install is unchanged);
+   `prune_rows()` / `prune_inline()` in `apps/bridge/keyboards.py` drop the
+   affected reply-keyboard rows and inline buttons and discard any row that lost
+   every button, so the grid never renders ragged. The combined
+   `🛠️ ابزارهای هوش مصنوعی و فایل` row survives while *either* AI or files is on
+   and disappears only when both are hidden.
+2. **`BOT_ENABLED` — owner-exclusive kill switch.** Rendered in the admin panel
+   only for the main owner (`_is_owner` → `is_main_admin`); lower-tier admins
+   never have the button rendered. `bot_enabled()` exposes the switch and the
+   default maintenance notice is now the wording the spec mandates:
+   «⚠️ ربات در حال حاضر جهت به‌روزرسانی سیستم موقتاً از دسترس خارج است.»
+   Non-owners receive exactly that notice while the owner keeps full access.
+3. **Owner exemption.** `service_visible()` keeps every button visible for the
+   owner, otherwise a hidden service could never be restored from the panel. The
+   spec layout (3 rows, two paired) is preserved whenever nothing is hidden.
+4. **Lightweight processing.** No redundant local OCR engine was added — the
+   existing single Tesseract path is unchanged. Vision transcription now routes
+   through the core AI gateway (`apps.ai.services.chat`) instead of the legacy
+   single-key service, so it shares key rotation, rate limiting and token
+   accounting like every other AI call, with a graceful legacy fallback.
+
+**Verification**
+
+- `pytest -p no:randomly` → **EXIT=0, 1264 collected, 1 skipped** (23 new tests
+  in `tests/test_service_toggles.py`: switch defaults, reply-keyboard hiding,
+  inline hiding, owner exemption, panel switch RBAC, flag-off restoration).
+- `mypy apps config` → 49 errors, **zero regressions** (diffed against the
+  baseline captured in a `git worktree` of `HEAD`).
+- `black --check .` → 296 files unchanged; `ruff check .` → all checks passed.
+- `makemigrations --check --dry-run` → `No changes detected`.
+- Runtime probe with all three services off: a regular user's reply keyboard is
+  `[[📩 پشتیبانی و تیکت, 👤 حساب کاربری]]` and the inline panel is
+  `[[❓ راهنما, ℹ️ درباره], [❌ بستن]]` — the disabled entries are simply absent.
+  The owner keeps the full keyboard and sees the four switch rows with live
+  state markers; a regular user sees none of them.
+
+**Deployment — blocked, no target exists**
+
+The commit is pushed to `origin/main`, but the VPS deployment could not be
+performed: **no deployment target is configured anywhere in this workspace.**
+`~/.ssh/known_hosts` contains only `github.com`, `hamgit.ir` and a pinggy
+tunnel — there is no server host, no `~/.ssh/config` entry, no `root@host` or
+`DEPLOY_HOST` variable in `scripts/deploy.sh` or `docs/DEPLOY.md`, and
+`scripts/deploy.sh` takes a *domain* argument rather than a host. Migrations and
+the systemd restart therefore have nothing to run against. To finish the
+release, supply the target and run:
+
+```bash
+./scripts/deploy.sh your-domain.com     # migrate + systemd restart + health check
+# or, on the server itself:
+.venv/bin/python manage.py migrate --noinput
+sudo systemctl restart nodia-bot && curl -fsS https://<domain>/api/v1/bridge/healthz/
+```
