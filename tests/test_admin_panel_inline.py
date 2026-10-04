@@ -61,7 +61,16 @@ MENU: list[tuple[str, str]] = [
     ("👥 مدیریت کاربران و CRM", "adm:crm"),
     ("🩺 سلامت سیستم و خطاها", "adm:health"),
     ("📢 تنظیمات کانال لاگ", "adm:logs"),
-    ("❌ بستن", "adm:close"),
+]
+
+#: The owner-only runtime switches (``SERVICE_TOGGLES``), rendered after the
+#: six sections. Labels carry a live ✅/❌ marker, so the tests match on the
+#: prefix and the ``callback_data``.
+OWNER_SWITCHES: list[tuple[str, str]] = [
+    ("🔴 خاموش‌کردن کل ربات", "adm:bot:toggle"),
+    ("🤖 فعال/غیرفعال هوش مصنوعی", "adm:svc:AI_ENABLED"),
+    ("🧰 فعال/غیرفعال ابزار فایل", "adm:svc:FILE_TOOLS_ENABLED"),
+    ("💳 فعال/غیرفعال پرداخت‌ها", "adm:svc:PAYMENTS_ENABLED"),
 ]
 
 
@@ -222,6 +231,26 @@ def button_pairs(rows: list) -> list[tuple[str, str]]:
     return pairs
 
 
+def section_pairs(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Keep only the six section buttons (drop switches and the close row)."""
+    sections = {(data, label) for label, data in MENU}
+    return [(label, data) for label, data in pairs if (data, label) in sections]
+
+
+def switch_pairs(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Return the owner-only switch rows, stripped of their live state marker.
+
+    The rendered label carries a ``— ✅ فعال`` / ``— ❌ غیرفعال`` suffix, so
+    the comparison is made on the label prefix.
+    """
+    wanted = {data: label for label, data in OWNER_SWITCHES}
+    out: list[tuple[str, str]] = []
+    for label, data in pairs:
+        if data in wanted and label.startswith(wanted[data]):
+            out.append((wanted[data], data))
+    return out
+
+
 def markup_pairs(markup: dict | None) -> list[tuple[str, str]]:
     """Flatten an ``InlineKeyboardMarkup`` into ``(label, data)`` pairs."""
     return button_pairs((markup or {}).get("inline_keyboard", []))
@@ -260,7 +289,10 @@ def test_the_owner_gets_the_header_and_the_six_glass_buttons(env, outbox):
     chat_id, body, buttons = outbox.inline[-1]
     assert chat_id == OWNER
     assert body.startswith("👑 پنل مدیریت ارشد")
-    assert button_pairs(buttons) == MENU
+    assert section_pairs(button_pairs(buttons)) == MENU
+    # The owner additionally gets the runtime switches and the close row.
+    assert switch_pairs(button_pairs(buttons)) == OWNER_SWITCHES
+    assert ("❌ بستن", "adm:close") in button_pairs(buttons)
     # The legacy reply-keyboard menu must not be sent as well.
     assert not any("منوی مدیریت" in text for text in outbound(outbox))
 
@@ -516,7 +548,7 @@ def test_a_press_edits_in_place_and_falls_back_to_a_new_message(env, outbox):
     assert len(outbox.inline) == 1
     chat_id, body, buttons = outbox.inline[-1]
     assert body.startswith("👑 پنل مدیریت ارشد")
-    assert button_pairs(buttons) == MENU
+    assert section_pairs(button_pairs(buttons)) == MENU
     assert chat_id == ""  # a message-less press carries no chat of its own
 
 

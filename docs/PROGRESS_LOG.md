@@ -737,3 +737,74 @@
   wallet/plans/checkout/purchase/top-up/support/flag-off, 13 lifecycle
   record/retire/close/status/fallbacks; 6 pinned tests updated for the new
   delete-instead-of-strip behaviour and the close rows).
+
+---
+
+## Step 8 — Security Core & Universal File Suite (2026-10-05)
+
+**Actions**
+
+Four flags registered in `config/feature_flags.py` (`MENU_V2`, `RATE_LIMITING`,
+`AI_QUOTAS`, `WEBHOOK_STRICT`, `FILE_TOOLS_SUITE`) and documented in `.env.example:101-120`
+with their tunables.
+
+  1. **Role-based reply keyboard (`MENU_V2`)** — `menu_keyboard_for(user_id, platform)`
+     in `apps/bridge/keyboards.py` renders the persistent `ReplyKeyboardMarkup`
+     (`resize_keyboard=True`): row 1 `🛠️ ابزارهای هوش مصنوعی و فایل`, row 2
+     `💳 کیف پول من` / `📦 خرید اشتراک & پلن‌ها`, row 3 `📩 پشتیبانی و تیکت` /
+     `👤 حساب کاربری`. The owner (`<PLATFORM>_ADMIN_USER_ID`) gets the exclusive
+     top row `⚙️ پنل مدیریت ارشد`; `menu_labels()` keeps the retired labels so old
+     keyboards still navigate and support's `is_navigation` still recognises them.
+  2. **Sliding-window rate limiting (`apps/core/ratelimit.py`)** — three scopes
+     (`webhook` / `ai` / `file`), each resolved from settings windows
+     (`RATE_LIMIT_PER_MIN`, `RATE_LIMIT_PER_HOUR`, `AI_RATE_LIMIT_PER_MIN`,
+     `FILE_RATE_LIMIT_PER_MIN`). A refused call answers the single notice
+     «⚠️ تعداد درخواست‌های شما بیش از حد مجاز است. لطفاً چند لحظه صبر کنید.»
+     de-duplicated by a 60 s cooldown per key; the owner is exempt and payments
+     are never throttled. Wired at the webhook (`_throttle`), the AI gateway and
+     both file-tool entry points.
+  3. **AI token accounting & quotas (`apps/ai/usage.py`, migration
+     `ai/0002_aiusage`)** — `record()` persists the provider's exact
+     `prompt_tokens` / `completion_tokens` on every gateway call;
+     `ensure_quota()` enforces the daily and monthly budget of the subscription
+     tier (plan quotas, else `AI_TOKENS_PER_{DAY,MONTH}_{FREE,PAID}`; `0` = unlimited)
+     and raises `AIQuotaError`. `admin_stats()` feeds the `#/admin` Stats section.
+  4. **Strict webhook errors (`classify_webhook_error` + `_strict_response`)** —
+     client errors (bad JSON, `SuspiciousOperation`, `ValidationError`, 4xx DRF)
+     answer `400`; transient DB/service failures (`OperationalError`,
+     `InterfaceError`, `TimeoutError`, `ConnectionError`, httpx timeouts, 502/503/504)
+     answer `503` with `Retry-After` so the platform redelivers instead of dropping
+     the update; anything else stays `200` so a bug can never spin the retry loop.
+  5. **Universal file suite (`apps/files/converters.py`, `special.py`, `executor.py`)** —
+     the converter now spans `docx`/`xlsx`/`pptx`/`txt`/`md`/`csv` plus the image
+     (`png`/`jpg`/`webp`) and audio (`mp3`/`ogg`/`wav`) targets; new
+     `corrupt` (ابزار خراب‌کننده فایل — rewrites the header so the file is safely
+     unopenable) and `repair` (ابزار ترمیم فایل — rebuilds the `%PDF` header,
+     trims the trailer, then lets pikepdf/pypdf reconstruct the xref, with a
+     `zipfile` re-pack fallback for damaged archives). `executor.run_tool()` runs
+     each action in a thread pool with a hard timeout. `pdf_lock` / `pdf_unlock`
+     are wired through the existing `NEEDS_ARGUMENT` password prompt, and every
+     tool/convert press calls `retire_message()` so the parent inline menu is
+     deleted (Zero-Clutter policy).
+
+**Verification**
+
+- `pytest -p no:randomly` → **EXIT=0, 1241 collected, 1 skipped** (baseline 1146 —
+  new suites: `tests/test_rate_limiting.py`, `tests/test_ai_quotas.py`,
+  `tests/test_webhook_errors.py`, `tests/files/test_file_tools_suite.py`).
+- `mypy apps config` → 48 errors, **zero regressions** (baseline 47 measured in a
+  `git worktree` of `HEAD`; diffed error-by-error, the extra one is a pre-existing
+  error whose line shifted). Fixed the 5 that *were* new: the `_int()` coercion in
+  `ai/usage.py`, the `run_tool` return cast in `files/commands.py`, the
+  `ZipFile` ignore code in `files/services.py`, and stale `type: ignore` comments
+  in `files/converters.py` / `files/special.py`.
+- `black --check .` → 295 files unchanged; `ruff check .` → all checks passed.
+- `makemigrations --check --dry-run` → `No changes detected` (2 new migrations:
+  `ai/0002_aiusage`, `files/0008_alter_uploadedfile_action`).
+- Runtime probes (beyond the unit tests): corrupt→repair round-trip verified with
+  real `reportlab`/`pypdf` (corrupted file raises `PdfStreamError`, repaired file
+  opens again); `pdf`→`docx`/`xlsx`/`pptx`/`txt` conversion verified; the sliding
+  window verified for all three scopes; daily and monthly quotas both verified to
+  raise `AIQuotaError` at their thresholds; the three-way webhook classifier
+  verified against all 8 representative exception types; the owner keyboard row
+  verified present for the real owner id and absent for a normal user.

@@ -75,7 +75,7 @@ def handle_admin(handler: CommandHandler, chat_id: str, user_id: str, _cmd: str)
 
         from . import panel
 
-        buttons = panel.panel_menu_buttons()
+        buttons = panel.panel_menu_buttons(user_id=user_id, platform=handler.platform_name)
         try:
             result = get_connector(handler.platform_name).send_inline_keyboard(
                 chat_id, panel.panel_text(), buttons

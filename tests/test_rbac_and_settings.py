@@ -213,7 +213,7 @@ class TestGlobalToggles:
         handler.handle_command("1", MAIN, "/admin_maintenance on")
         assert bot_settings.maintenance_enabled() is True
         assert bot_settings.maintenance_message() == (
-            "ربات در حال به‌روزرسانی می‌باشد، لطفا ساعاتی دیگر تلاش کنید."
+            "⚠️ ربات در حال حاضر جهت به‌روزرسانی سیستم موقتاً از دسترس خارج است."
         )
         handler.handle_command("1", MAIN, "/admin_maintenance off")
         assert bot_settings.maintenance_enabled() is False
