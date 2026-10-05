@@ -186,10 +186,10 @@ def run_file_action(action: str, data: bytes, filename: str = "", argument: str 
     if action == FileAction.OCR:
         return ocr_image(data, language=resolve_ocr_language(argument), filename=filename)
     if action == FileAction.COMPRESS:
-        return compress_pdf(data)
+        return compress_pdf(data, filename=filename)
     if action == FileAction.SPLIT:
         every = int(argument) if argument.strip().isdigit() else 1
-        return split_pdf(data, every=every)
+        return split_pdf(data, every=every, filename=filename)
     if action == FileAction.MERGE:
         raise FileToolError("برای ادغام باید چند فایل را یکی‌یکی بفرستید.")
     if action == FileAction.CONVERT:

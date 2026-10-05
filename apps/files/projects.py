@@ -149,17 +149,33 @@ def txt_result(text: str, filename: str) -> FileResult:
 def extract_pdf_images(data: bytes, filename: str = "") -> FileResult:
     """Extract every embedded image of a PDF into one ZIP.
 
+    The **detected** type is checked first: handing a JPEG/PNG to a PDF parser
+    produced the useless «Stream has ended unexpectedly». An image has no
+    embedded images to unpack, so it is answered with the conversion the user
+    actually wants (the image wrapped into a PDF) instead of a parser error.
+
     Args:
-        data: PDF bytes.
+        data: Source bytes.
         filename: Source file name.
 
     Returns:
-        A ``FileResult`` carrying ``<stem>_images.zip``.
+        A ``FileResult`` — the ZIP for a real PDF, or the PDF produced from an
+        image that was sent here by mistake.
 
     Raises:
-        FileToolError: When the PDF holds no extractable image.
+        FileToolError: When the file is neither a PDF nor an image, or a PDF
+            holds no extractable image.
     """
-    from .services import FileToolError
+    from .services import FileResult, FileToolError, detect_file_type, image_to_pdf
+
+    kind = detect_file_type(data, filename)
+    if kind != "pdf":
+        if kind in {"jpg", "png", "webp", "bmp", "gif", "heic", "heif", "tif", "tiff"}:
+            # A user who sent a photo here wants it as a PDF.
+            return image_to_pdf(data, filename)
+        raise FileToolError(
+            f"استخراج تصاویر فقط برای فایل PDF است (فایل ارسالی: {kind or 'نامشخص'})."
+        )
 
     stem = Path_stem(filename) or "pdf"
     buffer = io.BytesIO()
@@ -170,8 +186,6 @@ def extract_pdf_images(data: bytes, filename: str = "") -> FileResult:
             count += 1
     if count == 0:
         raise FileToolError("تصویری در این PDF یافت نشد (شاید PDF فقط متن دارد).")
-
-    from .services import FileResult
 
     return FileResult(
         text=(

@@ -323,7 +323,7 @@ def _decode_text(data: bytes) -> str | None:
 
 #: Image types Pillow can open (HEIC/HEIF included — ``open_image`` registers
 #: the pillow-heif plugin on demand).
-IMAGE_TYPES = frozenset({"jpg", "png", "webp", "gif", "bmp", "heic"})
+IMAGE_TYPES = frozenset({"jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "tif", "tiff"})
 
 #: Audio types the converter can transcode (see :mod:`apps.files.converters`).
 AUDIO_TYPES = frozenset({"mp3", "ogg", "wav"})
@@ -516,6 +516,40 @@ def _zip_kind_for(source: bytes | bytearray | str | Path) -> str | None:
             return _zip_kind(handle)
     except Exception:
         return None
+
+
+def require_pdf(data: bytes, filename: str = "", *, action: str = "") -> str:
+    """Guard every PDF-only tool against a non-PDF payload.
+
+    Feeding a JPEG/PNG to ``pypdf``/``pdfium`` produces opaque parser errors
+    («Stream has ended unexpectedly», «unable to find trailer dictionary»)
+    that tell the user nothing. The type is therefore resolved from the
+    **bytes** (not the extension) before any parser runs, and a friendly
+    Persian answer is produced instead.
+
+    Args:
+        data: Raw source bytes.
+        filename: Source file name.
+        action: Human name of the tool, used in the error message.
+
+    Returns:
+        The detected type (always ``"pdf"`` on success).
+
+    Raises:
+        FileToolError: When the payload is not a PDF. An image gets the
+            user-friendly retry wording from the product spec; anything else
+            is told which tool accepts which type.
+    """
+    kind = detect_file_type(data, filename)
+    if kind == "pdf":
+        return kind
+
+    label = action or "این ابزار"
+    if kind in IMAGE_TYPES:
+        raise FileToolError(
+            "⚠️ مشکلی در دریافت یا پردازش فایل تصویر پیش آمد. لطفاً دوباره تلاش کنید."
+        )
+    raise FileToolError(f"{label} فقط برای فایل PDF است (فایل ارسالی: {kind or 'نامشخص'}).")
 
 
 def detect_file_type(source: bytes | bytearray | str | Path, filename: str = "") -> str:
@@ -836,6 +870,7 @@ def pdf_to_png(data: bytes, filename: str = "", scale: float = 2.0) -> FileResul
     Raises:
         FileToolError: When the renderer is missing or the PDF cannot be read.
     """
+    require_pdf(data, filename, action="تبدیل PDF به عکس")
     try:
         import pypdfium2 as pdfium
     except ImportError as exc:  # pragma: no cover - dependency missing
@@ -1017,7 +1052,7 @@ def merge_pdfs(files: list[tuple[str, bytes]]) -> FileResult:
     )
 
 
-def split_pdf(data: bytes, every: int = 1) -> FileResult:
+def split_pdf(data: bytes, every: int = 1, filename: str = "") -> FileResult:
     """Split a PDF into chunks of ``every`` pages and zip the result.
 
     Args:
@@ -1032,6 +1067,7 @@ def split_pdf(data: bytes, every: int = 1) -> FileResult:
     """
     import zipfile
 
+    require_pdf(data, filename, action="تقسیم PDF")
     try:
         from pypdf import PdfReader, PdfWriter
     except ImportError as exc:  # pragma: no cover - dependency missing
@@ -1065,7 +1101,10 @@ def split_pdf(data: bytes, every: int = 1) -> FileResult:
 
 
 def compress_pdf(
-    data: bytes, max_image_dimension: int = 1200, jpeg_quality: int = 70
+    data: bytes,
+    max_image_dimension: int = 1200,
+    jpeg_quality: int = 70,
+    filename: str = "",
 ) -> FileResult:
     """Compress a PDF with ``pikepdf`` — downsamples images and re-encodes streams.
 
@@ -1083,6 +1122,7 @@ def compress_pdf(
     Raises:
         FileToolError: If ``pikepdf`` is missing or the PDF cannot be processed.
     """
+    require_pdf(data, filename, action="فشرده‌سازی PDF")
     try:
         import pikepdf
     except ImportError as exc:  # pragma: no cover - dependency missing
@@ -1841,24 +1881,38 @@ def _parse_pages(spec: str, total: int) -> list[int]:
     return [number - 1 for number in picked]
 
 
-def _open_pdf(data: bytes):
+def _open_pdf(data: bytes, filename: str = "", *, action: str = ""):
     """Open a PDF for reading, translating every failure into a tool error.
+
+    The type is resolved from the **bytes** first, so an image never reaches
+    ``pypdf``: that produced opaque «Stream has ended unexpectedly» errors
+    instead of something a user could act on.
 
     Args:
         data: Raw PDF bytes.
+        filename: Source file name (used by the type check).
+        action: Human name of the tool, used in the error message.
 
     Returns:
         A ``pypdf`` reader.
 
     Raises:
-        FileToolError: When pypdf is missing or the file is not a readable PDF.
+        FileToolError: When pypdf is missing, or the payload is not a PDF.
     """
     try:
         from pypdf import PdfReader
     except ImportError as exc:  # pragma: no cover - dependency missing
         raise FileToolError("کتابخانه pypdf نصب نیست (pip install pypdf).") from exc
+
+    require_pdf(data, filename, action=action)
+
     try:
-        return PdfReader(io.BytesIO(data))
+        # The payload is copied into an owned buffer: pypdf may keep reading
+        # lazily, and handing it a stream that is closed mid-read is exactly
+        # what produced "Stream has ended unexpectedly".
+        return PdfReader(io.BytesIO(bytes(data)))
+    except FileToolError:
+        raise
     except Exception as exc:
         raise FileToolError(f"خواندن فایل PDF ممکن نشد: {exc}") from exc
 
