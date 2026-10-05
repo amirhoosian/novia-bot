@@ -28,6 +28,11 @@ NAV_PREFIX = "nav:"
 HOME = "home"
 AI = "ai"
 FILES = "files"
+#: Tier-1 of the combined tools flow (AI vs. files category picker).
+TOOLS = "tools"
+#: Tier-2 submenus reached from :data:`TOOLS`.
+AI_TOOLS = "ai_tools"
+FILE_TOOLS = "file_tools"
 WALLET = "wallet"
 SUBS = "subs"
 PLANS = "plans"
@@ -111,6 +116,10 @@ PREVIOUS_MENU_V2_LABELS: tuple[str, ...] = (
 
 #: Extra row prepended for admins only — the glass admin-panel trigger.
 ADMIN_TRIGGER_LABEL = "⚙️ پنل مدیریت ارشد"
+
+#: Tier-1 category buttons of the combined tools flow.
+AI_CATEGORY_LABEL = "🤖 ابزارها و دستیار هوش مصنوعی"
+FILES_CATEGORY_LABEL = "📁 ابزارها و پردازش فایل"
 
 #: Text sent together with the reply keyboard while ``MENU_V2`` is off.
 MENU_INTRO = (
@@ -501,6 +510,110 @@ def ai_answer_ikb() -> dict:
     )
 
 
+def tools_ikb(*, user_id: str = "", platform: str | None = None) -> dict:
+    """Tier-1 of the tools flow: only the two categories, plus close.
+
+    The old flow dropped the user straight into a 30-button file menu, which
+    buried every other control. This screen is deliberately tiny: one row per
+    category and nothing else, so the inline menu stays compact.
+
+    A category whose service is switched off is **hidden entirely** (strict
+    visibility) rather than shown as a button that refuses.
+
+    Args:
+        user_id: Viewer id, so the owner keeps a disabled category visible.
+        platform: Platform name for the owner lookup.
+
+    Returns:
+        An ``InlineKeyboardMarkup`` with the enabled categories only.
+    """
+    rows: list[list[tuple[str, str]]] = []
+    if _service_shown(AI_KEY, user_id=user_id, platform=platform):
+        rows.append([nav_button(AI_CATEGORY_LABEL, AI_TOOLS)])
+    if _service_shown(FILES_KEY, user_id=user_id, platform=platform):
+        rows.append([nav_button(FILES_CATEGORY_LABEL, FILE_TOOLS)])
+    rows.append([(CLOSE_LABEL, CLOSE_DATA)])
+    return build_inline_markup(rows)
+
+
+def ai_tools_ikb(*, user_id: str = "", platform: str | None = None) -> dict:
+    """Tier-2 submenu of the AI category.
+
+    Args:
+        user_id: Viewer id.
+        platform: Platform name.
+
+    Returns:
+        The chat / vision actions plus the way back to :data:`TOOLS`.
+    """
+    return build_inline_markup(
+        prune_inline(
+            [
+                [act_button("💬 چت و گفتگو با هوش مصنوعی", "ai:ask")],
+                [act_button("📷 استخراج متن / دیداری (Vision)", "f:ocr")],
+                [back_to_tools()],
+            ],
+            user_id=user_id,
+            platform=platform,
+        )
+    )
+
+
+def file_category_ikb(*, user_id: str = "", platform: str | None = None) -> dict:
+    """Tier-2 submenu of the file category.
+
+    Only the headline file tools are offered here; the full picker with every
+    offline tool stays reachable from the files screen (and the upload
+    fast-path picker is :func:`file_tools_ikb`).
+
+    Args:
+        user_id: Viewer id.
+        platform: Platform name.
+
+    Returns:
+        The convert / protect / repair actions plus the way back.
+    """
+    return build_inline_markup(
+        prune_inline(
+            [
+                [act_button("🔄 تبدیل فرمت فایل‌ها", "f:convert")],
+                [
+                    act_button("🔐 قفل/رمزگذاری PDF", "f:pdf_lock"),
+                    act_button("🔓 بازکردن رمز PDF", "f:pdf_unlock"),
+                ],
+                [
+                    act_button("🛠️ ابزار ترمیم فایل", "f:repair"),
+                    act_button("💥 خراب‌کننده فایل (ددلاین)", "f:corrupt"),
+                ],
+                [back_to_tools()],
+            ],
+            user_id=user_id,
+            platform=platform,
+        )
+    )
+
+
+def back_to_tools() -> tuple[str, str]:
+    """The «back to the category picker» row of both tier-2 submenus."""
+    return nav_button("🔙 بازگشت به انتخاب ابزارها", TOOLS)
+
+
+def _service_shown(key: str, *, user_id: str = "", platform: str | None = None) -> bool:
+    """Whether a category may be rendered for this viewer.
+
+    Args:
+        key: The service switch name.
+        user_id: Viewer id.
+        platform: Platform name.
+
+    Returns:
+        ``True`` when the category button may be rendered.
+    """
+    from apps.core import bot_settings
+
+    return bool(bot_settings.service_visible(key, user_id=user_id, platform=platform))
+
+
 def ai_ikb() -> dict:
     """AI section menu."""
     return build_inline_markup(
@@ -768,6 +881,9 @@ SCREENS: dict[str, object] = {
     HOME: main_menu_ikb,
     AI: ai_ikb,
     FILES: files_ikb,
+    TOOLS: tools_ikb,
+    AI_TOOLS: ai_tools_ikb,
+    FILE_TOOLS: file_category_ikb,
     WALLET: wallet_ikb,
     SUBS: subscription_ikb,
     PLANS: plans_ikb,

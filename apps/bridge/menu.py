@@ -29,7 +29,10 @@ SCREEN_LABELS: dict[str, str] = {
     "📚 خدمات دانشجویی": kb.HOME,
     "🤖 هوش مصنوعی": kb.AI,
     "🤖 ابزارهای هوش مصنوعی": kb.AI,
-    "🛠️ ابزارهای هوش مصنوعی و فایل": kb.AI,
+    # The combined tools key opens the compact category picker (tier-1) rather
+    # than dumping the user into one of the two full menus.
+    "🛠️ ابزارهای هوش مصنوعی و فایل": kb.TOOLS,
+    "📁 ابزارها و پردازش فایل": kb.FILES,
     "ℹ️ راهنما": kb.HELP,
 }
 

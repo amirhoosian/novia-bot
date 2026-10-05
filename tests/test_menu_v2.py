@@ -153,13 +153,14 @@ class TestLabelRouting:
         assert handle_main_menu_text(handler, "1", USER_ID, "📦 خرید اشتراک & پلن‌ها") is True
         handler.handle_plans.assert_called_once_with("1", USER_ID)
 
-    def test_the_ai_label_opens_the_ai_screen(self, main_admin) -> None:
+    def test_the_ai_label_opens_the_category_picker(self, main_admin) -> None:
         handler = bare_handler()
         handled = handle_main_menu_text(handler, "1", USER_ID, "🛠️ ابزارهای هوش مصنوعی و فایل")
 
         assert handled is True
         handler.send_screen.assert_called_once()
-        assert handler.send_screen.call_args[0][2] == kb.AI
+        # The combined key opens the compact tier-1 picker, not a full menu.
+        assert handler.send_screen.call_args[0][2] == kb.TOOLS
 
     def test_the_new_support_label_arms_the_ticket_prompt(self, main_admin, clean_support) -> None:
         from apps.support.commands import ASK_MESSAGE, PENDING_MESSAGE, get_pending
