@@ -940,3 +940,67 @@ only `github.com`, `hamgit.ir` and a pinggy tunnel; no `~/.ssh/config`, no
 `root@host` or `DEPLOY_HOST` anywhere; `scripts/deploy.sh` takes a *domain*).
 To finish: `./scripts/deploy.sh your-domain.com`, or on the server
 `manage.py migrate --noinput && systemctl restart nodia-bot`.
+
+## Step 11 — PDF password state flow, real-file E2E suite & FREE_TIER menus (2026-10-05)
+
+**Actions**
+
+1. **PDF password prompt loop — fixed at the state machine.**
+   `NEEDS_ARGUMENT` tools (`pdf_lock`, `pdf_unlock`, `archive_lock`,
+   `archive_unlock`, `resize`, the watermarks, the page ranges, `steg_hide`)
+   used to ask for their **detail first**. Pressing «🔐 رمزگذاری» with no file
+   armed `stage=needle` and asked for a password; the upload that followed was
+   popped by `handle_document()` and run with an empty password, the tool
+   failed with «رمز عبور را بفرستید», and the state was destroyed — so the next
+   typed password was orphaned and the prompt repeated forever. The order is
+   now **file → detail → result**, both ways round:
+   * **no file yet** → `_file_hint()` asks for the upload, `handle_document()`
+     parks it (new `STAGE_ARGUMENT`) and asks for the detail;
+   * **file already stored** → the detail is asked immediately and the run
+     happens on the next message.
+   The new stage also survives a *second* upload arriving in place of the
+   password (the old file is replaced and the prompt repeats instead of a
+   blind failing run), and a receipt that expired in between re-requests the
+   upload rather than running on nothing. Verified by tracing all three steps
+   of Scenario A end-to-end: file prompt → password prompt → `protected.pdf`
+   delivered, pending store empty, no re-prompt.
+2. **Real end-to-end file suite** (`tests/files/test_e2e_real_files.py`).
+   Nothing below the platform boundary is mocked: fixtures build genuine files
+   on disk with ReportLab/Pillow/python-docx (searchable PDF, PDF encrypted
+   with `1234`, multi-page PDF, `.jpg`/`.png` carrying Persian text, `.docx`,
+   `.txt`, a real PDF produced by the image pipeline) and drive the **real**
+   handlers. Covers both orderings of the password flow, PDF lock/unlock
+   asserted on the produced bytes (`PdfReader(...).is_encrypted`), image→PDF
+   with no `Stream ended unexpectedly`, Persian OCR returning a UTF-8 `.txt`
+   **with BOM** (`\xef\xbb\xbf`), and Merge / Split / Compress / ZIP / Repair /
+   Corruptor completing cleanly — every assertion runs against the bytes the
+   connector actually received.
+3. **`FREE_TIER` flag** (`config/feature_flags.py`, default `false`). While it
+   is on, **no AI button renders in any menu, owner included**: chat, summary,
+   translate, reset, both AI screens (`nav:ai`, `nav:ai_tools`) and the
+   vision/OCR tools (`act:f:ocr`). Implemented once in
+   `apps/bridge/keyboards.py` — `_AI_CALLBACK_PREFIXES` + `ai_buttons_hidden()`
+   + `drop_ai_buttons()`, applied inside `prune_inline()`, called directly by
+   the keyboards that do not otherwise prune (`ai_ikb`, `ai_answer_ikb`,
+   `files_ikb`, `file_convert_ikb`), inside `_service_shown()` for the AI
+   category row and inside `_service_of()` so the combined reply row stops
+   being owned by AI. Unlike the runtime `AI_ENABLED` switch it has **no owner
+   exemption** and does **not** depend on `SERVICE_TOGGLES`; the `/ask`-style
+   commands themselves are untouched. Documented in `.env.example` and
+   `docs/FINAL_REPORT.md`.
+4. **`docs/menu-v2.md`** — the button → command reference that was missing:
+   the dispatch rules (`act:` / `nav:` / `user:close`), the TOOLS parent, and
+   exact row-by-row tables for **both** AI screens («صفحه ابزارها و دستیار
+   هوش مصنوعی (AI Studio)» and «صفحه هوش مصنوعی»), each `callback_data`
+   mapped to the command it ends up running, plus the `FREE_TIER` hiding table.
+
+**Verification**
+
+- `pytest -p no:randomly` → **EXIT=0, 1413 passed, 1 skipped** (28 new real-file
+  tests + 29 new `FREE_TIER` menu tests).
+- `mypy apps config` → 50 errors, **zero regressions** (baseline 50 measured by
+  stashing this change; the two in `apps/files/commands.py` are the pre-existing
+  `FileAction.MERGE` tuple-vs-str notes).
+- `black --check .` → 309 files unchanged; `ruff check .` → all checks passed;
+  `isort --check-only .` → clean.
+- `makemigrations --check --dry-run` → `No changes detected`.
