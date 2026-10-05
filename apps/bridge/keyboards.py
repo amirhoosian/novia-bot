@@ -202,10 +202,57 @@ def _service_of(label: str) -> str:
     from apps.core import bot_settings
 
     if label == TOOLS_LABEL:
+        if ai_buttons_hidden():
+            # FREE_TIER: the row is a file-tools entry and nothing else — AI
+            # may never be reached through it, so only the file switch owns it
+            # (the owner exemption then applies exactly like any file row).
+            return "" if bot_settings.service_visible(FILES_KEY) else FILES_KEY
         ai_on = bot_settings.service_visible(AI_KEY)
         files_on = bot_settings.service_visible(FILES_KEY)
         return "" if ai_on or files_on else AI_KEY
     return SERVICE_LABELS.get(label, "")
+
+
+#: ``callback_data`` shapes that start an AI flow: chat, summary, translate
+#: and reset (``act:ai:…``), both AI screens (``nav:ai`` / ``nav:ai_tools``)
+#: and the vision/OCR tools (``act:f:ocr`` — they run through the file-tool
+#: dispatcher but are AI calls all the same).
+_AI_CALLBACK_PREFIXES: tuple[str, ...] = ("act:ai:", "nav:ai", "act:f:ocr")
+
+
+def ai_buttons_hidden() -> bool:
+    """Whether every AI button must be absent from the rendered menus.
+
+    ``FREE_TIER`` is the deployment posture of a free-tier bot: the AI entry
+    points (chat, summary, translate, vision/OCR) leave **every** menu with no
+    owner exemption, so a button leading nowhere is never offered. The
+    ``/ask``-style commands themselves are untouched — only the menus are.
+
+    Returns:
+        ``True`` when no AI button may be rendered.
+    """
+    return FEATURE_FLAGS["FREE_TIER"]
+
+
+def drop_ai_buttons(rows: list[list[tuple[str, str]]]) -> list[list[tuple[str, str]]]:
+    """Strip every AI button (and any row emptied by that) from ``rows``.
+
+    The keyboards that do not otherwise prune (``ai_ikb``, ``files_ikb`` …)
+    still have to honour ``FREE_TIER``, so they call this directly.
+
+    Args:
+        rows: Inline button rows.
+
+    Returns:
+        The rows without AI entry points; unchanged while ``FREE_TIER`` is off.
+    """
+    if not ai_buttons_hidden():
+        return rows
+    kept = [
+        [(label, data) for label, data in row if not data.startswith(_AI_CALLBACK_PREFIXES)]
+        for row in rows
+    ]
+    return [row for row in kept if row]
 
 
 def _balance(rows: list[list[str]]) -> list[list[str]]:
@@ -313,6 +360,10 @@ def prune_inline(
     """
     from apps.core import bot_settings
 
+    # FREE_TIER is checked first and unconditionally: an AI button never
+    # renders, owner or not, and it must vanish even when the per-service
+    # switches are switched off entirely.
+    rows = drop_ai_buttons(rows)
     if not FEATURE_FLAGS["SERVICE_TOGGLES"]:
         # [DISABLED:SERVICE_TOGGLES] every button stays visible.
         # Re-enable: FEATURE_SERVICE_TOGGLES=true
@@ -512,10 +563,12 @@ def account_ikb() -> dict:
 def ai_answer_ikb() -> dict:
     """Keyboard attached to every AI answer (reset + way back home)."""
     return build_inline_markup(
-        [
-            [act_button("♻️ پاک کردن چت", "ai:reset")],
-            back_home(),
-        ]
+        drop_ai_buttons(
+            [
+                [act_button("♻️ پاک کردن چت", "ai:reset")],
+                back_home(),
+            ]
+        )
     )
 
 
@@ -622,14 +675,16 @@ def file_pdf_ikb() -> dict:
 def file_convert_ikb() -> dict:
     """The document/slide conversion group (Word, PowerPoint, OCR, images)."""
     return build_inline_markup(
-        with_close(
-            [
-                [act_button("Word ↔ PDF", "f:convert")],
-                [act_button("PowerPoint (.pptx) ↔ PDF", "f:convert")],
-                [act_button("📝 استخراج متن (OCR فارسی) به TXT", "f:ocr")],
-                [act_button("🖼️ استخراج تصاویر داخل PDF", "f:pdf_images")],
-                [back_to_file_category()],
-            ]
+        drop_ai_buttons(
+            with_close(
+                [
+                    [act_button("Word ↔ PDF", "f:convert")],
+                    [act_button("PowerPoint (.pptx) ↔ PDF", "f:convert")],
+                    [act_button("📝 استخراج متن (OCR فارسی) به TXT", "f:ocr")],
+                    [act_button("🖼️ استخراج تصاویر داخل PDF", "f:pdf_images")],
+                    [back_to_file_category()],
+                ]
+            )
         )
     )
 
@@ -678,22 +733,31 @@ def _service_shown(key: str, *, user_id: str = "", platform: str | None = None) 
     """
     from apps.core import bot_settings
 
+    if key == AI_KEY and ai_buttons_hidden():
+        # FREE_TIER: the AI category never renders — not even for the owner,
+        # who must not be offered a category that has no buttons inside it.
+        return False
     return bool(bot_settings.service_visible(key, user_id=user_id, platform=platform))
 
 
 def ai_ikb() -> dict:
     """AI section menu."""
     return build_inline_markup(
-        with_close(
-            [
+        drop_ai_buttons(
+            with_close(
                 [
-                    act_button("💬 پرسش از هوش مصنوعی", "ai:ask"),
-                    act_button("📝 خلاصه‌سازی", "ai:summarize"),
-                ],
-                [act_button("🌐 ترجمه", "ai:translate"), act_button("♻️ پاک کردن چت", "ai:reset")],
-                [nav_button("🩺 وضعیت سرویس‌ها", STATUS)],
-                back_home(),
-            ]
+                    [
+                        act_button("💬 پرسش از هوش مصنوعی", "ai:ask"),
+                        act_button("📝 خلاصه‌سازی", "ai:summarize"),
+                    ],
+                    [
+                        act_button("🌐 ترجمه", "ai:translate"),
+                        act_button("♻️ پاک کردن چت", "ai:reset"),
+                    ],
+                    [nav_button("🩺 وضعیت سرویس‌ها", STATUS)],
+                    back_home(),
+                ]
+            )
         )
     )
 
@@ -774,7 +838,7 @@ def files_ikb() -> dict:
             ]
         )
     rows.append(back_home())
-    return build_inline_markup(with_close(rows))
+    return build_inline_markup(with_close(drop_ai_buttons(rows)))
 
 
 #: ``callback_data`` prefix of a "run this tool on this stored file" button.

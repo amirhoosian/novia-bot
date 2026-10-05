@@ -29,6 +29,7 @@ variable in ``.env``::
     FEATURE_WEBHOOK_STRICT=true
     FEATURE_FILE_TOOLS_SUITE=true
     FEATURE_SERVICE_TOGGLES=true
+    FEATURE_FREE_TIER=true
 
 Disabled blocks in the codebase are tagged with ``# [DISABLED:FEATURE_NAME]``
 (see ``docs/DISABLED_FEATURES.md``). Never delete a disabled block.
@@ -121,6 +122,10 @@ DEFAULT_FLAGS: dict[str, bool] = {
     # driven by the runtime AI_ENABLED / FILE_TOOLS_ENABLED / PAYMENTS_ENABLED
     # switches in apps/core/bot_settings.py.
     "SERVICE_TOGGLES": True,  # hide disabled services instead of showing them
+    # Free-tier deployment: every AI entry point (chat, summary, translate,
+    # vision/OCR) is removed from every rendered menu — no AI button anywhere,
+    # owner included. The /ask-style commands themselves stay reachable.
+    "FREE_TIER": False,  # strip every AI button out of all menus
 }
 
 
