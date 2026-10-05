@@ -27,33 +27,69 @@ NON_MEMBER_STATUSES = frozenset({"left", "kicked"})
 
 #: The gate message shown instead of running a command.
 GATE_TEXT = (
-    "🔒 برای استفاده از ربات اول باید عضو کانال شوید.\n\n"
-    "1️⃣ روی «عضویت در کانال» بزنید و عضو شوید\n"
-    "2️⃣ سپس دکمه «✅ تایید عضویت» را بزنید"
+    "🔒 برای استفاده از ربات باید عضو کانال رسمی شوید.\n\n"
+    "1️⃣ روی دکمه «عضویت در کانال» بزنید و عضو شوید\n"
+    "2️⃣ سپس دکمه «🔄 بررسی عضویت» را بزنید"
 )
 
 
 def enabled() -> bool:
-    """Return whether the gate is active (flag **and** at least one channel).
+    """Whether the mandatory-channel gate is active.
+
+    The gate is on when the owner turned ``mandatory_channel_subscribe`` on (or
+    the ``FORCE_JOIN`` feature flag is set) **and** at least one channel is
+    configured.
 
     Returns:
-        ``True`` only when both :data:`config.feature_flags.FEATURE_FLAGS`
-        holds ``FORCE_JOIN`` and :func:`required_channels` is non-empty.
+        ``True`` only when a channel is actually configured — a gate with no
+        channel would lock every user out of a bot they cannot fix.
     """
+    from apps.core import bot_settings
     from config.feature_flags import FEATURE_FLAGS
 
-    return bool(FEATURE_FLAGS.get("FORCE_JOIN")) and bool(required_channels())
+    if not required_channels():
+        return False
+    if FEATURE_FLAGS.get("FORCE_JOIN"):
+        return True
+    try:
+        return bool(bot_settings.is_on(bot_settings.MANDATORY_CHANNEL_KEY))
+    except Exception:  # pragma: no cover - bot_settings guards every read
+        return False
 
 
 def required_channels() -> list[str]:
-    """Parse ``FORCE_JOIN_CHANNELS`` into a clean list.
+    """The channels the gate enforces, admin setting first, env as a fallback.
+
+    The owner configures the official channel at runtime
+    (``mandatory_channel_username`` in admin settings), so the gate works
+    without a redeploy. ``FORCE_JOIN_CHANNELS`` stays supported as a
+    deployment-level fallback.
 
     Returns:
-        Channel ids as the operator wrote them — ``@channel``, a numeric id or
-        a ``https://t.me/…`` link, comma separated. Empty when unset.
+        Channel refs as configured — ``@channel``, a numeric id or a
+        ``https://t.me/…`` link. Empty when nothing is configured.
     """
-    raw = os.getenv("FORCE_JOIN_CHANNELS", "")
-    return [item.strip() for item in raw.replace("،", ",").split(",") if item.strip()]
+    from apps.core import bot_settings
+
+    stored = []
+    try:
+        stored = [
+            item.strip()
+            for item in bot_settings.get(bot_settings.CHANNEL_KEY).replace("،", ",").split(",")
+            if item.strip()
+        ]
+    except Exception:  # pragma: no cover - bot_settings guards every read
+        stored = []
+
+    env_raw = os.getenv("FORCE_JOIN_CHANNELS", "")
+    env = [item.strip() for item in env_raw.replace("،", ",").split(",") if item.strip()]
+
+    # The admin setting wins, but an operator-set channel is never dropped.
+    seen: list[str] = []
+    for item in [*stored, *env]:
+        if item not in seen:
+            seen.append(item)
+    return seen
 
 
 def chat_ref(channel: str) -> str:
@@ -151,7 +187,7 @@ def gate_buttons() -> dict:
         [{"text": f"📢 عضویت در {channel}", "url": invite_url(channel)}]
         for channel in required_channels()[:3]
     ]
-    rows.append([{"text": "✅ تایید عضویت", "callback_data": f"{VERIFY_PREFIX}verify"}])
+    rows.append([{"text": "🔄 بررسی عضویت", "callback_data": f"{VERIFY_PREFIX}verify"}])
     rows.append([{"text": "🏠 منوی اصلی", "callback_data": "nav:home"}])
     return build_inline_markup(rows)
 

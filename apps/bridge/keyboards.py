@@ -361,6 +361,50 @@ def menu_keyboard_for(user_id: str, platform: str) -> list[list[str]]:
     return prune_rows(rows, user_id=user_id, platform=platform)
 
 
+#: Greeting for the main owner (``OWNER_ID`` / ``<PLATFORM>_ADMIN_USER_ID``).
+GREET_OWNER = "درود و خوش‌آمدید پادشاه من! 👑"
+
+#: Greeting for a sub-admin.
+GREET_ADMIN = "درود و خوش‌آمدید ادمین گرامی 🌹"
+
+#: Greeting for a regular user — button-first, never mentions a slash command.
+GREET_USER = (
+    "سلام و خوش‌آمدید به نویدیا 🤍\n\n"
+    "من دستیار هوشمند شما هستم و کارهای زیر را برایتان انجام می‌دهم:\n\n"
+    "🛠️ ابزارهای هوش مصنوعی و فایل — پرسش، خلاصه‌سازی، ترجمه و کار با فایل‌ها\n"
+    "💳 کیف پول من — مشاهده موجودی و شارژ حساب\n"
+    "📦 خرید اشتراک و پلن‌ها — انتخاب و فعال‌سازی پلن\n"
+    "📩 پشتیبانی و تیکت — ارتباط مستقیم با تیم پشتیبانی\n"
+    "👤 حساب کاربری — شناسه، نقش، اشتراک و امتیازهای شما\n\n"
+    "همه‌چیز فقط با دکمه‌های زیر در دسترس است؛ کافیست روی هر دکمه بزنید 🌟"
+)
+
+
+def greeting_for(user_id: str, platform: str) -> str:
+    """Return the role-appropriate greeting for a user.
+
+    Args:
+        user_id: Viewer id.
+        platform: Platform name for the role lookup.
+
+    Returns:
+        :data:`GREET_OWNER` for the main owner, :data:`GREET_ADMIN` for a
+        sub-admin and :data:`GREET_USER` for everyone else.
+    """
+    try:
+        from apps.core.permissions import is_main_admin
+
+        if is_main_admin(str(user_id), platform):
+            return GREET_OWNER
+        from apps.adminpanel.services import AdminService
+
+        if AdminService.is_admin(str(user_id), platform=platform):
+            return GREET_ADMIN
+    except Exception:  # pragma: no cover - a lookup failure greets as a user
+        logger.debug("Role lookup failed for the greeting", exc_info=True)
+    return GREET_USER
+
+
 def menu_intro() -> str:
     """The one-line explanation sent with the reply keyboard.
 
@@ -386,6 +430,13 @@ def menu_labels() -> list[str]:
     """
     labels = [label for row in USER_MENU_KEYBOARD for label in row]
     labels.append(ADMIN_TRIGGER_LABEL)
+    # The history entry lives on the account card, not the reply keyboard, but
+    # it must still be recognised as navigation (never mistaken for a ticket).
+    # Imported lazily: ``history`` builds keyboards of its own, so a top-level
+    # import here would be circular.
+    from .history import HISTORY_LABEL
+
+    labels.append(HISTORY_LABEL)
     labels += list(PREVIOUS_MENU_V2_LABELS)
     labels += [label for row in MENU_KEYBOARD for label in row]
     return labels
@@ -414,6 +465,28 @@ def main_menu_ikb(*, user_id: str = "", platform: str | None = None) -> dict:
             ),
             user_id=user_id,
             platform=platform,
+        )
+    )
+
+
+def account_ikb() -> dict:
+    """Keyboard of the ``👤 حساب کاربری`` card (history + the two money rows).
+
+    Returns:
+        An ``InlineKeyboardMarkup`` whose rows are pruned by the active service
+        switches, so a hidden service leaves no dead button behind.
+    """
+    from .history import HISTORY_LABEL
+
+    return build_inline_markup(
+        prune_inline(
+            with_close(
+                [
+                    [(HISTORY_LABEL, "act:history")],
+                    [nav_button("👛 کیف پول", WALLET), nav_button("⭐ اشتراک", SUBS)],
+                    back_home(),
+                ]
+            )
         )
     )
 

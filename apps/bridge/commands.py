@@ -171,8 +171,13 @@ class CommandHandler(ABC):
                 platform=self.platform_name,
                 detail={"payload": payload},
             )
-        welcome_msg = self.get_welcome_message(user_id)
-        self.send_screen(chat_id, welcome_msg, kb.HOME)
+        welcome_msg = kb.greeting_for(user_id, self.platform_name)
+        self.send_screen(
+            chat_id,
+            welcome_msg,
+            kb.HOME,
+            user_id=user_id,
+        )
         # Role-based keyboard: admins get the extra ⚙️ trigger row (dynamic
         # RBAC — a regular user's keyboard never mentions the admin panel).
         self.send_keyboard(

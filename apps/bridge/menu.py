@@ -44,17 +44,9 @@ def _account_text(handler: CommandHandler, user_id: str) -> str:
     Returns:
         The Persian card text.
     """
-    plans_key = "📦 خرید اشتراک & پلن‌ها" if FEATURE_FLAGS["MENU_V2"] else "💎 اشتراک من"
-    wallet_key = "💳 کیف پول من" if FEATURE_FLAGS["MENU_V2"] else "💰 کیف پول"
-    return (
-        "👤 حساب کاربری\n"
-        "━━━━━━━━━━━━━━━━━\n"
-        f"🆔 شناسه شما: {user_id}\n"
-        f"📱 پلتفرم: {handler.platform_name}\n\n"
-        f"برای دیدن وضعیت اشتراک: «{plans_key}»\n"
-        f"برای موجودی و شارژ: «{wallet_key}»\n"
-        "(دکمه‌های پایین صفحه)"
-    )
+    from apps.users.profile import profile_text
+
+    return profile_text(str(user_id), handler.platform_name)
 
 
 def handle_main_menu_text(handler: CommandHandler, chat_id: str, user_id: str, text: str) -> bool:
@@ -98,7 +90,23 @@ def handle_main_menu_text(handler: CommandHandler, chat_id: str, user_id: str, t
         handle_admin(handler, chat_id, user_id, "/admin")
         return True
     if label == "👤 حساب کاربری":
-        handler.send_screen(chat_id, _account_text(handler, user_id), kb.HOME)
+        from apps.bridge.keyboards import account_ikb
+
+        handler.send_screen(
+            chat_id,
+            _account_text(handler, user_id),
+            kb.HOME,
+            markup=account_ikb(),
+            user_id=user_id,
+        )
+        return True
+
+    # Zero-clutter: the WebApp history renders as ONE collapsible preview
+    # message that auto-deletes itself if the user never closes it.
+    from .history import HISTORY_LABEL, show_history
+
+    if label == HISTORY_LABEL:
+        show_history(handler, chat_id, user_id)
         return True
 
     if label in {

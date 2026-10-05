@@ -171,14 +171,17 @@ class TestLabelRouting:
         assert get_pending(handler.platform_name, USER_ID) == PENDING_MESSAGE
         handler.send_message.assert_called_once_with("1", ASK_MESSAGE)
 
-    def test_the_account_label_shows_the_v2_key_hints(self, main_admin) -> None:
+    def test_the_account_label_shows_the_profile_card(self, main_admin) -> None:
         handler = bare_handler()
         handled = handle_main_menu_text(handler, "1", USER_ID, "👤 حساب کاربری")
 
         assert handled is True
         text = handler.send_screen.call_args[0][1]
-        assert "📦 خرید اشتراک & پلن‌ها" in text
-        assert "💳 کیف پول من" in text
+        # The card is now the detailed profile (identity, role, dates, money).
+        assert "👤 حساب کاربری" in text
+        assert f"🆔 شناسه: {USER_ID}" in text
+        assert "🎭 نقش" in text
+        assert "💳 موجودی کیف پول" in text
 
 
 class TestLabelRecognition:

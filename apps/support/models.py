@@ -45,6 +45,9 @@ class SupportTicket(models.Model):
     admin_reply = models.TextField(blank=True)
     replied_at = models.DateTimeField(null=True, blank=True)
     replied_by = models.CharField(max_length=191, blank=True)
+    #: The admin this ticket is addressed to (targeted routing). Empty means
+    #: the owner, which is the default: every ticket lands with the owner.
+    assigned_to = models.CharField(max_length=191, blank=True, db_index=True)
 
     class Meta:
         db_table = "support_tickets"
@@ -66,3 +69,37 @@ class SupportTicket(models.Model):
 
     def __str__(self) -> str:
         return f"#{self.pk} {self.writer} ({self.status})"
+
+
+class PendingComposer(models.Model):
+    """What the next plain message of one person means (DB-backed).
+
+    The support flow is a two-step conversation: the user taps ``📩 پشتیبانی``
+    (their next text becomes a ticket) or an admin taps ``[💬 پاسخ]`` (their
+    next text becomes the answer). That "next text" marker used to live in a
+    process-global dict, which silently **lost the admin's answer**: gunicorn
+    runs several workers, so the button press was armed in one process while
+    the typed answer arrived in another, where the state was unknown and the
+    message fell through as ordinary chat.
+
+    Persisting the marker makes the state machine shared by every worker, so
+    ``💬 پاسخ`` reaches the user reliably.
+
+    Attributes:
+        platform: Platform the press arrived on.
+        user_id: Id of the composing person.
+        state: ``message`` (user) or ``reply:<ticket id>`` (admin).
+        created_at: When the marker was armed (old rows are pruned).
+    """
+
+    platform = models.CharField(max_length=50, db_index=True)
+    user_id = models.CharField(max_length=191, db_index=True)
+    state = models.CharField(max_length=100)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "support_pending_composer"
+        unique_together = (("platform", "user_id"),)
+
+    def __str__(self) -> str:
+        return f"{self.platform}:{self.user_id} → {self.state}"

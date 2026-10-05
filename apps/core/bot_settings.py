@@ -45,6 +45,14 @@ SERVICE_KEYS: tuple[str, ...] = (AI_KEY, FILES_KEY, PAYMENTS_KEY)
 #: The global kill switch in owner-friendly form (``BOT_ENABLED``).
 BOT_ENABLED_KEY = "BOT_ENABLED"
 
+#: Targeted support routing. Off by default: every ticket reaches the owner.
+ROUTING_KEY = "routing_to_specific_admins"
+
+#: Mandatory channel subscription: off = no join gate is enforced.
+MANDATORY_CHANNEL_KEY = "mandatory_channel_subscribe"
+#: The channel the gate requires (a ``@username``, id or ``https://t.me/…``).
+CHANNEL_KEY = "mandatory_channel_username"
+
 #: Default maintenance notice (the wording the product owner specified).
 DEFAULT_MAINTENANCE_MESSAGE = "⚠️ ربات در حال حاضر جهت به‌روزرسانی سیستم موقتاً از دسترس خارج است."
 
@@ -57,6 +65,11 @@ DEFAULTS: dict[str, str] = {
     AI_KEY: "on",
     FILES_KEY: "on",
     PAYMENTS_KEY: "on",
+    # Targeted support routing: off = every ticket reaches the system owner.
+    ROUTING_KEY: "off",
+    # Mandatory channel subscription: off = no join gate at all.
+    MANDATORY_CHANNEL_KEY: "off",
+    CHANNEL_KEY: "",
 }
 
 #: Values that count as ``True`` (same strict set the platform switch uses).

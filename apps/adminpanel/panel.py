@@ -45,6 +45,8 @@ PANEL_PREFIX = "adm:"
 PROMPT_AI_KEY = "ai_key"
 PROMPT_CRM_USER = "crm_user"
 PROMPT_LOG_CHANNEL = "log_channel"
+#: Reply armed with ``adm:join:set`` — the official channel ref.
+PROMPT_JOIN_CHANNEL = "join_channel"
 
 #: Fixed Persian reason attached to every audit row written from this panel.
 AUDIT_REASON = "تغییر از پنل اینلاین /admin"
@@ -103,6 +105,9 @@ OWNER_ONLY_ITEMS: tuple[tuple[str, str], ...] = (
     ("🤖 فعال/غیرفعال هوش مصنوعی", "svc:AI_ENABLED"),
     ("🧰 فعال/غیرفعال ابزار فایل", "svc:FILE_TOOLS_ENABLED"),
     ("💳 فعال/غیرفعال پرداخت‌ها", "svc:PAYMENTS_ENABLED"),
+    ("🎯 مسیریابی تیکت به ادمین مشخص", "sup:routing"),
+    ("📢 عضویت اجباری کانال", "join:toggle"),
+    ("✏️ تنظیم کانال رسمی", "join:set"),
 )
 
 #: One pending prompt per ``platform:user`` (in-memory; cleared on restart).
@@ -241,11 +246,27 @@ def _switch_label(label: str, token: str) -> str:
     try:
         if token == "bot:toggle":
             on = bot_settings.bot_enabled()
-        else:
+        elif token.startswith("svc:"):
             on = bot_settings.service_on(token.split(":", 1)[1])
+        elif token == "sup:routing":
+            from apps.support.commands import routing_enabled
+
+            on = routing_enabled()
+        elif token in {"join:toggle", "join:set"}:
+            on = _channel_gate_on()
     except Exception:  # pragma: no cover - store failure shows the neutral mark
         return label
     return f"{label} — {'✅ فعال' if on else '❌ غیرفعال'}"
+
+
+def _channel_gate_on() -> bool:
+    """Whether the mandatory-channel gate is currently enforced."""
+    from apps.bridge import join_gate
+
+    try:
+        return bool(join_gate.enabled())
+    except Exception:  # pragma: no cover - join_gate guards every read
+        return False
 
 
 def register() -> None:
@@ -994,6 +1015,129 @@ def _service_toggle(key: str, *, platform: str, user_id: str) -> _Screen:
     )
 
 
+def _routing_toggle(*, platform: str, user_id: str) -> _Screen:
+    """Flip targeted support routing (owner only).
+
+    Off (the default) sends every ticket to the system owner; on lets the user
+    choose between the owner and a specific admin.
+
+    Args:
+        platform: Platform making the change.
+        user_id: Owner id (audit actor).
+
+    Returns:
+        The refreshed panel home.
+    """
+    from apps.support.commands import routing_enabled, set_routing
+
+    now_on = set_routing(enabled=not routing_enabled(), updated_by=user_id)
+    _audit(
+        user_id=user_id,
+        platform=platform,
+        action="support_routing",
+        detail={"enabled": now_on},
+    )
+    return _Screen(
+        text=panel_text(),
+        buttons=panel_menu_buttons(user_id=user_id, platform=platform),
+        toast=f"مسیریابی تیکت: {'فعال ✅' if now_on else 'غیرفعال ❌'}",
+    )
+
+
+def _join_toggle(*, platform: str, user_id: str) -> _Screen:
+    """Flip the mandatory-channel gate (owner only).
+
+    Args:
+        platform: Platform making the change.
+        user_id: Owner id (audit actor).
+
+    Returns:
+        The refreshed panel home, or an alert when no channel is configured
+        (a gate without a channel would lock every user out).
+    """
+    from apps.bridge import join_gate
+    from apps.core import bot_settings
+
+    channels = join_gate.required_channels()
+    if not channels:
+        return _Screen(alert="ابتدا کانال رسمی را تنظیم کنید (✏️ تنظیم کانال رسمی).")
+
+    was_on = bot_settings.is_on(bot_settings.MANDATORY_CHANNEL_KEY)
+    bot_settings.set_value(
+        bot_settings.MANDATORY_CHANNEL_KEY,
+        "off" if was_on else "on",
+        updated_by=user_id,
+    )
+    _audit(
+        user_id=user_id,
+        platform=platform,
+        action="mandatory_channel",
+        detail={"enabled": not was_on, "channels": channels},
+    )
+    return _Screen(
+        text=panel_text(),
+        buttons=panel_menu_buttons(user_id=user_id, platform=platform),
+        toast=f"عضویت اجباری: {'فعال ✅' if not was_on else 'غیرفعال ❌'}",
+    )
+
+
+def _join_set_prompt(*, platform: str, user_id: str) -> _Screen:
+    """Ask the owner for the official channel username/id.
+
+    Args:
+        platform: Platform making the change.
+        user_id: Owner id (who will type the next message).
+
+    Returns:
+        A screen asking for the channel reference.
+    """
+    from apps.core import bot_settings
+
+    arm_prompt(platform=platform, user_id=user_id, state=PROMPT_JOIN_CHANNEL)
+    current = bot_settings.get(bot_settings.CHANNEL_KEY) or "—"
+    lines = [
+        "✏️ تنظیم کانال رسمی",
+        "━━━━━━━━━━━━━━━━━",
+        f"کانال فعلی: {current}",
+        "",
+        "نام کاربری یا شناسه کانال را بفرستید (مثال: @mychannel یا -1001234567890).",
+        "برای غیرفعال کردن، کلمه «off» را بفرستید.",
+    ]
+    return _Screen(text="\n".join(lines), buttons=_with_back([]))
+
+
+def _audit(
+    *,
+    user_id: str,
+    platform: str,
+    action: str,
+    detail: dict | None = None,
+    reason: str = "",
+) -> None:
+    """Record one owner action in the admin audit log (best effort).
+
+    Args:
+        user_id: Owner id.
+        platform: Platform the action came from.
+        action: Machine name of the action.
+        detail: Extra JSON-serialisable facts.
+        reason: Human-readable reason stored with the audit row.
+    """
+    try:
+        from apps.adminpanel.restrictions import audit as audit_row
+
+        audit_row(
+            admin_id=str(user_id),
+            platform=platform,
+            action=action[:20],
+            target_id="-",
+            reason=reason or "تنظیم سوییچ پنل",
+            detail=detail or {},
+        )
+    except Exception:  # pragma: no cover - auditing must never break a toggle
+        logger.debug("Could not record the admin audit row", exc_info=True)
+
+
 def _route(token: str, *, platform: str, user_id: str) -> _Screen:
     """Map one ``adm:`` token to the screen it must render.
 
@@ -1018,6 +1162,12 @@ def _route(token: str, *, platform: str, user_id: str) -> _Screen:
         return _bot_toggle(platform=platform, user_id=user_id)
     if token.startswith("svc:"):
         return _service_toggle(token.split(":", 1)[1], platform=platform, user_id=user_id)
+    if token == "sup:routing":
+        return _routing_toggle(platform=platform, user_id=user_id)
+    if token == "join:toggle":
+        return _join_toggle(platform=platform, user_id=user_id)
+    if token == "join:set":
+        return _join_set_prompt(platform=platform, user_id=user_id)
 
     head = token.split(":", 1)[0]
     # The gateway switches are ``adm:gw:<value>`` (short, per-button data).
@@ -1163,6 +1313,59 @@ def _consume_ai_key(*, platform: str, chat_id: str, user_id: str, value: str) ->
     _reply(platform, chat_id, _ai_screen(platform=platform, note=f"✅ کلید ذخیره شد: {key.masked}"))
 
 
+def _consume_join_channel(*, platform: str, chat_id: str, user_id: str, value: str) -> None:
+    """Store the official channel the owner typed and re-render the panel.
+
+    Args:
+        platform: Platform name.
+        chat_id: Chat to answer in.
+        user_id: Owner answering (recorded as ``updated_by``).
+        value: Raw channel reference (``@handle``, ``-100…`` or ``off``).
+    """
+    from apps.adminpanel.restrictions import audit
+    from apps.core import bot_settings
+
+    raw = (value or "").strip()
+    if raw.lower() in {"off", "none", "-", "خاموش"}:
+        bot_settings.set_value(bot_settings.CHANNEL_KEY, "", updated_by=user_id)
+        audit(
+            admin_id=user_id,
+            platform=platform,
+            action="join_channel",
+            target_id="-",
+            reason="کانال رسمی پاک شد",
+        )
+        _reply(
+            platform,
+            chat_id,
+            _Screen(
+                text="✅ عضویت اجباری کانال غیرفعال شد.",
+                buttons=_with_back(panel_menu_buttons(user_id=user_id, platform=platform)),
+            ),
+        )
+        return
+
+    bot_settings.set_value(bot_settings.CHANNEL_KEY, raw, updated_by=user_id)
+    audit(
+        admin_id=user_id,
+        platform=platform,
+        action="join_channel",
+        target_id="-",
+        reason=f"کانال رسمی = {raw}",
+    )
+    _reply(
+        platform,
+        chat_id,
+        _Screen(
+            text=(
+                f"✅ کانال رسمی ذخیره شد: {raw}\n\n"
+                "برای اجباری کردن عضویت، دکمه «📢 عضویت اجباری کانال» را بزنید."
+            ),
+            buttons=_with_back(panel_menu_buttons(user_id=user_id, platform=platform)),
+        ),
+    )
+
+
 def _consume_log_channel(*, platform: str, chat_id: str, user_id: str, value: str) -> None:
     """Store the channel id the owner just typed (validated) and re-render.
 
@@ -1244,6 +1447,8 @@ def consume_prompt(*, platform: str, chat_id: str, user_id: str, text: str) -> b
         _reply(platform, chat_id, _user_card(uid=value, platform=platform))
     elif state == PROMPT_LOG_CHANNEL:
         _consume_log_channel(platform=platform, chat_id=chat_id, user_id=user_id, value=value)
+    elif state == PROMPT_JOIN_CHANNEL:
+        _consume_join_channel(platform=platform, chat_id=chat_id, user_id=user_id, value=value)
     else:  # pragma: no cover - only the constants above are ever armed
         logger.warning("Unknown panel prompt state %r", state)
     return True
