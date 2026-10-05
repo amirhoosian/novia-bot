@@ -220,7 +220,8 @@ def make_handler(connector):
     handler.sent = sent  # type: ignore[attr-defined]
     handler.connector = connector  # type: ignore[attr-defined]
     handler.send_message = lambda chat, text, **kw: sent.append(text)  # type: ignore[assignment]
-    handler.send_screen = lambda *a, **kw: None  # type: ignore[assignment]
+    # Do NOT override send_screen — let it use the real method which calls
+    # the connector's send_message_with_markup so the stub records the markup.
     handler.send_keyboard = lambda *a, **kw: None  # type: ignore[assignment]
     return handler
 
@@ -272,7 +273,8 @@ BUTTON_LABELS = {
     "extract": "📄 استخراج متن",
     "ocr": "🔍 تایپ نوری (OCR)",
     "repair": "🩹 ترمیم فایل",
-    "corrupt": "🔥 خراب‌کردن فایل",
+    "corrupt": "🔥 خراب‌کردن فाइल",
+    "convert": "🔄 تبدیل",
 }
 
 
@@ -403,6 +405,100 @@ class TestPdfUnlockFlow:
         assert "فایل" in handler.sent[-1], "the upload must be requested again"
         assert not any(u["filename"] for u in stub_connector.uploads), "nothing may run yet"
 
+    def test_run_again_after_pdf_lock_asks_for_password(self, pdf_file, stub_connector):
+        """The 🔁 دوباره button must re-arm the tool and ask for the password."""
+        handler = make_handler(stub_connector)
+        run(handler, "pdf_lock")
+        upload(handler, pdf_file)
+        type_text(handler, PASSWORD)
+
+        output = produced(handler)
+        assert output["content"][:5] == b"%PDF-"
+
+        # Find the "Run Again" button on the result message
+        markup = stub_connector.keyboard_after("فایل نتیجه ارسال شد")
+        assert markup is not None, "result message should have inline keyboard"
+        buttons = {
+            btn["text"]: btn["callback_data"] for row in markup["inline_keyboard"] for btn in row
+        }
+        assert "🔁 دوباره" in buttons, "Run Again button should be present"
+        again_data = buttons["🔁 دوباره"]
+        assert again_data.startswith("filetool:pdf_lock:")
+
+        # Press the Run Again button
+        from apps.bridge.commands import register_command_handler
+        from apps.files.callbacks import handle_filetool_callback
+
+        register_command_handler(handler)
+        handle_filetool_callback(
+            platform="bale",
+            callback_data=again_data,
+            callback_query_id="cb1",
+            user_id="42",
+            chat_id="chat",
+            message_id="1",
+        )
+
+        # Should ask for password again, not run with empty password
+        assert "رمز" in handler.sent[-1], "Run Again must ask for password"
+        pending = PendingActionStore.get("bale", "42")
+        assert pending is not None and pending.stage == PendingActionStore.STAGE_ARGUMENT
+
+        # Provide password and verify it works
+        type_text(handler, PASSWORD)
+        assert PendingActionStore.get("bale", "42") is None
+        output2 = produced(handler)
+        assert output2["content"][:5] == b"%PDF-"
+
+    def test_run_again_after_pdf_unlock_asks_for_password(self, encrypted_pdf_file, stub_connector):
+        """The 🔁 دوباره button must re-arm the tool and ask for the password."""
+        handler = make_handler(stub_connector)
+        upload(handler, encrypted_pdf_file)
+        run(handler, "pdf_unlock")
+        type_text(handler, PASSWORD)
+
+        output = produced(handler)
+        assert output["content"][:5] == b"%PDF-"
+        from pypdf import PdfReader
+
+        assert not PdfReader(io.BytesIO(output["content"])).is_encrypted
+
+        # Find the "Run Again" button on the result message
+        markup = stub_connector.keyboard_after("فایل نتیجه ارسال شد")
+        assert markup is not None, "result message should have inline keyboard"
+        buttons = {
+            btn["text"]: btn["callback_data"] for row in markup["inline_keyboard"] for btn in row
+        }
+        assert "🔁 دوباره" in buttons, "Run Again button should be present"
+        again_data = buttons["🔁 دوباره"]
+        assert again_data.startswith("filetool:pdf_unlock:")
+
+        # Press the Run Again button
+        from apps.bridge.commands import register_command_handler
+        from apps.files.callbacks import handle_filetool_callback
+
+        register_command_handler(handler)
+        handle_filetool_callback(
+            platform="bale",
+            callback_data=again_data,
+            callback_query_id="cb1",
+            user_id="42",
+            chat_id="chat",
+            message_id="1",
+        )
+
+        # Should ask for password again
+        assert "رمز" in handler.sent[-1], "Run Again must ask for password"
+        pending = PendingActionStore.get("bale", "42")
+        assert pending is not None and pending.stage == PendingActionStore.STAGE_ARGUMENT
+
+        # Provide password and verify it works
+        type_text(handler, PASSWORD)
+        assert PendingActionStore.get("bale", "42") is None
+        output2 = produced(handler)
+        assert output2["content"][:5] == b"%PDF-"
+        assert not PdfReader(io.BytesIO(output2["content"])).is_encrypted
+
     def test_an_encrypted_pdf_is_unlocked(self, encrypted_pdf_file):
         from apps.files.tools import run_file_action
 
@@ -430,6 +526,81 @@ class TestPdfUnlockFlow:
         with pytest.raises(FileToolError) as excinfo:
             run_file_action("pdf_unlock", pdf_file.read_bytes(), pdf_file.name, PASSWORD)
         assert "قفل" in str(excinfo.value)
+
+
+class TestCancelFlow:
+    """❌ بستن / Cancel — user can exit a multi-step flow at any time."""
+
+    def test_cancel_while_awaiting_file(self, pdf_file, stub_connector):
+        """Pressing ❌ بستن while waiting for a file cancels the flow."""
+        handler = make_handler(stub_connector)
+        run(handler, "pdf_lock")
+        assert "فایل" in handler.sent[-1], "should ask for file"
+
+        # Simulate pressing the close button (user:close)
+        from apps.bridge.commands import register_command_handler
+        from apps.bridge.dashboard import handle_user_callback
+
+        register_command_handler(handler)
+        handle_user_callback(
+            platform="bale",
+            callback_data="user:close",
+            callback_query_id="cb1",
+            user_id="42",
+            chat_id="chat",
+            message_id="1",
+        )
+
+        # State should be cleared
+        assert PendingActionStore.get("bale", "42") is None
+
+    def test_cancel_while_awaiting_password(self, pdf_file, stub_connector):
+        """Pressing ❌ بستن while waiting for password cancels the flow."""
+        handler = make_handler(stub_connector)
+        run(handler, "pdf_lock")
+        upload(handler, pdf_file)
+        assert "رمز" in handler.sent[-1], "should ask for password"
+
+        # Simulate pressing the close button
+        from apps.bridge.commands import register_command_handler
+        from apps.bridge.dashboard import handle_user_callback
+
+        register_command_handler(handler)
+        handle_user_callback(
+            platform="bale",
+            callback_data="user:close",
+            callback_query_id="cb1",
+            user_id="42",
+            chat_id="chat",
+            message_id="1",
+        )
+
+        # State should be cleared
+        assert PendingActionStore.get("bale", "42") is None
+
+    def test_cancel_while_awaiting_format(self, pdf_file, stub_connector):
+        """Pressing ❌ بستن while waiting for convert format cancels the flow."""
+        handler = make_handler(stub_connector)
+        run(handler, "convert")
+        upload(handler, pdf_file)
+        assert "تبدیل" in handler.sent[-1], "should ask for format"
+
+        # Simulate pressing the close button
+        from apps.bridge.commands import register_command_handler
+        from apps.bridge.dashboard import handle_user_callback
+
+        register_command_handler(handler)
+        handle_user_callback(
+            platform="bale",
+            callback_data="user:close",
+            callback_query_id="cb1",
+            user_id="42",
+            chat_id="chat",
+            message_id="1",
+        )
+
+        # State should be cleared
+        assert PendingActionStore.get("bale", "42") is None
 
 
 class TestImageAndDocumentConversion:

@@ -593,6 +593,7 @@ def _arm(
     action: str,
     argument: str = "",
     stage: str = PendingActionStore.STAGE_READY,
+    stored: StoredFile | None = None,
 ) -> None:
     """Arm a tool, carrying over a file the user already sent.
 
@@ -603,8 +604,11 @@ def _arm(
         action: Action id to arm.
         argument: Command argument.
         stage: New stage of the pending action.
+        stored: Pre-resolved stored file. If not provided, it will be looked up
+            via :func:`_stored_file`.
     """
-    stored = _stored_file(handler, user_id)
+    if stored is None:
+        stored = _stored_file(handler, user_id)
     PendingActionStore.set(
         handler.platform_name,
         user_id,

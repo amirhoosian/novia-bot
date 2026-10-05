@@ -600,10 +600,14 @@ def handle_user_callback(
     target = _target(chat_id, user_id)
 
     if rest == "close":
+        from apps.files.commands import PendingActionStore
+
         from .uistate import close_panel
 
         _answer(platform, callback_query_id, "")
         close_panel(platform, target, message_id, user_id=user_id)
+        # Also clear any pending file tool action
+        PendingActionStore.clear_all()
         return
 
     if not FEATURE_FLAGS["USER_DASHBOARDS"]:

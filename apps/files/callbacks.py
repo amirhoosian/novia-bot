@@ -98,6 +98,55 @@ def _show_picker(
     )
 
 
+def _resolve(platform: str, user_id: str, ref: str):
+    """Turn a ``filetool:`` handle into the file it points at.
+
+    Accepts the short ``UploadedFile`` id (the usual case) as well as a raw
+    platform file id, so the buttons keep working even when the receipt row
+    could not be written.
+
+    Args:
+        platform: Platform name.
+        user_id: User who pressed the button.
+        ref: Handle carried by the button.
+
+    Returns:
+        The stored file, or ``None`` when it no longer exists.
+    """
+    from .commands import PendingActionStore, StoredFile
+    from .models import UploadedFile
+
+    if not ref:
+        return None
+    pending = PendingActionStore.get(platform, user_id)
+    if pending is not None and pending.file_id and ref in {pending.handle, pending.file_id}:
+        return StoredFile(
+            file_ref=pending.file_id,
+            filename=pending.file_name,
+            mime_type=pending.mime_type,
+            size=pending.size,
+            handle=pending.handle,
+        )
+    if not ref.isdigit():
+        return StoredFile(file_ref=ref)
+    try:
+        row = UploadedFile.objects.filter(
+            pk=int(ref), platform=platform, user_id=str(user_id)
+        ).first()
+    except Exception:  # pragma: no cover - a lookup must never 500 the webhook
+        logger.debug("Could not resolve %r", ref, exc_info=True)
+        return None
+    if row is None or not row.file_ref:
+        return None
+    return StoredFile(
+        file_ref=row.file_ref,
+        filename=row.filename,
+        mime_type=row.mime_type,
+        size=int(row.size or 0),
+        handle=str(row.pk),
+    )
+
+
 def handle_filetool_callback(
     *,
     platform: str,
@@ -127,10 +176,15 @@ def handle_filetool_callback(
     if handler is None:  # pragma: no cover - platform always registered in v1
         return
     target = chat_id or user_id
-    _ack(platform, callback_query_id)
+    try:
+        _ack(platform, callback_query_id)
+    except Exception:
+        pass
 
     payload = callback_data[len(kb.FILETOOL_PREFIX) :]
     action, _, ref = payload.partition(":")
+    from .commands import NEEDS_ARGUMENT
+
     stored = _resolve(platform, user_id, ref)
 
     if action == PICKER_ACTION or action not in FileAction.values:
@@ -158,7 +212,18 @@ def handle_filetool_callback(
         )
         _ask(handler, target, _file_hint(action))
         return
-    from .commands import _run_stored
+    from .commands import ARGUMENT_PROMPTS, PendingActionStore, _arm, _ask, _run_stored
+
+    if action in NEEDS_ARGUMENT:
+        # The tool needs an argument (password, size, etc.) — arm it with the
+        # stored file and ask for the detail instead of running blind.
+        _arm(handler, target, user_id, action, "", PendingActionStore.STAGE_ARGUMENT, stored=stored)
+        _ask(
+            handler,
+            target,
+            ARGUMENT_PROMPTS.get(str(action), "✍️ مورد نیاز را بفرستید:"),
+        )
+        return
 
     _run_stored(handler, target, user_id, action, "", stored)
 
@@ -223,55 +288,6 @@ def handle_convert_callback(
 
     PendingActionStore.pop(platform, user_id)
     _run_stored(handler, target, user_id, str(FileAction.CONVERT), wanted, stored)
-
-
-def _resolve(platform: str, user_id: str, ref: str):
-    """Turn a ``filetool:`` handle into the file it points at.
-
-    Accepts the short ``UploadedFile`` id (the usual case) as well as a raw
-    platform file id, so the buttons keep working even when the receipt row
-    could not be written.
-
-    Args:
-        platform: Platform name.
-        user_id: User who pressed the button.
-        ref: Handle carried by the button.
-
-    Returns:
-        The stored file, or ``None`` when it no longer exists.
-    """
-    from .commands import PendingActionStore, StoredFile
-    from .models import UploadedFile
-
-    if not ref:
-        return None
-    pending = PendingActionStore.get(platform, user_id)
-    if pending is not None and pending.file_id and ref in {pending.handle, pending.file_id}:
-        return StoredFile(
-            file_ref=pending.file_id,
-            filename=pending.file_name,
-            mime_type=pending.mime_type,
-            size=pending.size,
-            handle=pending.handle,
-        )
-    if not ref.isdigit():
-        return StoredFile(file_ref=ref)
-    try:
-        row = UploadedFile.objects.filter(
-            pk=int(ref), platform=platform, user_id=str(user_id)
-        ).first()
-    except Exception:  # pragma: no cover - a lookup must never 500 the webhook
-        logger.debug("Could not resolve %r", ref, exc_info=True)
-        return None
-    if row is None or not row.file_ref:
-        return None
-    return StoredFile(
-        file_ref=row.file_ref,
-        filename=row.filename,
-        mime_type=row.mime_type,
-        size=int(row.size or 0),
-        handle=str(row.pk),
-    )
 
 
 def register() -> None:
