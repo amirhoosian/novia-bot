@@ -64,6 +64,12 @@ FILE_ACTIONS = {
     # --- special (universal file suite) -----------------------------------
     FileAction.CORRUPT,
     FileAction.REPAIR,
+    # --- project & document utilities -------------------------------------
+    FileAction.PDF_IMAGES,
+    FileAction.ZIP,
+    FileAction.UNZIP,
+    FileAction.PROJECT,
+    FileAction.BATCH_RENAME,
 }
 
 #: File actions that are useless without one more detail typed by the user
@@ -1686,8 +1692,15 @@ def _deliver(
     headline = progress.done_line()
     if payload is not None:
         removed = progress.delete()
+        # A text extraction carries its own human report: ride it as the
+        # closing line so the chat shows a readable Persian preview without
+        # posting yet another separate message.
+        report = (result.summary or "").strip()
+        is_text_payload = (payload.mime_type or "") == "text/plain"
         _send_binary(handler, chat_id, payload, name)
         body = f"{headline}\n{closing}"
+        if is_text_payload and report:
+            body = f"{headline}\n{report}"
         if removed:
             handler.send_screen(chat_id, body, kb.HOME, markup=after)
         else:  # the status message survived: it becomes the closing line
@@ -1731,12 +1744,15 @@ def _send_binary(
 ) -> None:
     """Upload a binary result back to the user.
 
-    The summary rides along as the file's caption, so no separate text line is
-    needed: the closing message sent by :func:`_deliver` is the only one.
+    The summary rides along as the file's caption so no separate text line is
+    needed: for a ``.txt`` the caller folds the same report into the closing
+    line (see :func:`_deliver`), which keeps the status message in place and
+    avoids an extra message in the chat.
     """
     from apps.platforms.base import PlatformFile
     from apps.platforms.registry import get_connector
 
+    caption = (result.summary or "")[:1024]
     try:
         get_connector(handler.platform_name).upload_file(
             file=PlatformFile(
@@ -1745,7 +1761,7 @@ def _send_binary(
                 mime_type=result.mime_type or "application/octet-stream",
             ),
             target_chat_ref=str(chat_id),
-            caption=(result.summary or "")[:1024],
+            caption=caption,
         )
     except Exception:
         logger.exception("Could not upload result file")

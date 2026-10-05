@@ -411,6 +411,23 @@ def _tool_response(result: FileResult, facts: RoleFacts, *, user_id: str) -> Htt
     """
     from config.feature_flags import FEATURE_FLAGS
 
+    # A text result stays inline for the browser even when it also ships a
+    # .txt payload (extraction and OCR always do now): the Mini App renders the
+    # text and the document is pushed to the private message below, so Persian
+    # content is never truncated by a chat-size limit in the browser either.
+    if result.data and (result.mime_type or "") == "text/plain":
+        if FEATURE_FLAGS["FILE_PV_DELIVERY"]:
+            _push_to_pv(result, user_id=user_id)
+        return Response(
+            {
+                "ok": True,
+                "text": result.text,
+                "summary": result.summary,
+                "stats": result.stats,
+                "role": facts.as_dict(),
+            }
+        )
+
     if result.data:
         if FEATURE_FLAGS["FILE_PV_DELIVERY"]:
             return _deliver_to_pv(result, facts, user_id=user_id)
@@ -432,6 +449,36 @@ def _tool_response(result: FileResult, facts: RoleFacts, *, user_id: str) -> Htt
             "role": facts.as_dict(),
         }
     )
+
+
+def _push_to_pv(result: FileResult, *, user_id: str) -> bool:
+    """Best-effort push of a ``.txt`` result to the user's private message.
+
+    Args:
+        result: The tool outcome carrying a ``.txt`` payload.
+        user_id: Telegram user id.
+
+    Returns:
+        ``True`` when the document was delivered.
+    """
+    from apps.platforms.base import PlatformFile
+    from apps.platforms.registry import get_connector
+
+    try:
+        get_connector("telegram").upload_file(
+            file=PlatformFile(
+                content=result.data or b"",
+                filename=result.filename or "result.txt",
+                mime_type=result.mime_type or "text/plain",
+            ),
+            target_chat_ref=str(user_id),
+            caption=(result.summary or "")[:1024],
+        )
+        return True
+    except Exception:
+        # The browser still has the text inline, so a failed push is cosmetic.
+        logger.info("Could not push the .txt result to the private message", exc_info=True)
+        return False
 
 
 def _deliver_to_pv(result: FileResult, facts: RoleFacts, *, user_id: str) -> HttpResponse:

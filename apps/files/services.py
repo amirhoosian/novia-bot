@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .vision import should_try, transcribe_image
+from .vision import is_configured, should_try, transcribe_image
 
 logger = logging.getLogger(__name__)
 
@@ -1489,11 +1489,15 @@ def pick_ocr_language(requested: str = "fas+eng") -> str:
 
 
 def ocr_image(data: bytes, language: str = "fas+eng", filename: str = "") -> FileResult:
-    """Run OCR on an image, trying several preprocessing variants.
+    """Recognise text in an image, preferring the AI vision gateway.
 
-    Phone photos of whiteboards and printed pages usually need contrast
-    stretching and upscaling before Tesseract can read them, so each variant
-    is tried and the best-scoring text is kept.
+    Persian script is where local Tesseract is weakest: the joined letterforms
+    of ی/ک and the Persian ی/ي shapes are routinely misread, which then poisons
+    every downstream text tool. The **vision gateway** is therefore tried
+    first — it is the accurate path and needs no system packages. Local
+    Tesseract remains as a fallback for deployments with no AI key or when the
+    gateway call fails, and its multi-variant preprocessing is kept for that
+    path.
 
     Args:
         data: Image bytes.
@@ -1505,14 +1509,29 @@ def ocr_image(data: bytes, language: str = "fas+eng", filename: str = "") -> Fil
         A :class:`FileResult` with the recognised text.
 
     Raises:
-        FileToolError: If pytesseract/tesseract or Pillow is unavailable.
+        FileToolError: If neither the gateway nor Tesseract can read anything.
     """
+    # 1) The accurate path: the core AI/vision gateway, no local dependency.
+    if is_configured():
+        vision = transcribe_image(data, filename)
+        if vision.used and vision.text.strip():
+            return _ocr_result(
+                vision.text.strip(),
+                "vision",
+                {"variant": "vision", "source": "vision"},
+                filename,
+            )
+
     try:
         import pytesseract
-    except ImportError as exc:  # pragma: no cover - dependency missing
+    except ImportError:
+        pytesseract = None  # type: ignore[assignment]
+
+    if pytesseract is None:
         raise FileToolError(
-            "برای OCR باید pytesseract و Pillow نصب باشند (راهنما: docs/INSTALL_OCR.md)."
-        ) from exc
+            "برای تشخیص متن فارسی، هوش مصنوعی باید تنظیم باشد "
+            "(راهنما: docs/INSTALL_OCR.md برای راه‌اندازی محلی)."
+        )
 
     language = pick_ocr_language(language)
 
@@ -1564,15 +1583,51 @@ def ocr_image(data: bytes, language: str = "fas+eng", filename: str = "") -> Fil
             source = "vision"
 
     method = best_variant if source == "ocr" else "vision"
+    return _ocr_result(
+        best_text,
+        method,
+        {"variant": best_variant, "score": best_score, "source": source},
+        filename,
+    )
+
+
+def _ocr_result(text: str, method: str, stats: dict, filename: str) -> FileResult:
+    """Build the ``FileResult`` of a recognition run.
+
+    The recognised text always travels as a ``.txt`` document as well as a chat
+    preview: Persian text is right-to-left and Telegram truncates long messages,
+    so the chat alone is neither complete nor readable.
+
+    Args:
+        text: The recognised text.
+        method: Which engine produced it (``vision`` or a variant name).
+        stats: Extra diagnostics stored on the result.
+        filename: Original file name (drives the ``.txt`` name).
+
+    Returns:
+        A ``FileResult`` carrying the text and a UTF-8 ``.txt`` payload.
+    """
+    from .projects import extract_to_txt
+
+    words = len(text.split())
+    preview = text.strip()[:400] or "متنی تشخیص داده نشد."
+    if len(text.strip()) > 400:
+        preview += " …"
     return FileResult(
-        text=best_text,
-        summary=(f"🔍 متن تصویر استخراج شد — {len(best_text.split())} کلمه (روش: {method})"),
-        stats={
-            "words": len(best_text.split()),
-            "variant": best_variant,
-            "score": best_score,
-            "source": source,
-        },
+        # The full text stays in ``text`` — that is what the download, the
+        # cache and the downstream text tools consume. The compact human
+        # report lives in ``summary`` so the chat shows a clean card.
+        text=text,
+        data=extract_to_txt(text, filename),
+        filename=f"{Path(filename).stem or 'ocr'}.txt",
+        mime_type="text/plain",
+        summary=(
+            f"🔍 متن تصویر استخراج شد — {words:,} کلمه (روش: {method})\n"
+            f"🖼️ فایل: {filename}\n\n"
+            f"── پیش‌نمایش ──\n{preview}\n\n"
+            f"متن کامل به‌صورت فایل .txt (UTF-8) ارسال شد."
+        ),
+        stats={"words": words, "characters": len(text), **stats},
     )
 
 

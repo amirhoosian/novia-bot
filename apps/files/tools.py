@@ -99,6 +99,11 @@ ACTION_HELP: dict[str, str] = {
     str(FileAction.REVERSE_TEXT): "وارونه کردن ترتیب خطوط",
     str(FileAction.CORRUPT): "خراب‌کردن عمدی فایل (هدر فایل عوض می‌شود) — /corrupt",
     str(FileAction.REPAIR): "ترمیم فایل خراب‌شده PDF یا ZIP — /repair",
+    str(FileAction.PDF_IMAGES): "استخراج تصاویر داخل PDF (خروجی ZIP) — /pdf_images",
+    str(FileAction.ZIP): "فشرده‌سازی فایل در قالب ZIP — /zip",
+    str(FileAction.UNZIP): "استخراج محتویات یک آرشیو ZIP — /unzip",
+    str(FileAction.PROJECT): "ساخت پوشه پروژه با README و .gitignore — /project «نام»",
+    str(FileAction.BATCH_RENAME): "تغییر نام دسته‌جمعی با الگو — /batch_rename «{n}_{stem}»",
 }
 
 
@@ -224,12 +229,34 @@ def run_file_action(action: str, data: bytes, filename: str = "", argument: str 
     if action == FileAction.STEG_REVEAL:
         return steg_reveal(data, filename)
     if action == FileAction.EXTRACT:
+        # Persian-safe extraction: the full text always goes out as a .txt
+        # document (Telegram truncates long messages and mangles RTL), with a
+        # short preview kept in the chat.
+        from .projects import txt_result
+
         text = extract_text(data, filename)
-        return FileResult(
-            text=text,
-            summary=f"📄 متن استخراج شد — {len(text.split())} کلمه",
-            stats={"words": len(text.split()), "characters": len(text)},
-        )
+        return txt_result(text, filename)
+    if action == FileAction.PDF_IMAGES:
+        from .projects import extract_pdf_images
+
+        return extract_pdf_images(data, filename)
+    if action == FileAction.UNZIP:
+        from .projects import unzip_archive
+
+        return unzip_archive(data, filename)
+    if action == FileAction.PROJECT:
+        from .projects import make_project_zip
+
+        return make_project_zip(argument or "پروژه")
+    if action == FileAction.ZIP:
+        from .projects import zip_files
+
+        return zip_files([(filename or "file", data)], filename or "archive.zip")
+    if action == FileAction.BATCH_RENAME:
+        # Single-file runs are still useful: rename one file with the template.
+        from .projects import batch_rename
+
+        return batch_rename([(filename or "file", data)], argument or "{stem}_{n}")
     if action in (
         FileAction.WORDCOUNT,
         FileAction.COUNT,

@@ -46,6 +46,12 @@ class FileAction(models.TextChoices):
     # --- special (universal file suite) ----------------------------------
     CORRUPT = "corrupt", "خراب‌کردن فایل"
     REPAIR = "repair", "ترمیم فایل"
+    # --- project & document utilities ------------------------------------
+    PDF_IMAGES = "pdf_images", "استخراج تصاویر داخل PDF"
+    ZIP = "zip", "فشرده‌سازی ZIP"
+    UNZIP = "unzip", "استخراج ZIP"
+    PROJECT = "project", "ساخت پوشه پروژه"
+    BATCH_RENAME = "batch_rename", "تغییر نام دسته‌جمعی"
 
 
 class UploadedFile(models.Model):

@@ -33,6 +33,10 @@ TOOLS = "tools"
 #: Tier-2 submenus reached from :data:`TOOLS`.
 AI_TOOLS = "ai_tools"
 FILE_TOOLS = "file_tools"
+#: The three file sub-categories reached from :data:`FILE_TOOLS`.
+FILE_PDF = "file_pdf"
+FILE_CONVERT = "file_convert"
+FILE_PROJECT = "file_project"
 WALLET = "wallet"
 SUBS = "subs"
 PLANS = "plans"
@@ -120,6 +124,11 @@ ADMIN_TRIGGER_LABEL = "⚙️ پنل مدیریت ارشد"
 #: Tier-1 category buttons of the combined tools flow.
 AI_CATEGORY_LABEL = "🤖 ابزارها و دستیار هوش مصنوعی"
 FILES_CATEGORY_LABEL = "📁 ابزارها و پردازش فایل"
+
+#: The three file sub-categories.
+FILE_PDF_CATEGORY = "📄 ابزارهای اختصاصی PDF"
+FILE_CONVERT_CATEGORY = "🔄 تبدیل فرمت اسناد و اسلاید"
+FILE_PROJECT_CATEGORY = "🛠️ ابزارهای پروژه‌ای و کاربردی"
 
 #: Text sent together with the reply keyboard while ``MENU_V2`` is off.
 MENU_INTRO = (
@@ -560,37 +569,95 @@ def ai_tools_ikb(*, user_id: str = "", platform: str | None = None) -> dict:
 
 
 def file_category_ikb(*, user_id: str = "", platform: str | None = None) -> dict:
-    """Tier-2 submenu of the file category.
+    """Tier-2 of the file category: the three category buttons.
 
-    Only the headline file tools are offered here; the full picker with every
-    offline tool stays reachable from the files screen (and the upload
-    fast-path picker is :func:`file_tools_ikb`).
+    The file suite is large enough that a flat list buries everything, so this
+    level only offers the three groups; each opens its own screen.
 
     Args:
         user_id: Viewer id.
         platform: Platform name.
 
     Returns:
-        The convert / protect / repair actions plus the way back.
+        The three file-category buttons plus the way back.
     """
     return build_inline_markup(
-        prune_inline(
+        [
+            [nav_button(FILE_PDF_CATEGORY, FILE_PDF)],
+            [nav_button(FILE_CONVERT_CATEGORY, FILE_CONVERT)],
+            [nav_button(FILE_PROJECT_CATEGORY, FILE_PROJECT)],
+            [back_to_tools()],
+        ]
+    )
+
+
+def file_pdf_ikb() -> dict:
+    """The dedicated PDF tools (merge, pages, images, compress, protect)."""
+    return build_inline_markup(
+        with_close(
             [
-                [act_button("🔄 تبدیل فرمت فایل‌ها", "f:convert")],
                 [
-                    act_button("🔐 قفل/رمزگذاری PDF", "f:pdf_lock"),
+                    act_button("🔗 ادغام PDFها", "f:merge"),
+                    act_button("✂️ جداسازی/حذف صفحات", "f:pdf_delete_pages"),
+                ],
+                [
+                    act_button("🖼️ تبدیل PDF به عکس", "f:pdf2img"),
+                    act_button("🖼️ تبدیل عکس‌ها به PDF", "f:img2pdf"),
+                ],
+                [
+                    act_button("📉 فشرده‌سازی/کاهش حجم PDF", "f:compress"),
+                    act_button("🔄 چرخاندن صفحات", "f:pdf_rotate"),
+                ],
+                [
+                    act_button("🔐 رمزگذاری", "f:pdf_lock"),
                     act_button("🔓 بازکردن رمز PDF", "f:pdf_unlock"),
                 ],
-                [
-                    act_button("🛠️ ابزار ترمیم فایل", "f:repair"),
-                    act_button("💥 خراب‌کننده فایل (ددلاین)", "f:corrupt"),
-                ],
-                [back_to_tools()],
-            ],
-            user_id=user_id,
-            platform=platform,
+                [act_button("📑 اضافه کردن شماره صفحه & واترمارک", "f:pdf_watermark")],
+                [back_to_file_category()],
+            ]
         )
     )
+
+
+def file_convert_ikb() -> dict:
+    """The document/slide conversion group (Word, PowerPoint, OCR, images)."""
+    return build_inline_markup(
+        with_close(
+            [
+                [act_button("Word ↔ PDF", "f:convert")],
+                [act_button("PowerPoint (.pptx) ↔ PDF", "f:convert")],
+                [act_button("📝 استخراج متن (OCR فارسی) به TXT", "f:ocr")],
+                [act_button("🖼️ استخراج تصاویر داخل PDF", "f:pdf_images")],
+                [back_to_file_category()],
+            ]
+        )
+    )
+
+
+def file_project_ikb() -> dict:
+    """The practical project group (repair, corrupt, ZIP, rename)."""
+    return build_inline_markup(
+        with_close(
+            [
+                [
+                    act_button("🛠️ ترمیم فایل آسیب‌دیده", "f:repair"),
+                    act_button("💥 خراب‌کننده فایل (تمدید ددلاین)", "f:corrupt"),
+                ],
+                [act_button("📁 ساخت پوشه پروژه + README & .gitignore", "f:project")],
+                [
+                    act_button("🗜️ فشرده‌سازی ZIP", "f:zip"),
+                    act_button("📂 استخراج ZIP", "f:unzip"),
+                ],
+                [act_button("🏷️ تغییر نام دسته‌جمعی فایل‌ها", "f:batch_rename")],
+                [back_to_file_category()],
+            ]
+        )
+    )
+
+
+def back_to_file_category() -> tuple[str, str]:
+    """The «back to the file categories» row of the three file submenus."""
+    return nav_button("🔙 بازگشت به دسته‌بندی فایل", FILE_TOOLS)
 
 
 def back_to_tools() -> tuple[str, str]:
@@ -884,6 +951,9 @@ SCREENS: dict[str, object] = {
     TOOLS: tools_ikb,
     AI_TOOLS: ai_tools_ikb,
     FILE_TOOLS: file_category_ikb,
+    FILE_PDF: file_pdf_ikb,
+    FILE_CONVERT: file_convert_ikb,
+    FILE_PROJECT: file_project_ikb,
     WALLET: wallet_ikb,
     SUBS: subscription_ikb,
     PLANS: plans_ikb,

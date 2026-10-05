@@ -92,31 +92,38 @@ class TestTier2Ai:
 
 
 class TestTier2Files:
-    """The file submenu."""
+    """The file category offers three groups, each with its own tools."""
 
-    def test_it_lists_convert_protect_repair_and_back(self) -> None:
+    def test_it_lists_the_three_file_categories(self) -> None:
         rows = labels(kb.file_category_ikb())
         assert rows == [
-            "🔄 تبدیل فرمت فایل‌ها",
-            "🔐 قفل/رمزگذاری PDF",
-            "🔓 بازکردن رمز PDF",
-            "🛠️ ابزار ترمیم فایل",
-            "💥 خراب‌کننده فایل (ددلاین)",
+            "📄 ابزارهای اختصاصی PDF",
+            "🔄 تبدیل فرمت اسناد و اسلاید",
+            "🛠️ ابزارهای پروژه‌ای و کاربردی",
             "🔙 بازگشت به انتخاب ابزارها",
         ]
 
-    def test_lock_and_unlock_share_a_row(self) -> None:
-        rows = kb.file_category_ikb()["inline_keyboard"]
-        paired = [r for r in rows if len(r) == 2]
+    def test_each_category_opens_its_own_screen(self) -> None:
+        assert data(kb.file_category_ikb()) == [
+            f"nav:{kb.FILE_PDF}",
+            f"nav:{kb.FILE_CONVERT}",
+            f"nav:{kb.FILE_PROJECT}",
+            f"nav:{kb.TOOLS}",
+        ]
+
+    def test_the_pdf_group_pairs_lock_and_unlock(self) -> None:
+        rows = kb.file_pdf_ikb()["inline_keyboard"]
         assert any(
-            {b["text"] for b in row} == {"🔐 قفل/رمزگذاری PDF", "🔓 بازکردن رمز PDF"}
-            for row in paired
+            {b["text"] for b in row} == {"🔐 رمزگذاری", "🔓 بازکردن رمز PDF"}
+            for row in rows
+            if len(row) == 2
         ), "lock/unlock must sit side by side"
 
-    def test_repair_and_corrupt_share_a_row(self) -> None:
-        rows = kb.file_category_ikb()["inline_keyboard"]
+    def test_the_project_group_pairs_repair_and_corrupt(self) -> None:
+        rows = kb.file_project_ikb()["inline_keyboard"]
         assert any(
-            {b["text"] for b in row} == {"🛠️ ابزار ترمیم فایل", "💥 خراب‌کننده فایل (ددلاین)"}
+            {b["text"] for b in row}
+            == {"🛠️ ترمیم فایل آسیب‌دیده", "💥 خراب‌کننده فایل (تمدید ددلاین)"}
             for row in rows
             if len(row) == 2
         )
@@ -124,14 +131,22 @@ class TestTier2Files:
     def test_every_action_is_a_real_file_tool(self) -> None:
         from apps.files.models import FileAction
 
+        rows: list = []
+        for builder in (kb.file_pdf_ikb, kb.file_convert_ikb, kb.file_project_ikb):
+            rows.extend(builder()["inline_keyboard"])
         actions = [
-            d.removeprefix("act:f:") for d in data(kb.file_category_ikb()) if d.startswith("act:")
+            b["callback_data"].removeprefix("act:f:")
+            for row in rows
+            for b in row
+            if str(b.get("callback_data", "")).startswith("act:")
         ]
+        assert actions, "the file groups must offer real tools"
         for action in actions:
             assert action in FileAction.values, action
 
-    def test_the_back_row_returns_to_tier1(self) -> None:
-        assert data(kb.file_category_ikb())[-1] == f"nav:{kb.TOOLS}"
+    def test_every_group_can_go_back_to_the_categories(self) -> None:
+        for builder in (kb.file_pdf_ikb, kb.file_convert_ikb, kb.file_project_ikb):
+            assert data(builder())[-2] == f"nav:{kb.FILE_TOOLS}"
 
 
 class TestVisibility:

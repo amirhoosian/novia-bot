@@ -102,10 +102,13 @@ def test_extract_flow(flow, stub_connector) -> None:
             is True
         )
 
-    assert any("متن استخراج شد" in m for m in sent)
+    # The extraction ships as a downloadable .txt (Persian RTL text is
+    # unreadable in a truncated chat message) plus a readable closing report.
+    uploads = [m for m in sent if m.startswith("[file]")]
+    assert uploads and uploads[0].endswith(".txt"), "the .txt was never delivered"
+    assert any("متن استخراج شد" in m for m in stub_connector.messages)
     stages = stages_of(stub_connector)
     assert any("استخراج متن" in stage for stage in stages)
-    assert "✅ انجام شد در" in stages[-1]
 
 
 def test_extract_long_text_is_uploaded_as_a_file(flow, stub_connector) -> None:
@@ -122,9 +125,9 @@ def test_extract_long_text_is_uploaded_as_a_file(flow, stub_connector) -> None:
     uploads = [m for m in sent if m.startswith("[file]")]
     assert uploads, "the full text was never delivered"
     assert uploads[0].endswith(".txt")
-    # A file result retires the status line: the closing sentence is sent as
-    # its own message, carrying the follow-up buttons.
-    assert any("فایل TXT" in m for m in stub_connector.messages)
+    # Every extraction is a .txt now, so the closing line carries the report
+    # rather than a separate "sent as file" sentence.
+    assert any("متن استخراج شد" in m for m in stub_connector.messages)
 
 
 def test_convert_flow(flow, stub_connector) -> None:

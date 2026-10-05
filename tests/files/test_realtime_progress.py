@@ -166,7 +166,7 @@ def test_progress_is_deleted_after_a_file_result(stub_connector) -> None:
 
 
 def test_progress_becomes_the_text_result(stub_connector) -> None:
-    """A text result is the status message itself — edited, not re-sent."""
+    """A text extraction always ships a .txt, so the status line is retired."""
     handler, _sent = make_handler()
     handler.handle_command("1", "2", "/extract")
     with patch(
@@ -175,10 +175,11 @@ def test_progress_becomes_the_text_result(stub_connector) -> None:
     ):
         handle_document(handler, "1", "2", {"file_id": "f1", "file_name": "a.txt"})
 
-    assert not stub_connector.deletes, "a text answer must not delete the status"
-    done = next(edit for edit in stub_connector.edits if "✅ انجام شد در" in edit)
-    assert "متن استخراج شد" in done
-    assert not any(
-        "متن استخراج شد" in m for m in stub_connector.messages
-    ), "the answer was sent twice"
+    # Persian text is right-to-left and Telegram truncates long messages, so
+    # the extraction always goes out as a downloadable .txt; the status line is
+    # therefore retired and the readable report is the closing message.
+    assert stub_connector.deletes, "a .txt delivery must retire the status line"
+    closing = [m for m in stub_connector.messages if "متن استخراج شد" in m]
+    assert closing, "the chat got no readable extraction report"
+    assert not any("متن استخراج شد" in e for e in stub_connector.edits), "the answer was sent twice"
     assert stub_connector.keyboard_after("✅ انجام شد در") is not None

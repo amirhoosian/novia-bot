@@ -231,7 +231,10 @@ class TestProgressOnTelegram:
             handle_document(h, "1", "2", {"file_id": "f1"})
         assert any(m.startswith("⏳") for m in box.messages)
         assert box.edits, "no in-place update happened"
-        assert "✅" in box.edits[-1]
+        # /extract always ships a .txt now (Persian RTL text must not be
+        # truncated in a chat message), so the status line is retired and the
+        # completion arrives as the closing message rather than an edit.
+        assert "✅" in box.messages[-1] or any("✅" in m for m in box.messages)
         PendingActionStore._store.clear()
 
     def test_error_is_never_lost(self, box) -> None:
