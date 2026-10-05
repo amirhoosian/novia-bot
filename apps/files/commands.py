@@ -4,6 +4,10 @@ Both orders of the flow are supported: pick a tool (``/extract`` …) and then
 send the file, **or** send the file first and pick the tool from the picker
 that appears — the chosen action and the file are remembered in
 :class:`PendingAction` until the other half of the pair shows up.
+
+The store uses Django's cache framework (``django.core.cache.cache``) so that
+pending actions are shared across gunicorn workers in production (Redis) and
+remain local during tests (locmem).
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
+from django.core.cache import cache
 from django.utils import timezone
 
 from config.feature_flags import FEATURE_FLAGS
@@ -149,7 +154,11 @@ class PendingAction(NamedTuple):
 
 
 class PendingActionStore:
-    """Tiny in-memory store of "user X chose action Y" (per process).
+    """Cache-backed store of "user X chose action Y" shared across workers.
+
+    Uses Django's cache framework (``django.core.cache.cache``) so that pending
+    actions are visible to all gunicorn workers in production (Redis) and
+    during tests (locmem).
 
     A pending action is a :class:`PendingAction`. In the file-first flow it
     also carries the file that arrived before any tool was chosen, so the next
@@ -172,11 +181,24 @@ class PendingActionStore:
     #: (a password, a size, page numbers) — the *file* always comes first.
     STAGE_ARGUMENT = "argument"
 
-    _store: dict[tuple[str, str], PendingAction] = {}
-    _merge: dict[tuple[str, str], list[tuple[str, bytes]]] = {}
-    #: Users who were already told that a tool is waiting for their file, so
-    #: chatting in between does not repeat the same hint on every message.
-    _notified: set[tuple[str, str]] = set()
+    #: Cache key prefix for pending actions.
+    _CACHE_PREFIX = "pending_action:"
+    #: Cache key prefix for merge parts.
+    _MERGE_PREFIX = "merge_parts:"
+    #: Cache key prefix for notification tracking.
+    _NOTIFIED_PREFIX = "notified:"
+
+    @classmethod
+    def _key(cls, platform: str, user_id: str) -> str:
+        return f"{cls._CACHE_PREFIX}{platform}:{user_id}"
+
+    @classmethod
+    def _merge_key(cls, platform: str, user_id: str) -> str:
+        return f"{cls._MERGE_PREFIX}{platform}:{user_id}"
+
+    @classmethod
+    def _notified_key(cls, platform: str, user_id: str) -> str:
+        return f"{cls._NOTIFIED_PREFIX}{platform}:{user_id}"
 
     @classmethod
     def set(
@@ -196,62 +218,88 @@ class PendingActionStore:
         handle: str = "",
     ) -> None:
         """Remember the action a user just chose (and any file already sent)."""
-        cls._store[(platform, str(user_id))] = PendingAction(
-            action=str(action),
-            argument=argument,
-            stage=stage,
-            file_id=file_id,
-            file_name=file_name,
-            mime_type=mime_type,
-            size=size,
-            platform=platform,
-            chat_id=chat_id,
-            message_id=message_id,
-            handle=handle,
-        )
-        cls._notified.discard((platform, str(user_id)))
+        data = {
+            "action": str(action),
+            "argument": argument,
+            "stage": stage,
+            "file_id": file_id,
+            "file_name": file_name,
+            "mime_type": mime_type,
+            "size": size,
+            "platform": platform,
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "handle": handle,
+        }
+        cache.set(cls._key(platform, user_id), data, PENDING_TTL_SECONDS)
+        # Clear notification flag when a new action is set
+        cache.delete(cls._notified_key(platform, user_id))
 
     @classmethod
     def pop(cls, platform: str, user_id: str) -> PendingAction | None:
         """Return and forget the pending action."""
-        cls._notified.discard((platform, str(user_id)))
-        return cls._store.pop((platform, str(user_id)), None)
+        key = cls._key(platform, user_id)
+        data = cache.get(key)
+        if data is None:
+            return None
+        cache.delete(key)
+        cache.delete(cls._notified_key(platform, user_id))
+        return PendingAction(**data)
 
     @classmethod
     def get(cls, platform: str, user_id: str) -> PendingAction | None:
         """Return the pending action without forgetting it."""
-        return cls._store.get((platform, str(user_id)))
+        data = cache.get(cls._key(platform, user_id))
+        if data is None:
+            return None
+        return PendingAction(**data)
 
     @classmethod
     def notify_once(cls, platform: str, user_id: str) -> bool:
         """Return ``True`` only the first time this user is asked for a file."""
-        key = (platform, str(user_id))
-        if key in cls._notified:
+        key = cls._notified_key(platform, user_id)
+        if cache.get(key):
             return False
-        cls._notified.add(key)
+        cache.set(key, True, PENDING_TTL_SECONDS)
         return True
 
     @classmethod
+    def clear(cls, platform: str, user_id: str) -> None:
+        """Clear the pending action for a specific user."""
+        cache.delete(cls._key(platform, user_id))
+        cache.delete(cls._notified_key(platform, user_id))
+        cache.delete(cls._merge_key(platform, user_id))
+
+    @classmethod
     def clear_all(cls) -> None:
-        """Forget every pending action, merge batch and pending hint."""
-        cls._store.clear()
-        cls._merge.clear()
-        cls._notified.clear()
+        """Forget every pending action, merge batch and pending hint for tests.
+
+        In production with Redis, a full cache flush or pattern-based deletion
+        would be needed. For tests using locmem cache, we clear the entire
+        cache which is safe since tests run in isolation.
+        """
+        cache.clear()
 
     @classmethod
     def add_merge_part(cls, platform: str, user_id: str, part: tuple[str, bytes]) -> None:
         """Store one uploaded PDF for a pending ``/merge``."""
-        cls._merge.setdefault((platform, str(user_id)), []).append(part)
+        key = cls._merge_key(platform, user_id)
+        parts = cache.get(key, [])
+        parts.append(part)
+        cache.set(key, parts, PENDING_TTL_SECONDS)
 
     @classmethod
     def merge_count(cls, platform: str, user_id: str) -> int:
         """Number of files collected for a ``/merge``."""
-        return len(cls._merge.get((platform, str(user_id)), []))
+        return len(cache.get(cls._merge_key(platform, user_id), []))
 
     @classmethod
     def pop_merge_parts(cls, platform: str, user_id: str) -> list[tuple[str, bytes]]:
         """Return and clear the collected ``/merge`` files."""
-        return cls._merge.pop((platform, str(user_id)), [])
+        key = cls._merge_key(platform, user_id)
+        parts = cache.get(key, [])
+        cache.delete(key)
+        return parts
 
 
 def _supports_progress(connector) -> bool:

@@ -450,7 +450,7 @@ def test_document_upload_over_webhook(outbox) -> None:
     )
     assert response.json()["event"] == "document"
     assert any("استخراج شد" in text for _, text in outbox.messages)
-    PendingActionStore._store.clear()
+    PendingActionStore.clear("telegram", "1")
 
 
 def test_approval_callback_over_webhook(outbox) -> None:

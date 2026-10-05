@@ -348,7 +348,7 @@ class TestFileParity:
             joined = " ".join([*box.messages, *box.edits])
             assert "استخراج شد" in joined, f"extract failed on {platform}"
             assert box.edits, f"no progress updates on {platform}"
-            PendingActionStore._store.clear()
+            PendingActionStore.clear("telegram", "1")
 
     def test_progress_bar_edits_the_same_message(self, box) -> None:
         from apps.files.commands import PendingActionStore, handle_document
@@ -366,7 +366,7 @@ class TestFileParity:
         # First the download closes at 100 %, then the tool's own stage line.
         assert box.edits[0].startswith("⏳"), "first edit should close the download"
         assert any(e.startswith("⏱️") for e in box.edits), "no tool stage shown"
-        PendingActionStore._store.clear()
+        PendingActionStore.clear("telegram", "1")
 
     def test_binary_result_is_uploaded(self, box) -> None:
         from apps.files.commands import PendingActionStore, handle_document
@@ -379,7 +379,7 @@ class TestFileParity:
         ):
             handle_document(handler, "1", "2", {"file_id": "f1"})
         assert box.uploads, "the converted file was never sent back"
-        PendingActionStore._store.clear()
+        PendingActionStore.clear("telegram", "1")
 
     def test_size_limit_applies_to_both(self) -> None:
         from apps.files.services import MAX_FILE_SIZE

@@ -30,8 +30,8 @@ def make_handler() -> tuple[BaleCommandHandler, list[str]]:
 
 def teardown_function() -> None:
     """Clear the pending-action store between tests."""
-    PendingActionStore._store.clear()
-    PendingActionStore._merge.clear()
+    PendingActionStore.clear("telegram", "1")
+    PendingActionStore.clear("telegram", "1")
 
 
 class TestGracefulDisable:

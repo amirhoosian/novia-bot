@@ -235,7 +235,7 @@ class TestProgressOnTelegram:
         # truncated in a chat message), so the status line is retired and the
         # completion arrives as the closing message rather than an edit.
         assert "✅" in box.messages[-1] or any("✅" in m for m in box.messages)
-        PendingActionStore._store.clear()
+        PendingActionStore.clear("telegram", "1")
 
     def test_error_is_never_lost(self, box) -> None:
         """If editing fails, the error still reaches the user."""
@@ -247,7 +247,7 @@ class TestProgressOnTelegram:
         with patch("apps.files.commands._download", side_effect=FileToolError("قطعی شبکه")):
             handle_document(h, "1", "2", {"file_id": "f1"})
         assert any("قطعی شبکه" in m for m in box.messages + box.edits)
-        PendingActionStore._store.clear()
+        PendingActionStore.clear("telegram", "1")
 
 
 class TestSizeLimit:
@@ -334,7 +334,7 @@ class TestWebhookFileTriggers:
         pending = PendingActionStore.get("telegram", "1000")
         assert pending is not None and pending.action == "extract"
         assert any("فایل PDF/DOCX/TXT" in m for m in box.messages)
-        PendingActionStore._store.clear()
+        PendingActionStore.clear("telegram", "1")
 
     def test_labeled_file_is_processed_right_away(self, box) -> None:
         """A file whose caption picks a tool is processed in the same message."""
@@ -371,7 +371,7 @@ class TestWebhookFileTriggers:
         assert response.status_code == 200
         assert response.json()["event"] == "document"
         assert _said(box, "استخراج شد")
-        PendingActionStore._store.clear()
+        PendingActionStore.clear("telegram", "1")
 
     def test_non_tool_caption_falls_back_to_the_command(self, box) -> None:
         """Media-first dispatch must not swallow a real command caption."""

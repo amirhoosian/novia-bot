@@ -22,8 +22,8 @@ class TestFileCommands:
     """The bot commands around the offline tools."""
 
     def teardown_method(self) -> None:
-        PendingActionStore._store.clear()
-        PendingActionStore._merge.clear()
+        PendingActionStore.clear("bale", "2")
+        PendingActionStore.clear("bale", "2")
 
     def test_files_help_lists_all_actions(self) -> None:
         handler, sent = make_handler()

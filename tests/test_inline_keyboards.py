@@ -128,7 +128,7 @@ def test_action_button_runs_the_matching_command(outbox) -> None:
     post(callback_update("act:f:upper"))
     assert PendingActionStore.get("telegram", "1000") is not None
     assert any("متن خود را بفرستید" in text for _, text in outbox.messages)
-    PendingActionStore._store.clear()
+    PendingActionStore.clear("telegram", "1")
 
 
 def test_reset_action_button_clears_history(outbox) -> None:

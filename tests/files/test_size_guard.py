@@ -80,4 +80,4 @@ class TestSizeGuard:
         with patch("apps.files.commands._download", return_value=(big, "big.txt", "text/plain")):
             handle_document(handler, "1", "2", {"file_id": "f1"})
         assert progress_says(stub_connector, "بیش از حد مجاز")
-        PendingActionStore._store.clear()
+        PendingActionStore.clear("telegram", "1")

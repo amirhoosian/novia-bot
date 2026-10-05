@@ -193,4 +193,4 @@ class TestResultCache:
                 handler.handle_command("1", "2", "/extract")
                 handle_document(handler, "1", "2", {"file_id": "f1"})
         assert calls["n"] == 1, "the cached result was not reused"
-        PendingActionStore._store.clear()
+        PendingActionStore.clear("telegram", "1")

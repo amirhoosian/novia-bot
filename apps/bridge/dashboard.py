@@ -606,8 +606,8 @@ def handle_user_callback(
 
         _answer(platform, callback_query_id, "")
         close_panel(platform, target, message_id, user_id=user_id)
-        # Also clear any pending file tool action
-        PendingActionStore.clear_all()
+        # Also clear any pending file tool action for this user
+        PendingActionStore.clear(platform, user_id)
         return
 
     if not FEATURE_FLAGS["USER_DASHBOARDS"]:

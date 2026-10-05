@@ -105,4 +105,4 @@ class TestProgress:
             handle_document(handler, "1", "2", {"file_id": "f1"})
         assert stub_connector.messages, "no status message was sent"
         assert stub_connector.edits, "the status message was never updated"
-        PendingActionStore._store.clear()
+        PendingActionStore.clear("telegram", "1")
