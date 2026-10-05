@@ -73,7 +73,9 @@ FILE_ACTIONS = {
 }
 
 #: File actions that are useless without one more detail typed by the user
-#: (a password, a size, page numbers) — that detail is collected first.
+#: (a password, a size, page numbers). The upload always comes first — the
+#: detail belongs to a file that has to exist before it means anything — and
+#: the detail is collected afterwards (stage ``argument``).
 NEEDS_ARGUMENT = {
     FileAction.RESIZE,
     FileAction.PDF_LOCK,
@@ -87,7 +89,8 @@ NEEDS_ARGUMENT = {
     FileAction.STEG_HIDE,
 }
 
-#: Prompt shown before the argument of :data:`NEEDS_ARGUMENT` arrives.
+#: Prompt shown once the file is in and the argument of :data:`NEEDS_ARGUMENT`
+#: (a password, a size, page numbers) is what is still missing.
 ARGUMENT_PROMPTS: dict[str, str] = {
     str(FileAction.RESIZE): "🎛 چه ابعادی می‌خواهید؟ مثلاً 800x600 یا فقط 800:",
     str(FileAction.PDF_LOCK): "🔑 رمز عبور دلخواه را بفرستید (مثلاً رمز_من):",
@@ -118,8 +121,9 @@ class PendingAction(NamedTuple):
     Attributes:
         action: Action id (``extract`` …); empty while only a file waits.
         argument: Command argument (``pdf``, the ``/count`` needle, …).
-        stage: ``ready``, ``needle`` (waiting for the needle) or ``file``
-            (a file arrived first and is waiting for a tool).
+        stage: ``ready``, ``needle`` (waiting for the needle), ``argument``
+            (the file is in and the tool waits for its password/size) or
+            ``file`` (a file arrived first and is waiting for a tool).
         file_id: Platform reference of a file that already arrived.
         file_name: Its name, as reported by the platform.
         mime_type: Its mime type.
@@ -164,6 +168,9 @@ class PendingActionStore:
     STAGE_FILE = "file"
     #: A file arrived for ``/convert`` and waits for the target format.
     STAGE_FORMAT = "format"
+    #: The file is already here and the tool waits for its one extra detail
+    #: (a password, a size, page numbers) — the *file* always comes first.
+    STAGE_ARGUMENT = "argument"
 
     _store: dict[tuple[str, str], PendingAction] = {}
     _merge: dict[tuple[str, str], list[tuple[str, bytes]]] = {}
@@ -804,6 +811,11 @@ def handle_file_action(handler: CommandHandler, chat_id: str, user_id: str, cmd:
     Both orders work: a tool started first waits for the upload, while a file
     that arrived first is already stored — so the tool runs on it right away
     instead of asking the user to send it again.
+
+    Tools that need one extra detail (:data:`NEEDS_ARGUMENT`) always collect
+    the **file first** and the detail second: with no file yet the upload is
+    requested, with a file already stored the detail is asked for and the run
+    happens on the next message.
     """
     action, _, argument = cmd.strip().partition(" ")
     action = action.lstrip("/").strip().lower()
@@ -859,9 +871,17 @@ def handle_file_action(handler: CommandHandler, chat_id: str, user_id: str, cmd:
 
     if action in FILE_ACTIONS:
         if not argument and action in NEEDS_ARGUMENT:
-            # The tool cannot run blind: collect the detail first. The file,
-            # when one is already stored, is carried over by ``_arm``.
-            _arm(handler, chat_id, user_id, action, "", PendingActionStore.STAGE_NEEDLE)
+            # The tool cannot run blind — it needs one more detail (a password,
+            # a size). The **file** always comes first: asking for a password
+            # while there is no file to apply it to left users in a prompt
+            # loop (password asked → file arrives → run fails → prompt again).
+            if stored is None:
+                _arm(handler, chat_id, user_id, action, "", PendingActionStore.STAGE_READY)
+                _ask(handler, chat_id, _file_hint(action))
+                return
+            # The file is already here: only the detail is missing, so it is
+            # asked for right away and the run happens on the next message.
+            _arm(handler, chat_id, user_id, action, "", PendingActionStore.STAGE_ARGUMENT)
             _ask(
                 handler,
                 chat_id,
@@ -1038,8 +1058,10 @@ def handle_plain_text(handler: CommandHandler, chat_id: str, user_id: str, text:
     """Run a pending text action when the user sends plain text.
 
     Also keeps the conversation honest while a tool waits: the needle of a
-    button-started ``/count`` is collected here, and a file that was asked for
-    is requested again instead of leaving the message unanswered.
+    button-started ``/count`` is collected here, a detail (a password, a size)
+    for an armed file tool runs the tool on the file already received, and a
+    file that was asked for is requested again instead of leaving the message
+    unanswered.
 
     Args:
         handler: Command handler.
@@ -1075,6 +1097,23 @@ def handle_plain_text(handler: CommandHandler, chat_id: str, user_id: str, text:
                 chat_id,
                 "👆 یکی از دکمه‌های فرمت مقصد را بزنید (مثلاً 📄 PDF → TXT).",
             )
+        return True
+
+    # The file is in and this message is the detail the tool was waiting for:
+    # the password of a PDF, the size of a resize, the page range …
+    if stage == PendingActionStore.STAGE_ARGUMENT:
+        detail = text.strip()
+        if not detail:
+            return False
+        stored_now = _stored_file(handler, user_id)
+        if stored_now is None:
+            # The receipt expired between the two steps: the upload has to
+            # come again before a password means anything.
+            _arm(handler, chat_id, user_id, action, "", PendingActionStore.STAGE_READY)
+            _ask(handler, chat_id, _file_hint(action))
+            return True
+        PendingActionStore.pop(handler.platform_name, user_id)
+        _run_stored(handler, chat_id, user_id, action, detail, stored_now)
         return True
 
     # ``/count`` from the menu (or any tool that needs one more detail):
@@ -1224,6 +1263,28 @@ def handle_document(
         )
         return True
 
+    if pending.action in NEEDS_ARGUMENT and not (pending.argument or "").strip():
+        # The tool was chosen but its detail (a password, a size) is still
+        # missing: park the upload and ask for that detail instead of running
+        # blind — a run with no password only ever answers "send the password"
+        # and threw the pending state away, which is what made the prompt loop.
+        _remember_file(
+            handler,
+            chat_id,
+            user_id,
+            data=data,
+            name=name,
+            mime_type=mime_type,
+            file_ref=file_ref,
+            message_id=message_id,
+            replaced=pending.file_name,
+            progress=progress,
+            action=pending.action,
+            stage=PendingActionStore.STAGE_ARGUMENT,
+            prompt=ARGUMENT_PROMPTS.get(pending.action, "✍️ مورد نیاز را بفرستید:"),
+        )
+        return True
+
     _process(
         handler,
         chat_id,
@@ -1252,8 +1313,11 @@ def _remember_file(
     message_id: str,
     replaced: str,
     progress: Progress,
+    action: str = "",
+    stage: str = PendingActionStore.STAGE_FILE,
+    prompt: str = "",
 ) -> None:
-    """Store a file that arrived without a tool and show the tool picker.
+    """Store a file that arrived with no tool chosen and show its receipt.
 
     The row written here is what the ``filetool:`` buttons point at: it lives
     in the database, so the buttons keep working after a worker restart and on
@@ -1269,7 +1333,12 @@ def _remember_file(
         file_ref: Platform file reference.
         message_id: Id of the message carrying the upload, when known.
         replaced: Name of a previous file this one replaces, if any.
-        progress: The status message to turn into the receipt.
+        progress: Status message to turn into the receipt.
+        action: Tool already chosen that is waiting for this file (empty for
+            the plain "a file is waiting" receipt).
+        stage: Stage to park the pending action at.
+        prompt: When set, the receipt carries no picker — the message right
+            after it is this prompt (the password/size the tool waits for).
     """
     from apps.bridge import keyboards as kb
 
@@ -1287,9 +1356,9 @@ def _remember_file(
     PendingActionStore.set(
         handler.platform_name,
         user_id,
+        action,
         "",
-        "",
-        PendingActionStore.STAGE_FILE,
+        stage,
         file_id=file_ref,
         file_name=name,
         mime_type=mime_type,
@@ -1298,7 +1367,14 @@ def _remember_file(
         message_id=message_id,
         handle=handle,
     )
-    progress.finish(_receipt_text(name, len(data), replaced), markup=kb.file_tools_ikb(handle))
+    receipt = _receipt_text(name, len(data), replaced)
+    if prompt:
+        # A tool is already armed: a picker here would contradict the prompt
+        # that follows it, so the receipt stays a plain line.
+        progress.finish(receipt)
+        _ask(handler, chat_id, prompt)
+        return
+    progress.finish(receipt, markup=kb.file_tools_ikb(handle))
 
 
 def _record(

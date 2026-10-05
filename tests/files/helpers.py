@@ -37,6 +37,8 @@ class _StubConnector:
         self.deletes: list[str] = []
         #: Keyboard-only edits (a pressed button being stripped).
         self.markup_edits: list[dict] = []
+        #: Every uploaded file with its real bytes (see :meth:`upload_file`).
+        self.uploads: list[dict] = []
 
     def keyboard_after(self, needle: str) -> dict | None:
         """Inline keyboard attached to the message/edit carrying ``needle``.
@@ -63,6 +65,7 @@ class _StubConnector:
         self.edit_markups.clear()
         self.deletes.clear()
         self.markup_edits.clear()
+        self.uploads.clear()
 
     def delete_message(self, chat_id, message_id):
         """Record the deletion (the message itself stays in the log)."""
@@ -105,6 +108,16 @@ class _StubConnector:
         return {"message_id": message_id}
 
     def upload_file(self, file, target_chat_ref: str, caption: str = "") -> dict:
+        # Record the real bytes too, so an end-to-end test can assert on the
+        # produced file (magic numbers, encodings) instead of only its name.
+        self.uploads.append(
+            {
+                "filename": file.filename,
+                "content": bytes(file.content or b""),
+                "mime_type": file.mime_type,
+                "caption": caption,
+            }
+        )
         OUTBOX.append(f"[file] {file.filename}")
         return {"message_id": len(self.messages)}
 
