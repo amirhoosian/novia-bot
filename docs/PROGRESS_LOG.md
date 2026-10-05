@@ -874,3 +874,69 @@ release, supply the target and run:
 .venv/bin/python manage.py migrate --noinput
 sudo systemctl restart nodia-bot && curl -fsS https://<domain>/api/v1/bridge/healthz/
 ```
+
+---
+
+## Step 10 — Support Routing, Greetings, Profile & WebApp Sync (2026-10-05)
+
+**Release**: `2b2f1e2` feat(ux) + `9974f34` feat(admin) — pushed to `origin/main`.
+
+**Actions**
+
+1. **Support reply fix (the reported defect).** The `💬 پاسخ` state machine was
+   stored in a process-global dict while gunicorn runs **three** workers, so the
+   button press was armed in one process and the typed answer arrived in another
+   where the state was unknown — the answer silently fell through as ordinary
+   chat. The marker is now persisted (`PendingComposer`, migration
+   `support/0002`) and shared by every worker; the dict remains only as a
+   fallback for an un-migrated table. Verified by clearing the in-memory dict
+   and still reading the state back.
+2. **Professional acknowledgement** replaces «✅ پیامت به ادمین رسید.» with the
+   exact mandated notice.
+3. **Targeted routing** behind the `routing_to_specific_admins` switch, **off by
+   default** (every ticket reaches the owner). When on, the user picks the owner
+   or a specific admin; the typed text is parked in the pending marker so nothing
+   written before the choice is lost. `SupportTicket.assigned_to` records it.
+4. **Role-based greetings** (`greeting_for`): owner «درود و خوش‌آمدید پادشاه من! 👑»,
+   admin «درود و خوش‌آمدید ادمین گرامی 🌹», and a regular-user introduction that
+   explains the capabilities through **buttons only** — asserted to contain no
+   `/start` or `/help`.
+5. **Profile card** (`apps/users/profile.py`): id, username, role, registration
+   date, today, active subscription and expiry, wallet balance, redeemed codes,
+   loyalty points and monthly tokens — all read live so the bot and WebApp views
+   cannot drift. Loyalty points are derived from real coupon redemptions rather
+   than invented.
+6. **Mandatory channel** (`MANDATORY_CHANNEL_SUBSCRIBE`): the join gate now reads
+   its channel from the owner-configurable `mandatory_channel_username` setting
+   (`FORCE_JOIN_CHANNELS` stays as a fallback) and the gate refuses to enable
+   with no channel configured. Verify button relabelled «🔄 بررسی عضویت».
+7. **WebApp history sync** (`apps/bridge/history.py`): «🔄 همگام‌سازی و مشاهده
+   تاریخچه چت وب‌اپ» renders the stored history as **one collapsible message**
+   with «🗑️ حذف از صفحه» and auto-deletes the preview after 10 minutes. Purging
+   removes only the chat message — `purge_user_history()` is the sole function
+   that deletes stored rows, reachable solely through the audited admin endpoint.
+8. **Admin mirroring + audit**: one broadcast service (`apps/adminpanel/
+   broadcast.py`) behind the command, the panel and the WebApp, reaching the
+   union of every known user (chat/files/wallet/payments/subscriptions) and
+   audited; `/api/v1/admin/settings/` reads and writes the same `bot_settings`
+   rows the panel writes. The global bot kill switch is intentionally
+   read-only over HTTP — parking the whole bot from a browser tab is too easy to
+   do by accident.
+
+**Verification**
+
+- `pytest -p no:randomly` → **EXIT=0, 1292 collected, 1 skipped** (31 new tests
+  in `tests/test_ux_features.py`).
+- `mypy apps config` → 49 errors, **zero regressions** (baseline 49 measured in a
+  `git worktree` of `HEAD`, diffed error-by-error).
+- `black --check .` → 302 files unchanged; `ruff check .` → all checks passed.
+- `makemigrations --check --dry-run` → `No changes detected`.
+
+**Deployment — blocked again, still no target**
+
+`origin/main` is up to date, but the VPS deployment could not run: the
+workspace still contains **no deployment target** (`~/.ssh/known_hosts` holds
+only `github.com`, `hamgit.ir` and a pinggy tunnel; no `~/.ssh/config`, no
+`root@host` or `DEPLOY_HOST` anywhere; `scripts/deploy.sh` takes a *domain*).
+To finish: `./scripts/deploy.sh your-domain.com`, or on the server
+`manage.py migrate --noinput && systemctl restart nodia-bot`.
