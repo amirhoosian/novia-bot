@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
+from apps.adminpanel import settings_api
 from apps.ai import views as ai_views
 from apps.analytics import views as analytics_views
 from apps.billing import views as billing_views
@@ -103,6 +104,28 @@ urlpatterns = [
                 "api/v1/admin/users/search/",
                 billing_views.admin_user_search,
                 name="admin-users-search",
+            ),
+            # WebApp mirror of the owner's switches: both surfaces read and
+            # write the same bot_settings store, so they cannot drift.
+            path(
+                "api/v1/admin/settings/",
+                settings_api.admin_settings,
+                name="admin-settings",
+            ),
+            path(
+                "api/v1/admin/settings/update/",
+                settings_api.admin_settings_update,
+                name="admin-settings-update",
+            ),
+            path(
+                "api/v1/admin/broadcast/",
+                settings_api.admin_broadcast_send,
+                name="admin-broadcast",
+            ),
+            path(
+                "api/v1/admin/history/purge/",
+                settings_api.admin_history_purge,
+                name="admin-history-purge",
             ),
             path(
                 "api/v1/admin/users/balance/",

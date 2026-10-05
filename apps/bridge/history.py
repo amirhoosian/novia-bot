@@ -231,6 +231,7 @@ __all__ = [
     "history_ikb",
     "history_text",
     "purge_message",
+    "purge_user_history",
     "schedule_purge",
     "show_history",
 ]
@@ -350,6 +351,29 @@ def reset_toggle(platform: str, chat_id: str, message_id: str) -> None:
         message_id: The preview message id.
     """
     _EXPANDED.pop((platform, str(chat_id), str(message_id)), None)
+
+
+def purge_user_history(*, user_id: str, platform: str) -> int:
+    """Delete a user's stored chat history (admin bulk-cleanup only).
+
+    This is deliberately the *only* function that removes history rows. The
+    per-message ``🗑️ حذف از صفحه`` button and the 10-minute auto-purge both
+    delete the chat message and leave the data alone, so nothing is ever lost
+    without an explicit administrative action.
+
+    Args:
+        user_id: Whose history to purge.
+        platform: Platform name.
+
+    Returns:
+        The number of deleted rows.
+    """
+    from apps.chat.models import ChatMessage
+
+    deleted, _ = ChatMessage.objects.filter(
+        platform=platform, platform_user_id=str(user_id)
+    ).delete()
+    return deleted
 
 
 register()

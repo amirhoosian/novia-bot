@@ -312,3 +312,74 @@ class TestPanelControls:
         assert "🔄 بررسی عضویت" in labels
         bot_settings.set_value(bot_settings.CHANNEL_KEY, "")
         bot_settings.set_value(bot_settings.MANDATORY_CHANNEL_KEY, "off")
+
+
+class TestBroadcastAndPurge:
+    """Broadcast reaches every known user and is audited; purge is admin-only."""
+
+    def test_recipients_include_users_who_only_chatted(self) -> None:
+        from apps.adminpanel.broadcast import recipients
+        from apps.chat.models import ChatMessage
+
+        ChatMessage.objects.create(
+            platform="telegram", platform_user_id="31337", role="user", content="hi"
+        )
+        assert "31337" in recipients()
+
+    def test_a_broadcast_sends_to_all_and_writes_an_audit_row(self, monkeypatch) -> None:
+        from apps.adminpanel.broadcast import broadcast
+        from apps.adminpanel.models import AdminAuditLog
+        from apps.chat.models import ChatMessage
+
+        for uid in ("101", "102"):
+            ChatMessage.objects.create(
+                platform="telegram", platform_user_id=uid, role="user", content="hi"
+            )
+
+        sent_to: list[str] = []
+
+        class Conn:
+            def send_message(self, chat_id, text, **_):
+                sent_to.append(chat_id)
+
+        monkeypatch.setattr("apps.platforms.registry.get_connector", lambda *_a: Conn())
+        sent, failed = broadcast(platform="telegram", text="سلام", admin_id="102")
+        assert sorted(sent_to) == ["101"], "the admin must not message themselves"
+        assert (sent, failed) == (1, 0)
+        assert AdminAuditLog.objects.filter(action="broadcast").exists()
+
+    def test_only_the_admin_purge_deletes_stored_rows(self) -> None:
+        from apps.bridge.history import purge_user_history
+        from apps.chat.models import ChatMessage
+
+        for i in range(3):
+            ChatMessage.objects.create(
+                platform="telegram", platform_user_id=str(USER), role="user", content=str(i)
+            )
+        assert purge_user_history(user_id=str(USER), platform="telegram") == 3
+        assert ChatMessage.objects.filter(platform_user_id=str(USER)).count() == 0
+
+
+class TestSettingsApiMirrors:
+    """The WebApp reads and writes the same store as the panel."""
+
+    def test_current_exposes_every_managed_switch(self) -> None:
+        from apps.adminpanel.settings_api import MANAGED_KEYS, current
+
+        data = current()
+        for key in MANAGED_KEYS:
+            assert key in data
+        assert "BOT_ENABLED" in data
+        assert "mandatory_channel_username" in data
+
+    def test_the_panel_and_the_api_share_one_store(self) -> None:
+        from apps.adminpanel import panel
+        from apps.adminpanel.settings_api import current
+        from apps.core import bot_settings
+
+        bot_settings.set_service(bot_settings.AI_KEY, enabled=False)
+        # The panel label and the API payload must agree.
+        assert current()["AI_ENABLED"]["on"] is False
+        assert "❌" in panel._switch_label("x", "svc:AI_ENABLED")
+        bot_settings.set_service(bot_settings.AI_KEY, enabled=True)
+        assert current()["AI_ENABLED"]["on"] is True

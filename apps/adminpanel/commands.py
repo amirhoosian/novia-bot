@@ -374,9 +374,7 @@ def handle_admin_toggle_subscription(
 
 def handle_admin_broadcast(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_broadcast <text>`` — send a message to every known user."""
-    from apps.payments.models import Payment
-    from apps.subscriptions.models import Subscription
-    from apps.wallet.models import Wallet
+    from .broadcast import broadcast
 
     text = cmd.split(maxsplit=1)[1].strip() if len(cmd.split(maxsplit=1)) > 1 else ""
     if not text:
@@ -384,25 +382,9 @@ def handle_admin_broadcast(handler: CommandHandler, chat_id: str, user_id: str, 
         return
     if not _require(handler, chat_id, user_id, "broadcast"):
         return
-    recipients = set(Wallet.objects.values_list("user_id", flat=True)) | set(
-        Subscription.objects.values_list("user_id", flat=True)
-    )
-    recipients |= set(Payment.objects.values_list("user_id", flat=True))
-    recipients.discard(str(user_id))
-    from apps.platforms.registry import get_connector
-
-    sent = failed = 0
-    try:
-        connector = get_connector(handler.platform_name)
-    except Exception:
-        handler.send_message(chat_id, "❌ اتصال به پیام‌رسان برقرار نشد.")
-        return
-    for recipient in recipients:
-        try:
-            connector.send_message(recipient, f"📣 {text}")
-            sent += 1
-        except Exception:
-            failed += 1
+    # The shared service is also what the panel button and the WebApp call, so
+    # all three surfaces send identically (and all three are audited).
+    sent, failed = broadcast(platform=handler.platform_name, text=text, admin_id=str(user_id))
     handler.send_message(chat_id, f"📣 پیام ارسال شد.\nموفق: {sent}\nناموفق: {failed}")
 
 
