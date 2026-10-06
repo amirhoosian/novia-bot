@@ -305,6 +305,9 @@ class TestPdfProtectFlow:
         type_text(handler, PASSWORD)
         assert PendingActionStore.get("bale", "42") is None, "a leftover state would loop"
         assert sum("رمز عبور" in m for m in handler.sent) == 1, "the password prompt repeated"
+        assert not any(
+            "یک ابزار انتخاب کن" in m for m in handler.sent
+        ), "the password fell through to the generic tool picker"
 
         output = produced(handler)
         assert output["content"], "no encrypted file was produced"

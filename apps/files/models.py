@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from django.db import models
+from django.utils import timezone
 
 
 class FileAction(models.TextChoices):
@@ -168,3 +169,83 @@ class TempFile(models.Model):
 #: Hours a parked upload may stay on disk before ``cleanup_temp_files``
 #: deletes it — success or failure, the file always leaves the disk.
 TEMP_TTL_HOURS = 3
+
+
+class PendingState(models.Model):
+    """What one user on one platform is currently waiting for.
+
+    This row **is** the File Tools workflow state. ``PendingActionStore`` is a
+    thin view over it, so the answer to "which tool did this user pick, and is
+    it waiting for a file, a format or a password?" lives in the database that
+    every gunicorn worker already shares.
+
+    Why the database and not a cache
+    --------------------------------
+    Production runs ``gunicorn --workers 3`` (``scripts/deploy.sh``) with
+    ``gthread`` threads (``gunicorn.conf.py``) and no shared cache backend —
+    ``ASYNC_TASKS`` (Celery/Redis) is a disabled feature, so Django's default
+    ``LocMemCache`` is process-local. A store built on it therefore gave each
+    worker its own private copy of the user's state: the worker that received
+    the file knew about it, the worker that received the password did not, and
+    the password fell through to the generic tool picker. This row removes that
+    failure mode by construction.
+
+    Attributes:
+        platform: Platform the user is chatting on.
+        user_id: User id.
+        action: Intent id — a :class:`FileAction` value, or a bridge intent
+            such as ``ask``/``summarize``. Free-form on purpose: the store is
+            shared with the AI handlers, so ``FileAction.choices`` would lie.
+        argument: The detail the tool is waiting for (password, size, pages).
+        stage: Conversation stage, see ``PendingActionStore.STAGE_*``.
+        file_id: Platform reference of an upload that arrived before a tool.
+        file_name: Its name, as reported by the platform.
+        mime_type: Its mime type.
+        size: Its size in bytes, when known.
+        chat_id: Chat the answer must go to.
+        message_id: Message carrying the upload (for edit-in-place).
+        handle: Callback reference of the stored upload (``UploadedFile`` id).
+        notified: Whether the "waiting for a file" hint was already sent.
+        merge_parts: Parked ``/merge`` parts — see ``apps.files.state``.
+        expires_at: Sliding deadline; a row past it is reaped on next read.
+        version: Compare-and-swap token for read-modify-write paths.
+    """
+
+    platform = models.CharField(max_length=50, db_index=True)
+    user_id = models.CharField(max_length=191, db_index=True)
+
+    action = models.CharField(max_length=50, blank=True, default="")
+    argument = models.TextField(blank=True, default="")
+    stage = models.CharField(max_length=32, blank=True, default="")
+
+    file_id = models.CharField(max_length=255, blank=True, default="")
+    file_name = models.CharField(max_length=255, blank=True, default="")
+    mime_type = models.CharField(max_length=100, blank=True, default="")
+    size = models.BigIntegerField(default=0)
+    chat_id = models.CharField(max_length=191, blank=True, default="")
+    message_id = models.CharField(max_length=191, blank=True, default="")
+    handle = models.CharField(max_length=64, blank=True, default="")
+
+    notified = models.BooleanField(default=False)
+    merge_parts = models.JSONField(default=list, blank=True)
+
+    expires_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    version = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        db_table = "pending_states"
+        ordering = ("-created_at",)
+        constraints = [
+            models.UniqueConstraint(fields=("platform", "user_id"), name="uniq_pending_state_owner")
+        ]
+        indexes = [models.Index(fields=("platform", "user_id", "expires_at"))]
+
+    def __str__(self) -> str:
+        return f"PendingState({self.platform}:{self.user_id} {self.action}/{self.stage})"
+
+    @property
+    def is_expired(self) -> bool:
+        """Whether the sliding deadline has already passed."""
+        return self.expires_at <= timezone.now()

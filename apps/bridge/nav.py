@@ -384,6 +384,10 @@ def handle_act_callback(
     target = chat_id or user_id
 
     command = ACTION_COMMANDS.get(action)
+    if command is None:
+        # Screens (``👤 حساب کاربری`` → 📜 تاریخچه) are buttons too: without
+        # this lookup they would answer "this button is not active yet".
+        command = SCREEN_COMMANDS.get(action)
     if command is None and action.startswith("buy:"):
         # Dynamic plan purchase: "buy:pro" → "/subscribe pro"
         command = f"/subscribe {action.split(':', 1)[1]}"

@@ -26,7 +26,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
-from apps.files.models import TEMP_TTL_HOURS, TempFile
+from apps.files.models import TEMP_TTL_HOURS, PendingState, TempFile
 from apps.files.services import uploads_dir
 
 
@@ -154,6 +154,9 @@ class Command(BaseCommand):
 
         rows = TempFile.objects.filter(created_at__lt=cutoff)
         row_count = rows.count()
+        # A workflow row is reaped on read when its owner comes back; this is
+        # the owner for the one whose owner never returned.
+        workflow_count = PendingState.objects.filter(expires_at__lt=timezone.now()).count()
         files_deleted = 0
         cache_rows = 0
         if dry_run:
@@ -179,9 +182,14 @@ class Command(BaseCommand):
             from apps.files.cache import purge_expired
 
             cache_rows = purge_expired()
+            # Dead workflow rows are removed with whatever they still park.
+            from apps.files.state import PendingActionStore
+
+            PendingActionStore.reap_expired()
 
         verb = "would delete" if dry_run else "deleted"
         self.stdout.write(
             f"cleanup_temp_files: {verb} {row_count} row(s), {files_deleted} file(s) "
-            f"older than {hours:g}h, {cache_rows} cache row(s)"
+            f"older than {hours:g}h, {cache_rows} cache row(s), "
+            f"{workflow_count} workflow row(s)"
         )
