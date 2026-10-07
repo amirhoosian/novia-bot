@@ -44,6 +44,9 @@ BALE_WEBHOOK_SECRET = ""
 TELEGRAM_WEBHOOK_SECRET = ""
 RUBIKA_WEBHOOK_SECRET = ""
 
+# Encryption key for test environment (32 url-safe base64-encoded bytes)
+os.environ.setdefault("SYSTEM_CONFIG_ENCRYPTION_KEY", "dGVzdC1lbmNyeXB0aW9uLWtleS10aHJlZTItdGhyZWU=")
+
 # --- deterministic platform/token state ------------------------------------
 # Tests build real connector objects, so these must never be empty; no test
 # ever calls the network (the connector is patched or the API is unreachable).

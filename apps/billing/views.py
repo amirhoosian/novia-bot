@@ -47,6 +47,18 @@ def _reason(body) -> str:
     return str((body or {}).get("reason", ""))
 
 
+def _reason_or_owner(body, caller: str):
+    """Resolve the audit reason; the owner may omit it (still audited)."""
+    from apps.core.permissions import is_main_admin
+
+    text = str((body or {}).get("reason", "") or "").strip()
+    if text:
+        return text[:255]
+    if is_main_admin(str(caller)):
+        return "—"
+    return _bad("دلیل عملیات الزامی است.")
+
+
 def _parse_expiry(value):
     """Parse a coupon expiry sent as ISO date or datetime.
 
@@ -330,9 +342,9 @@ def admin_config_gateway(request, caller):
     from apps.core.system_config import ConfigError
 
     body = request.data or {}
-    reason = _reason(body)
-    if not str(reason).strip():
-        return _bad("دلیل عملیات الزامی است.")
+    reason = _reason_or_owner(body, caller)
+    if not isinstance(reason, str):
+        return reason
     values = {
         key: body[key] for key in ("gateway", "merchant_id", "api_key", "sandbox") if key in body
     }
@@ -371,9 +383,9 @@ def admin_config_limits(request, caller):
     from apps.core.system_config import ConfigError
 
     body = request.data or {}
-    reason = _reason(body)
-    if not str(reason).strip():
-        return _bad("دلیل عملیات الزامی است.")
+    reason = _reason_or_owner(body, caller)
+    if not isinstance(reason, str):
+        return reason
     raw = body.get("limits")
     if not isinstance(raw, dict) or not raw:
         return _bad("تنظیمی ارسال نشده است.")
@@ -420,9 +432,9 @@ def admin_cards(request, caller):
         )
 
     body = request.data or {}
-    reason = _reason(body)
-    if not str(reason).strip():
-        return _bad("دلیل عملیات الزامی است.")
+    reason = _reason_or_owner(body, caller)
+    if not isinstance(reason, str):
+        return reason
     try:
         created = card_module.set_card(
             card_number=str(body.get("card_number", "")),
@@ -457,9 +469,9 @@ def admin_card_update(request, caller):
     from apps.payments import card as card_module
 
     body = request.data or {}
-    reason = _reason(body)
-    if not str(reason).strip():
-        return _bad("دلیل عملیات الزامی است.")
+    reason = _reason_or_owner(body, caller)
+    if not isinstance(reason, str):
+        return reason
     try:
         card_id = int(body.get("id", 0))
     except (TypeError, ValueError):

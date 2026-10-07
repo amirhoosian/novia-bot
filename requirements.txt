@@ -24,3 +24,4 @@ pyzipper>=0.3.6,<1.0   # /archive_lock /archive_unlock: AES-256 password ZIPs.
                        # Justification: the stdlib zipfile can only *read*
                        # encrypted archives, so Word/Excel/image password
                        # protection needs a writer (pure Python, no system deps).
+cryptography>=42.0,<44.0  # SYSTEM_CONFIG_ENCRYPTION_KEY for gateway secrets

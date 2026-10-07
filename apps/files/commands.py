@@ -953,7 +953,7 @@ def handle_plain_text(handler: CommandHandler, chat_id: str, user_id: str, text:
                 chat_id,
                 _receipt_text(pending.file_name or "file", pending.size),
                 kb.FILES,
-                markup=kb.file_tools_ikb(pending.handle),
+                markup=kb.file_tools_ikb(pending.handle, pending.mime_type, pending.file_name),
             )
         return True
 
@@ -1241,7 +1241,7 @@ def _remember_file(
         progress.finish(receipt)
         _ask(handler, chat_id, prompt)
         return
-    progress.finish(receipt, markup=kb.file_tools_ikb(handle))
+    progress.finish(receipt, markup=kb.file_tools_ikb(handle, mime_type, name))
 
 
 def _record(

@@ -62,22 +62,28 @@ class QuotaError(Exception):
     """Raised when a daily plan quota is exhausted."""
 
 
-def _require_reason(reason: str) -> str:
-    """Validate the mandatory audit reason.
+def _require_reason(reason: str, *, actor: str = "") -> str:
+    """Validate the audit reason (the owner may omit it; it is still logged).
 
     Args:
         reason: Raw reason string from the admin.
+        actor: Admin id — the main admin is exempt from the mandatory
+            reason, normal admins are not.
 
     Returns:
-        The stripped reason.
+        The stripped reason (``"—"`` when the owner omitted it).
 
     Raises:
-        BillingError: When empty.
+        BillingError: When a non-owner admin sends an empty reason.
     """
+    from apps.core.permissions import is_main_admin
+
     text = str(reason or "").strip()
-    if not text:
-        raise BillingError("دلیل عملیات الزامی است.")
-    return text[:255]
+    if text:
+        return text[:255]
+    if actor and is_main_admin(str(actor)):
+        return "—"
+    raise BillingError("دلیل عملیات الزامی است.")
 
 
 def _audit(*, admin_id: str, action: str, target_id: str, reason: str, detail: dict) -> None:
@@ -290,7 +296,7 @@ class PlanService:
         """
         from apps.subscriptions.models import Plan
 
-        reason = _require_reason(reason)
+        reason = _require_reason(reason, actor=actor)
         clean_code = str(code or "").strip().lower()
         if not _CODE_RE.match(clean_code):
             raise BillingError("کد پلن باید فقط حروف کوچک، عدد، خط تیره یا زیرخط باشد.")
@@ -344,7 +350,7 @@ class PlanService:
         """
         from apps.subscriptions.models import Plan
 
-        reason = _require_reason(reason)
+        reason = _require_reason(reason, actor=actor)
         plan = Plan.objects.filter(pk=plan_id).first()
         if plan is None:
             raise BillingError("پلن مورد نظر یافت نشد.")
@@ -419,7 +425,7 @@ class PlanService:
         """
         from apps.subscriptions.models import Plan
 
-        reason = _require_reason(reason)
+        reason = _require_reason(reason, actor=actor)
         plan = Plan.objects.filter(pk=plan_id).first()
         if plan is None:
             raise BillingError("پلن مورد نظر یافت نشد.")
@@ -598,7 +604,7 @@ class CouponService:
         Raises:
             BillingError: On invalid input, duplicate code or missing reason.
         """
-        reason = _require_reason(reason)
+        reason = _require_reason(reason, actor=actor)
         normalized = CouponService.normalize(code)
         if not _CODE_RE.match(normalized):
             raise BillingError("کد تخفیف باید فقط حروف کوچک، عدد، خط تیره یا زیرخط باشد.")
@@ -673,7 +679,7 @@ class CouponService:
         Raises:
             BillingError: When the coupon is missing or the reason is empty.
         """
-        reason = _require_reason(reason)
+        reason = _require_reason(reason, actor=actor)
         coupon = Coupon.objects.filter(pk=coupon_id).first()
         if coupon is None:
             raise BillingError("کد تخفیف پیدا نشد.")

@@ -21,6 +21,16 @@ class Plan(models.Model):
     is_active = models.BooleanField(default=True)
     is_default = models.BooleanField(default=False)
     sort_order = models.PositiveIntegerField(default=0)
+    #: Owning catalog item. Products are the top-level toggles: a product may
+    #: be disabled while one of its plans stays purchasable.
+    product = models.ForeignKey(
+        "payments.Product",
+        on_delete=models.PROTECT,
+        related_name="plans",
+        null=True,
+        blank=True,
+        db_index=True,
+    )
     #: Daily quotas enforced per subscriber (keys: ``file_max_mb``,
     #: ``tool_uses_per_day``, ``downloads_per_day``; absent/0 = unlimited).
     quotas = models.JSONField(default=dict, blank=True)

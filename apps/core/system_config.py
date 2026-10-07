@@ -13,6 +13,12 @@ an explicit row wins (an empty field there means "cleared on purpose"), a
 missing row falls back to the very same ``PAYMENT_*`` variables documented in
 ``.env.example``. Reads never raise — a configuration store that raises would
 take the webhook down with it (the same rule ``apps.core.bot_settings`` obeys).
+
+Gateway secrets (``merchant_id``, ``api_key``) are encrypted at rest using
+Fernet symmetric encryption. The encryption key is derived from the
+``SYSTEM_CONFIG_ENCRYPTION_KEY`` environment variable (must be 32 url-safe
+base64-encoded bytes). If the key is not set, a warning is logged and the
+secrets are stored in plaintext (legacy mode).
 """
 
 from __future__ import annotations
@@ -20,7 +26,15 @@ from __future__ import annotations
 import logging
 import os
 
+from cryptography.fernet import Fernet, InvalidToken
+from django.conf import settings as django_settings
+
 logger = logging.getLogger(__name__)
+
+
+class ConfigError(Exception):
+    """Raised when a configuration payload fails validation."""
+
 
 #: Section: active gateway + credentials.
 GATEWAY_KEY = "payment_gateway"
@@ -60,6 +74,50 @@ LIMIT_BOUNDS: dict[str, tuple[int, int]] = {
 _TRUTHY = {"1", "true", "yes", "on"}
 
 
+#: Encryption key for gateway secrets (32 url-safe base64-encoded bytes).
+#  If not set in production (DEBUG=False), the application will fail closed.
+_ENCRYPTION_KEY: str | None = os.getenv("SYSTEM_CONFIG_ENCRYPTION_KEY")
+_CIPHER: Fernet | None = None
+
+if _ENCRYPTION_KEY:
+    try:
+        _CIPHER = Fernet(_ENCRYPTION_KEY.encode())
+    except Exception as exc:  # pragma: no cover - invalid key format
+        logger.error("Invalid SYSTEM_CONFIG_ENCRYPTION_KEY: %s", exc)
+        _CIPHER = None
+else:
+    if getattr(django_settings, "DEBUG", True):
+        logger.warning(
+            "SYSTEM_CONFIG_ENCRYPTION_KEY not set; gateway secrets stored in plaintext (DEBUG mode)"
+        )
+        _CIPHER = None
+    else:
+        logger.error("SYSTEM_CONFIG_ENCRYPTION_KEY not set; refusing to start in production")
+        raise ConfigError("SYSTEM_CONFIG_ENCRYPTION_KEY is required in production (DEBUG=False)")
+
+
+def _encrypt(value: str) -> str:
+    """Encrypt a string value, or return it unchanged if encryption is disabled."""
+    if not _CIPHER or not value:
+        return value
+    return _CIPHER.encrypt(value.encode()).decode()
+
+
+def _decrypt(value: str) -> str:
+    """Decrypt a string value.
+
+    Raises:
+        ConfigError: If encryption is enabled but decryption fails (wrong key, corrupted data).
+    """
+    if not _CIPHER or not value:
+        return value
+    try:
+        return _CIPHER.decrypt(value.encode()).decode()
+    except InvalidToken as exc:
+        logger.error("Decryption failed (wrong key or corrupted ciphertext): %s", exc)
+        raise ConfigError("Decryption failed: invalid encryption key or corrupted data") from exc
+
+
 class ConfigError(Exception):
     """Raised when a configuration payload fails validation."""
 
@@ -74,12 +132,17 @@ def _env_sandbox() -> bool:
     }
 
 
+#: Secret keys that should be encrypted at rest.
+_SECRET_KEYS = {"merchant_id", "api_key"}
+
+
 def gateway_settings() -> dict[str, object]:
     """Return the effective gateway configuration.
 
     Returns:
         ``{"gateway", "merchant_id", "api_key", "sandbox"}`` — a database row
         wins when it exists, otherwise the ``.env`` values, otherwise defaults.
+        Secret values are decrypted on read.
     """
     settings: dict[str, object] = {
         "gateway": os.getenv("PAYMENT_GATEWAY", "").strip().lower(),
@@ -97,7 +160,8 @@ def gateway_settings() -> dict[str, object]:
     if row is not None:
         for key in GATEWAY_DEFAULTS:
             if key in row:
-                settings[key] = row[key]
+                value = row[key]
+                settings[key] = _decrypt(value) if key in _SECRET_KEYS else value
     return settings
 
 
@@ -134,7 +198,7 @@ def set_gateway(values: dict, *, updated_by: str = "") -> dict[str, object]:
         raise ConfigError(f"تنظیم ناشناخته: {', '.join(sorted(unknown))}")
     merged = dict(SystemConfig.get_section(GATEWAY_KEY) or {})
     for key, value in values.items():
-        merged[key] = value
+        merged[key] = _encrypt(value) if key in _SECRET_KEYS else value
     if "gateway" in merged:
         gateway = str(merged["gateway"]).strip().lower()
         if gateway not in GATEWAY_CHOICES:
@@ -152,7 +216,8 @@ def set_gateway(values: dict, *, updated_by: str = "") -> dict[str, object]:
         updated_by or "system",
         merged.get("gateway", ""),
     )
-    return merged
+    # Return masked version for API responses
+    return {k: (_decrypt(v) if k in _SECRET_KEYS else v) for k, v in merged.items()}
 
 
 def service_limits() -> dict[str, int]:

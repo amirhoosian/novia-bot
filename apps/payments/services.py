@@ -1,375 +1,722 @@
-"""Bale Wallet payment service.
+"""Payment services: canonical state machine + configuration CRUD.
 
-Bale Wallet is the **only** supported payment method. The service owns the
-whole flow: create invoice → validate ``pre_checkout_query`` → activate on
-``successful_payment``, plus transaction inquiries for reconciliation.
+The authoritative layer for the new sales/payment system. Nothing outside
+this module mutates :class:`PaymentMethod` / :class:`Card` / :class:`Gateway`
+/ :class:`Order` / :class:`PurchasePayment` — the Admin WebApp and the
+customer card-to-card flow go through it, which is what makes the state
+machine enforced server-side instead of trusted from the browser.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-import os
-import secrets
-from datetime import timedelta
 from typing import Any
 
-from django.db.models import Sum
+from django.db import transaction
 from django.utils import timezone
 
-from apps.core.permissions import default_platform
+from apps.core.permissions import main_admin_id
 
-from .models import InvoiceStatus, Payment, PaymentLog
+from .bale import (
+    SANDBOX_PROVIDER_TOKEN,
+    BalePaymentService,
+    PaymentError,
+    PaymentNotReady,
+    build_payload,
+    currency,
+    is_ready,
+    parse_payload,
+    provider_token,
+)
+from .exceptions import PurchasePaymentError
+from .models import (
+    Card,
+    Gateway,
+    Order,
+    OrderStatus,
+    PaymentMethod,
+    PaymentStatus,
+    PurchasePayment,
+)
+
+__all__ = [
+    "BalePaymentService",
+    "PaymentError",
+    "PaymentNotReady",
+    "SANDBOX_PROVIDER_TOKEN",
+    "build_payload",
+    "currency",
+    "is_ready",
+    "parse_payload",
+    "provider_token",
+]
 
 logger = logging.getLogger(__name__)
 
-#: Public sandbox token from the Bale docs — behaves like a real token but moves no money.
-SANDBOX_PROVIDER_TOKEN = "WALLET-TEST-1111111111111111"
+CARD_MIN_AMOUNT = 10_000
+CARD_MAX_AMOUNT = 100_000_000
+CARD_RECEIPT_TIMEOUT_SECONDS = 15 * 60
+GATEWAY_VERIFIED_CODES = {100, 101}
+
+GATEWAY_OPERATIONAL_KEYS = {
+    "sandbox",
+    "merchant_id",
+    "api_key",
+    "callback_url",
+    "currency",
+    "title",
+    "description",
+    "verified_at",
+}
+GATEWAY_SECRET_KEYS = {"merchant_id", "api_key", "verified_at"}
 
 
-class PaymentError(Exception):
-    """Raised when a payment operation cannot be completed."""
+class PaymentMethodError(Exception):
+    """Raised when a payment-method operation cannot be completed."""
 
 
-class PaymentNotReady(Exception):
-    """Raised when payment keys are missing (the caller must degrade gracefully)."""
+class CardError(Exception):
+    """Raised when a card operation cannot be completed."""
 
 
-def provider_token() -> str:
-    """Return the configured Bale wallet provider token.
-
-    Returns:
-        The real token, or the sandbox token when ``PAYMENT_SANDBOX`` is on and no
-        real token is configured.
-
-    Raises:
-        PaymentNotReady: When no token is available at all.
-    """
-    real = os.getenv("BALE_PROVIDER_TOKEN", "").strip()
-    if real:
-        return real
-    if os.getenv("PAYMENT_SANDBOX", "true").strip().lower() in {"1", "true", "yes", "on"}:
-        return SANDBOX_PROVIDER_TOKEN
-    raise PaymentNotReady("BALE_PROVIDER_TOKEN is not configured")
+class GatewayError(Exception):
+    """Raised when a gateway operation cannot be completed."""
 
 
-def is_ready() -> bool:
-    """Return whether a real (non-sandbox-only) provider token is configured."""
-    return bool(os.getenv("BALE_PROVIDER_TOKEN", "").strip())
+def _operator_label(updated_by: str = "") -> str:
+    "Turn the caller id into an audit label (owner is ``owner``)."
+    return str(updated_by or "").strip() or "system"
 
 
-def currency() -> str:
-    """Return the payment currency code (defaults to ``IRR``)."""
-    return os.getenv("PAYMENT_CURRENCY", "IRR").strip() or "IRR"
+def _main_admin(platform: str | None = None) -> str:
+    "Return the authoritative main-admin id for a platform."
+    return main_admin_id(platform) or "system"
 
 
-def _connector() -> Any:
-    """Build a Bale connector (imported lazily so tests can patch it).
-
-    Returns:
-        A :class:`apps.platforms.bale.BaleConnector` instance.
-    """
-    from apps.platforms.bale import BaleConnector
-
-    return BaleConnector()
-
-
-def build_payload(plan_code: str, user_id: str) -> str:
-    """Build the unique invoice payload (≤128 bytes) for a plan purchase.
-
-    Args:
-        plan_code: Plan machine code.
-        user_id: Buyer platform id.
-
-    Returns:
-        A compact ``sub:<plan>:<user>:<nonce>`` payload string.
-    """
-    nonce = secrets.token_hex(6)
-    return f"sub:{plan_code}:{user_id}:{nonce}"[:128]
-
-
-def parse_payload(payload: str) -> dict[str, str]:
-    """Parse an invoice payload produced by :func:`build_payload`.
-
-    Args:
-        payload: The payload string echoed back by Bale.
-
-    Returns:
-        Mapping with ``kind``, ``plan_code`` and ``user_id`` (empty on failure).
-    """
-    parts = (payload or "").split(":")
-    if len(parts) < 3 or parts[0] != "sub":
-        return {}
-    return {"kind": parts[0], "plan_code": parts[1], "user_id": parts[2]}
-
-
-class BalePaymentService:
-    """High-level operations for Bale Wallet payments."""
+class PaymentMethodService:
+    "CRUD + availability for configurable sales channels."
 
     @staticmethod
-    def create_invoice(
+    def list_all(include_disabled: bool = False) -> list[PaymentMethod]:
+        "Return methods in display order."
+        queryset = PaymentMethod.objects.order_by("sort_order", "id")
+        if not include_disabled:
+            queryset = queryset.filter(is_enabled=True)
+        return list(queryset.prefetch_related("cards"))
+
+    @staticmethod
+    def get(method_id: int) -> PaymentMethod | None:
+        try:
+            return PaymentMethod.objects.prefetch_related("cards").get(pk=method_id)
+        except PaymentMethod.DoesNotExist:
+            return None
+
+    @staticmethod
+    def create(
         *,
-        user_id: str,
-        plan_code: str,
-        title: str,
-        description: str,
-        amount: int,
-        platform: str | None = None,
-        discount_amount: int = 0,
-        discount_code: str = "",
-    ) -> Payment:
-        """Create a pending :class:`Payment` row (no API call yet).
-
-        Args:
-            user_id: Buyer platform id.
-            plan_code: Plan machine code.
-            title: Invoice title (≤32 chars).
-            description: Invoice description (≤255 chars).
-            amount: Amount to charge, in IRR.
-            platform: Platform name.
-            discount_amount: How much was discounted (audit only).
-            discount_code: Promotion code applied at quote time (consumed
-                when the invoice pays).
-
-        Returns:
-            The created :class:`Payment`.
-        """
-        platform = platform or default_platform()
-        return Payment.objects.create(
-            platform=platform,
-            user_id=str(user_id),
-            plan_code=plan_code,
-            title=title[:32],
-            description=description[:255],
-            payload=build_payload(plan_code, str(user_id)),
-            amount=int(amount),
-            currency=currency(),
-            discount_amount=int(discount_amount),
-            discount_code=str(discount_code or "")[:50],
-            is_sandbox=not is_ready(),
+        name: str,
+        kind: str,
+        config=None,
+        metadata=None,
+        sort_order: int = 0,
+        updated_by: str = "",
+    ) -> PaymentMethod:
+        "Create a payment method."
+        if kind not in dict(PaymentMethod.METHOD_TYPES):
+            raise PaymentMethodError(f"نوع تابع‌به‌تابع معتبر نیست: {kind}")
+        return PaymentMethod.objects.create(
+            name=str(name)[:64],
+            type=kind,
+            config=config or {},
+            metadata=metadata or {},
+            sort_order=int(sort_order),
+            updated_by=_operator_label(updated_by),
         )
 
     @staticmethod
-    def sendInvoice(  # noqa: N802 - mirrors the Bale API method name
-        payment: Payment, *, chat_id: str, connector: Any | None = None
-    ) -> dict:
-        """Send the invoice to the user through the Bale API.
-
-        Args:
-            payment: The pending payment row.
-            chat_id: Target chat id.
-            connector: Optional connector (injected in tests).
-
-        Returns:
-            The API result payload.
-        """
-        token = provider_token()
-        conn = connector or _connector()
-        result = conn.send_invoice(
-            chat_id=str(chat_id),
-            title=payment.title,
-            description=payment.description,
-            payload=payment.payload,
-            provider_token=token,
-            prices=[{"label": payment.title, "amount": int(payment.amount)}],
-        )
-        PaymentLog.objects.create(
-            payment=payment,
-            event="invoice_sent",
-            detail={"chat_id": str(chat_id), "sandbox": payment.is_sandbox},
-        )
-        logger.info("Invoice %s sent to %s", payment.payload, chat_id)
-        return result
-
-    @staticmethod
-    def answerPreCheckoutQuery(  # noqa: N802 - mirrors the Bale API method name
+    def update(
+        method_id: int,
         *,
-        pre_checkout_query_id: str,
-        invoice_payload: str,
-        total_amount: int,
-        ok: bool | None = None,
-        error_message: str = "",
-        connector: Any | None = None,
-    ) -> bool:
-        """Validate a pre-checkout query and answer it (Bale allows 10 seconds).
-
-        The invoice is approved only when it exists, is still pending, and the
-        amount matches the stored total.
-
-        Args:
-            pre_checkout_query_id: Id from the update.
-            invoice_payload: Payload of the invoice being paid.
-            total_amount: Amount Bale is about to charge.
-            ok: Force the answer (``True`` approve, ``False`` reject).
-            error_message: Reason shown to the user when rejecting.
-            connector: Optional connector (injected in tests).
-
-        Returns:
-            ``True`` when the query was approved.
-        """
-        conn = connector or _connector()
-        payment = Payment.objects.filter(payload=invoice_payload).first()
-        approved = bool(ok) if ok is not None else False
-        reason = error_message
-
-        if ok is None:
-            if payment is None:
-                reason = "صورتحساب پیدا نشد. لطفاً دوباره /subscribe را بزنید."
-            elif payment.status != InvoiceStatus.PENDING:
-                reason = "این صورتحساب قبلاً پرداخت یا لغو شده است."
-            elif int(total_amount) != int(payment.amount):
-                reason = "مبلغ پرداختی با مبلغ صورتحساب مطابقت ندارد."
-            else:
-                approved = True
-
-        conn.answer_pre_checkout_query(
-            pre_checkout_query_id=pre_checkout_query_id,
-            ok=approved,
-            error_message="" if approved else reason,
+        name=None,
+        kind=None,
+        config=None,
+        metadata=None,
+        sort_order=None,
+        enabled=None,
+        updated_by: str = "",
+    ) -> PaymentMethod | None:
+        "Update a payment method. Returns the updated row or ``None``."
+        method = PaymentMethodService.get(method_id)
+        if method is None:
+            return None
+        if name is not None:
+            method.name = str(name)[:64]
+        if kind is not None:
+            if kind not in dict(PaymentMethod.METHOD_TYPES):
+                raise PaymentMethodError(f"نوع تابع‌به‌تابع معتبر نیست: {kind}")
+            method.type = kind
+        if config is not None:
+            method.config = config
+        if metadata is not None:
+            method.metadata = metadata
+        if sort_order is not None:
+            method.sort_order = int(sort_order)
+        if enabled is not None:
+            method.is_enabled = bool(enabled)
+        method.updated_by = _operator_label(updated_by)
+        method.save(
+            update_fields=[
+                "name",
+                "type",
+                "config",
+                "metadata",
+                "sort_order",
+                "is_enabled",
+                "updated_by",
+                "updated_at",
+            ]
         )
-        PaymentLog.objects.create(
-            payment=payment,
-            event="pre_checkout",
-            detail={
-                "approved": approved,
-                "total_amount": int(total_amount),
-                "payload": invoice_payload,
-            },
-        )
-        return approved
+        return method
 
     @staticmethod
-    def successful_payment(
-        update: dict[str, Any], *, connector: Any | None = None
-    ) -> tuple[Payment | None, dict[str, Any]]:
-        """Handle a ``successful_payment`` update: verify, log and return the payment.
-
-        Args:
-            update: The raw ``successful_payment`` object from Bale.
-            connector: Unused (kept for signature symmetry / future verification).
-
-        Returns:
-            A ``(payment, activation_payload)`` tuple; ``payment`` is ``None``
-            when the payload is unknown. ``activation_payload`` carries
-            ``duplicate``, ``user_id`` and ``plan_code``.
-
-        Raises:
-            PaymentError: If the charged amount differs from the invoice amount.
-        """
-        invoice_payload = str(update.get("invoice_payload", ""))
-        total_amount = int(update.get("total_amount", 0) or 0)
-        charge_id = str(update.get("telegram_payment_charge_id", "") or "")
-        transaction_id = str(update.get("provider_payment_charge_id", "") or "")
-
-        payment = Payment.objects.filter(payload=invoice_payload).first()
-        if payment is None:
-            PaymentLog.objects.create(
-                payment=None, event="successful_payment_unknown", detail=update
-            )
-            logger.warning("Unknown invoice payload: %s", invoice_payload)
-            return None, {}
-
-        if payment.is_paid:
-            PaymentLog.objects.create(
-                payment=payment, event="successful_payment_duplicate", detail=update
-            )
-            return payment, {"duplicate": True, "user_id": payment.user_id}
-
-        if int(total_amount) != int(payment.amount):
-            PaymentLog.objects.create(
-                payment=payment, event="successful_payment_amount_mismatch", detail=update
-            )
-            payment.status = InvoiceStatus.FAILED
-            payment.save(update_fields=["status", "updated_at"])
-            raise PaymentError("مبلغ پرداختی با صورتحساب مطابقت ندارد.")
-
-        payment.mark_paid(transaction_id=transaction_id or charge_id, charge_id=charge_id)
-        PaymentLog.objects.create(payment=payment, event="successful_payment", detail=update)
-        return payment, {
-            "duplicate": False,
-            "user_id": payment.user_id,
-            "plan_code": payment.plan_code,
-            "amount": payment.amount,
-        }
+    def enable(method_id: int, *, updated_by: str = "") -> bool:
+        method = PaymentMethodService.get(method_id)
+        if method is None:
+            return False
+        method.is_enabled = True
+        method.updated_by = _operator_label(updated_by)
+        method.save(update_fields=["is_enabled", "updated_by", "updated_at"])
+        return True
 
     @staticmethod
-    def inquireTransaction(  # noqa: N802 - mirrors the Bale API method name
-        transaction_id: str, *, connector: Any | None = None
+    def disable(method_id: int, *, updated_by: str = "") -> bool:
+        method = PaymentMethodService.get(method_id)
+        if method is None:
+            return False
+        method.is_enabled = False
+        method.updated_by = _operator_label(updated_by)
+        method.save(update_fields=["is_enabled", "updated_by", "updated_at"])
+        return True
+
+    @staticmethod
+    def archive(method_id: int, *, updated_by: str = "") -> bool:
+        "Deactivate a method (archive = hide from customers, keep history)."
+        return PaymentMethodService.disable(method_id, updated_by=updated_by)
+
+    @staticmethod
+    def reorder(method_id: int, *, position: int, updated_by: str = "") -> bool:
+        "Move a method to ``position`` among its peers."
+        methods = PaymentMethod.objects.filter(is_enabled=True).order_by("sort_order", "id")
+        for index, method in enumerate(methods, start=1):
+            if method.pk == method_id:
+                method.sort_order = index
+                method.updated_by = _operator_label(updated_by)
+                method.save(update_fields=["sort_order", "updated_by", "updated_at"])
+                return True
+        return False
+
+
+class CardService:
+    "CRUD + availability for the cards under a Card-to-Card method."
+
+    @staticmethod
+    def list_all(method_id: int, include_disabled: bool = False) -> list[Card]:
+        queryset = Card.objects.filter(payment_method_id=method_id)
+        if not include_disabled:
+            queryset = queryset.filter(is_active=True)
+        return list(queryset.order_by("sort_order", "id"))
+
+    @staticmethod
+    def get(card_id: int) -> Card | None:
+        try:
+            return Card.objects.get(pk=card_id)
+        except Card.DoesNotExist:
+            return None
+
+    @staticmethod
+    def _card_fields(
+        *,
+        label=None,
+        card_number=None,
+        card_holder=None,
+        bank_name=None,
+        daily_limit=None,
+        is_active=None,
+        metadata=None,
     ) -> dict:
-        """Ask Bale about a transaction and sync our local state with the answer.
-
-        Args:
-            transaction_id: The provider transaction id.
-            connector: Optional connector (injected in tests).
-
-        Returns:
-            The transaction payload as returned by Bale.
-        """
-        conn = connector or _connector()
-        data = conn.inquire_transaction(transaction_id)
-        status = str(data.get("status", "")).lower()
-        payment = Payment.objects.filter(transaction_id=str(transaction_id)).first()
-        if payment is not None and status == "paid" and not payment.is_paid:
-            payment.mark_paid(transaction_id=str(transaction_id))
-            PaymentLog.objects.create(payment=payment, event="inquiry_paid", detail=data)
-        elif payment is not None and status in {"failed", "rejected"}:
-            payment.status = InvoiceStatus.FAILED
-            payment.save(update_fields=["status", "updated_at"])
-        return data
+        fields = {}
+        if label is not None:
+            fields["label"] = str(label)[:128]
+        if card_number is not None:
+            fields["card_number"] = str(card_number).strip()[:32]
+        if card_holder is not None:
+            fields["card_holder"] = str(card_holder)[:128]
+        if bank_name is not None:
+            fields["bank_name"] = str(bank_name)[:64]
+        if daily_limit is not None:
+            fields["daily_limit"] = int(daily_limit)
+        if is_active is not None:
+            fields["is_active"] = bool(is_active)
+        if metadata is not None:
+            fields["metadata"] = metadata
+        return fields
 
     @staticmethod
-    def pending_for(user_id: str, platform: str | None = None) -> Payment | None:
-        """Return the user's latest pending invoice (if any)."""
-        platform = platform or default_platform()
+    def _validate_number(raw: str) -> str:
+        digits = "".join(ch for ch in str(raw) if ch.isdigit())
+        if not 13 <= len(digits) <= 19:
+            raise CardError("شماره کارت معتبر نیست.")
+        return str(raw).strip()[:32]
+
+    @staticmethod
+    def create(
+        *,
+        payment_method_id: int,
+        label: str,
+        card_number: str,
+        card_holder: str,
+        bank_name: str = "",
+        daily_limit: int = 0,
+        metadata: dict | None = None,
+        sort_order: int = 0,
+        updated_by: str = "",
+    ) -> Card:
+        method = PaymentMethodService.get(payment_method_id)
+        if method is None or method.type != "card_to_card":
+            raise CardError("کارت‌ها فقط برای روش کارت به کارت قابل افزودن هستند.")
+        number = CardService._validate_number(card_number)
+        if int(daily_limit or 0) < 0:
+            raise CardError("سقف روزانه نمی‌تواند منفی باشد.")
+        return Card.objects.create(
+            payment_method_id=payment_method_id,
+            label=str(label)[:128],
+            card_number=number,
+            card_holder=str(card_holder)[:128],
+            bank_name=str(bank_name)[:64],
+            daily_limit=int(daily_limit or 0),
+            metadata=metadata or {},
+            sort_order=int(sort_order),
+            updated_by=_operator_label(updated_by),
+        )
+
+    @staticmethod
+    def update(card_id: int, *, updated_by: str = "", **fields) -> Card | None:
+        """Update one card; returns the row or ``None`` when missing."""
+        card = CardService.get(card_id)
+        if card is None:
+            return None
+        if "card_number" in fields and fields["card_number"] is not None:
+            fields["card_number"] = CardService._validate_number(fields["card_number"])
+        if "daily_limit" in fields and fields["daily_limit"] is not None:
+            if int(fields["daily_limit"]) < 0:
+                raise CardError("سقف روزانه نمی‌تواند منفی باشد.")
+        clean = CardService._card_fields(
+            label=fields.get("label"),
+            card_number=fields.get("card_number"),
+            card_holder=fields.get("card_holder"),
+            bank_name=fields.get("bank_name"),
+            daily_limit=fields.get("daily_limit"),
+            is_active=fields.get("is_active"),
+            metadata=fields.get("metadata"),
+        )
+        if "sort_order" in fields and fields["sort_order"] is not None:
+            clean["sort_order"] = max(0, int(fields["sort_order"]))
+        for key, value in clean.items():
+            setattr(card, key, value)
+        card.updated_by = _operator_label(updated_by)
+        card.save()
+        return card
+
+    @staticmethod
+    def set_active(card_id: int, *, active: bool, updated_by: str = "") -> Card | None:
+        """Enable or disable one card; returns the row or ``None``."""
+        return CardService.update(card_id, is_active=bool(active), updated_by=updated_by)
+
+    @staticmethod
+    def delete(card_id: int) -> bool:
+        """Delete a card row; returns ``True`` when a row was removed."""
+        card = CardService.get(card_id)
+        if card is None:
+            return False
+        card.delete()
+        return True
+
+    @staticmethod
+    def reorder(card_id: int, *, position: int) -> bool:
+        """Move a card to ``position`` within its own payment method."""
+        card = CardService.get(card_id)
+        if card is None:
+            return False
+        peers = list(
+            Card.objects.filter(payment_method_id=card.payment_method_id).order_by(
+                "sort_order", "id"
+            )
+        )
+        peers = [row for row in peers if row.pk != card.pk]
+        position = max(0, min(int(position), len(peers)))
+        peers.insert(position, card)
+        for index, row in enumerate(peers):
+            if row.sort_order != index:
+                Card.objects.filter(pk=row.pk).update(sort_order=index)
+        return True
+
+    @staticmethod
+    def active_card(payment_method_id: int) -> Card | None:
+        """Return the first enabled card of a method (display order)."""
         return (
-            Payment.objects.filter(
-                user_id=str(user_id), platform=platform, status=InvoiceStatus.PENDING
-            )
-            .order_by("-created_at")
+            Card.objects.filter(payment_method_id=payment_method_id, is_active=True)
+            .order_by("sort_order", "id")
             .first()
         )
 
+
+class GatewayService:
+    """CRUD + availability for online gateways; secrets stay server-side."""
+
     @staticmethod
-    def history(user_id: str, platform: str | None = None, limit: int = 10) -> list[Payment]:
-        """Return the user's most recent payments (newest first)."""
-        platform = platform or default_platform()
-        return list(
-            Payment.objects.filter(user_id=str(user_id), platform=platform).order_by("-created_at")[
-                :limit
-            ]
+    def list_all(include_disabled: bool = False) -> list[Gateway]:
+        """Return gateways in display order."""
+        queryset = Gateway.objects.order_by("sort_order", "id")
+        if not include_disabled:
+            queryset = queryset.filter(is_enabled=True)
+        return list(queryset)
+
+    @staticmethod
+    def get(gateway_id: int) -> Gateway | None:
+        try:
+            return Gateway.objects.get(pk=gateway_id)
+        except Gateway.DoesNotExist:
+            return None
+
+    @staticmethod
+    def create(
+        *,
+        name: str,
+        provider: str,
+        config: dict | None = None,
+        sort_order: int = 0,
+        updated_by: str = "",
+    ) -> Gateway:
+        """Create a gateway row."""
+        if provider not in dict(Gateway.PROVIDERS):
+            raise GatewayError(f"درگاه معتبر نیست: {provider}")
+        return Gateway.objects.create(
+            name=str(name).strip()[:40],
+            provider=provider,
+            config=dict(config or {}),
+            sort_order=max(0, int(sort_order)),
+            updated_by=_operator_label(updated_by),
         )
 
     @staticmethod
-    def dump(update: dict) -> str:
-        """Return a compact JSON representation of an update (for logs)."""
-        return json.dumps(update, ensure_ascii=False)[:2000]
+    def update(gateway_id: int, *, updated_by: str = "", **fields: Any) -> Gateway | None:
+        """Update one gateway; ``None`` when missing."""
+        gateway = GatewayService.get(gateway_id)
+        if gateway is None:
+            return None
+        if fields.get("name") is not None:
+            gateway.name = str(fields["name"]).strip()[:40]
+        if fields.get("provider") is not None:
+            if fields["provider"] not in dict(Gateway.PROVIDERS):
+                raise GatewayError(f"درگاه معتبر نیست: {fields['provider']}")
+            gateway.provider = fields["provider"]
+        if fields.get("config") is not None:
+            if not isinstance(fields["config"], dict):
+                raise GatewayError("پیکربندی درگاه باید یک شیء باشد.")
+            gateway.config = dict(fields["config"])
+        if fields.get("sort_order") is not None:
+            gateway.sort_order = max(0, int(fields["sort_order"]))
+        if fields.get("enabled") is not None:
+            gateway.is_enabled = bool(fields["enabled"])
+        if fields.get("status") is not None:
+            if fields["status"] not in dict(Gateway.STATUSES):
+                raise GatewayError(f"وضعیت درگاه معتبر نیست: {fields['status']}")
+            gateway.status = fields["status"]
+        gateway.updated_by = _operator_label(updated_by)
+        gateway.save()
+        return gateway
 
     @staticmethod
-    def stats() -> dict[str, int]:
-        """Return payment statistics for the admin panel.
+    def set_enabled(gateway_id: int, *, enabled: bool, updated_by: str = "") -> bool:
+        """Enable or disable one gateway; ``False`` when missing."""
+        return (
+            GatewayService.update(gateway_id, enabled=bool(enabled), updated_by=updated_by)
+            is not None
+        )
 
-        Returns:
-            Mapping with total invoices, paid/pending counts and revenue.
-        """
-        paid_qs = Payment.objects.filter(status=InvoiceStatus.PAID)
+    @staticmethod
+    def delete(gateway_id: int) -> bool:
+        """Delete a gateway row; ``True`` when a row was removed."""
+        gateway = GatewayService.get(gateway_id)
+        if gateway is None:
+            return False
+        gateway.delete()
+        return True
+
+    @staticmethod
+    def masked_config(gateway: Gateway) -> dict:
+        """Return the browser-safe config (secrets masked, never raw)."""
+        config = dict(gateway.config or {})
         return {
-            "payments": Payment.objects.count(),
-            "paid": paid_qs.count(),
-            "pending": Payment.objects.filter(status=InvoiceStatus.PENDING).count(),
-            "revenue": paid_qs.aggregate(t=Sum("amount"))["t"] or 0,
+            key: ("•••" if key in GATEWAY_SECRET_KEYS and config.get(key) else config.get(key))
+            for key in GATEWAY_OPERATIONAL_KEYS
+            if key in config
         }
 
+
+class OrderService:
+    """Availability-checked orders; disabled catalog is unpurchasable."""
+
     @staticmethod
-    def expire_stale(days: int = 7) -> int:
-        """Mark pending invoices older than ``days`` as expired.
+    def get(order_id: int) -> Order | None:
+        try:
+            return Order.objects.select_related("product", "plan", "payment_method").get(
+                pk=order_id
+            )
+        except Order.DoesNotExist:
+            return None
 
-        Args:
-            days: Age threshold in days.
+    @staticmethod
+    def _resolve_plan(plan_id: int | None):  # type: ignore[no-untyped-def]
+        if plan_id is None:
+            return None
+        from apps.subscriptions.models import Plan
 
-        Returns:
-            Number of invoices expired.
-        """
-        cutoff = timezone.now() - timedelta(days=days)
-        return Payment.objects.filter(status=InvoiceStatus.PENDING, created_at__lt=cutoff).update(
-            status=InvoiceStatus.EXPIRED
+        try:
+            return Plan.objects.select_related("product").get(pk=plan_id)
+        except Plan.DoesNotExist:
+            return None
+
+    @staticmethod
+    def check_availability(*, plan_id: int | None = None, method_id: int | None = None) -> None:
+        """Reject disabled catalog server-side (never trust the client)."""
+        if plan_id is not None:
+            plan = OrderService._resolve_plan(plan_id)
+            if plan is None:
+                raise PurchasePaymentError("پلن مورد نظر یافت نشد.")
+            if not plan.is_active:
+                raise PurchasePaymentError("این پلن در حال حاضر غیرفعال است.")
+            product = getattr(plan, "product", None)
+            if product is not None and not product.is_active:
+                raise PurchasePaymentError("این محصول در حال حاضر غیرفعال است.")
+        if method_id is not None:
+            method = PaymentMethodService.get(method_id)
+            if method is None:
+                raise PurchasePaymentError("روش پرداخت یافت نشد.")
+            if not method.is_enabled:
+                raise PurchasePaymentError("این روش پرداخت در حال حاضر غیرفعال است.")
+
+    @staticmethod
+    @transaction.atomic
+    def create(
+        *,
+        user_id: str,
+        platform: str,
+        product_id: int,
+        plan_id: int | None = None,
+        payment_method_id: int | None = None,
+        amount: int,
+        currency: str = "IRR",
+        idempotency_key: str = "",
+    ) -> Order:
+        """Create an order after re-checking every availability toggle."""
+        from apps.payments.models import Product
+
+        OrderService.check_availability(plan_id=plan_id, method_id=payment_method_id)
+        try:
+            product = Product.objects.get(pk=product_id)
+        except Product.DoesNotExist:
+            raise PurchasePaymentError("محصول مورد نظر یافت نشد.") from None
+        if not product.is_active:
+            raise PurchasePaymentError("این محصول در حال حاضر غیرفعال است.")
+        plan = OrderService._resolve_plan(plan_id) if plan_id is not None else None
+        if plan is not None and getattr(plan, "product_id", None) not in (None, product.pk):
+            raise PurchasePaymentError("پلن انتخاب‌شده متعلق به این محصول نیست.")
+        return Order.objects.create(
+            user_id=str(user_id),
+            platform=str(platform or "telegram"),
+            product=product,
+            plan=plan,
+            payment_method_id=payment_method_id,
+            amount=int(amount),
+            currency=str(currency or "IRR")[:10],
+            idempotency_key=str(idempotency_key or "")[:128],
+        )
+
+    @staticmethod
+    def complete(order_id: int) -> Order | None:
+        """Mark an order completed; ``None`` when missing."""
+        order = OrderService.get(order_id)
+        if order is None:
+            return None
+        order.status = OrderStatus.COMPLETED
+        order.save(update_fields=["status", "updated_at"])
+        return order
+
+    @staticmethod
+    def fail(order_id: int, *, status: str = OrderStatus.FAILED) -> Order | None:
+        """Mark an order failed/cancelled/expired; ``None`` when missing."""
+        order = OrderService.get(order_id)
+        if order is None:
+            return None
+        order.status = status
+        order.save(update_fields=["status", "updated_at"])
+        return order
+
+
+class PurchasePaymentService:
+    """Money state with idempotent approve/reject and order fulfillment."""
+
+    @staticmethod
+    def get(payment_id: int) -> PurchasePayment | None:
+        try:
+            return PurchasePayment.objects.select_related("order", "payment_method").get(
+                pk=payment_id
+            )
+        except PurchasePayment.DoesNotExist:
+            return None
+
+    @staticmethod
+    def get_by_key(idempotency_key: str) -> PurchasePayment | None:
+        """Return the payment for a key (duplicate callbacks/clicks)."""
+        if not str(idempotency_key or "").strip():
+            return None
+        return PurchasePayment.objects.filter(idempotency_key=str(idempotency_key)).first()
+
+    @staticmethod
+    @transaction.atomic
+    def create(
+        *,
+        order_id: int,
+        user_id: str,
+        platform: str,
+        amount: int,
+        payment_method_id: int | None = None,
+        currency: str = "IRR",
+        idempotency_key: str = "",
+    ) -> PurchasePayment:
+        """Create the money row for an order (idempotent on the key)."""
+        key = str(idempotency_key or "").strip()[:128]
+        if key:
+            existing = PurchasePaymentService.get_by_key(key)
+            if existing is not None:
+                return existing
+        order = OrderService.get(order_id)
+        if order is None:
+            raise PurchasePaymentError("سفارش یافت نشد.")
+        OrderService.check_availability(
+            plan_id=getattr(order, "plan_id", None),
+            method_id=payment_method_id or getattr(order, "payment_method_id", None),
+        )
+        return PurchasePayment.objects.create(
+            order=order,
+            user_id=str(user_id),
+            platform=str(platform or "telegram"),
+            amount=int(amount),
+            currency=str(currency or "IRR")[:10],
+            payment_method_id=payment_method_id or getattr(order, "payment_method_id", None),
+            idempotency_key=key,
+        )
+
+    @staticmethod
+    def mark_awaiting_receipt(payment_id: int) -> PurchasePayment | None:
+        """Customer transferred; they must now upload the receipt."""
+        payment = PurchasePaymentService.get(payment_id)
+        if payment is None or payment.status != PaymentStatus.PENDING:
+            return payment
+        payment.status = PaymentStatus.AWAITING_RECEIPT
+        payment.save(update_fields=["status", "updated_at"])
+        return payment
+
+    @staticmethod
+    def attach_receipt(payment_id: int, *, filename: str, data: bytes) -> PurchasePayment:
+        """Attach a receipt image; moves the row into admin review."""
+        from django.core.files.base import ContentFile
+
+        payment = PurchasePaymentService.get(payment_id)
+        if payment is None:
+            raise PurchasePaymentError("پرداخت یافت نشد.")
+        if payment.status not in {PaymentStatus.PENDING, PaymentStatus.AWAITING_RECEIPT}:
+            raise PurchasePaymentError("این پرداخت قابل بررسی نیست.")
+        if len(data or b"") > 10 * 1024 * 1024:
+            raise PurchasePaymentError("حجم تصویر رسید بیش از حد مجاز است.")
+        payment.receipt_image.save(filename or "receipt.jpg", ContentFile(data or b""))
+        payment.status = PaymentStatus.UNDER_REVIEW
+        payment.save(update_fields=["receipt_image", "status", "updated_at"])
+        return payment
+
+    @staticmethod
+    @transaction.atomic
+    def approve(payment_id: int, *, reviewer: str = "", note: str = "") -> PurchasePayment | None:
+        """Approve exactly once (atomic guard); fulfills the order."""
+        flipped = PurchasePayment.objects.filter(
+            pk=payment_id,
+            status__in=[PaymentStatus.PENDING, PaymentStatus.AWAITING_RECEIPT],
+        ).update(status=PaymentStatus.APPROVED)
+        payment = PurchasePaymentService.get(payment_id)
+        if payment is None:
+            return None
+        if not flipped:
+            return payment
+        now = timezone.now()
+        PurchasePayment.objects.filter(pk=payment.pk).update(
+            reviewed_by=str(reviewer)[:191],
+            admin_note=str(note or "")[:500],
+            reviewed_at=now,
+            paid_at=now,
+        )
+        payment.refresh_from_db()
+        OrderService.complete(payment.order_id)
+        PurchasePaymentService._fulfill(payment)
+        return payment
+
+    @staticmethod
+    @transaction.atomic
+    def reject(payment_id: int, *, reviewer: str = "", reason: str = "") -> PurchasePayment | None:
+        """Reject exactly once (atomic guard); the customer may retry fresh."""
+        flipped = PurchasePayment.objects.filter(
+            pk=payment_id,
+            status__in=[
+                PaymentStatus.PENDING,
+                PaymentStatus.AWAITING_RECEIPT,
+                PaymentStatus.UNDER_REVIEW,
+            ],
+        ).update(status=PaymentStatus.REJECTED)
+        payment = PurchasePaymentService.get(payment_id)
+        if payment is None:
+            return None
+        if not flipped:
+            return payment
+        PurchasePayment.objects.filter(pk=payment.pk).update(
+            reviewed_by=str(reviewer)[:191],
+            admin_note=str(reason or "")[:500],
+            reviewed_at=timezone.now(),
+        )
+        payment.refresh_from_db()
+        OrderService.fail(payment.order_id, status=OrderStatus.REJECTED)
+        return payment
+
+    @staticmethod
+    def expire_stale(*, older_than_seconds: int = CARD_RECEIPT_TIMEOUT_SECONDS) -> int:
+        """Expire pending/awaiting-receipt rows past the card window."""
+        cutoff = timezone.now() - timezone.timedelta(seconds=int(older_than_seconds))
+        return PurchasePayment.objects.filter(
+            status__in=[PaymentStatus.PENDING, PaymentStatus.AWAITING_RECEIPT],
+            created_at__lt=cutoff,
+        ).update(status=PaymentStatus.EXPIRED, expired_at=timezone.now())
+
+    @staticmethod
+    def _fulfill(payment: PurchasePayment) -> None:
+        """Activate the bought plan exactly once (replays are safe)."""
+        from apps.subscriptions.services import SubscriptionService
+
+        order = OrderService.get(payment.order_id)
+        plan = getattr(order, "plan", None) if order else None
+        if plan is None:
+            return
+        SubscriptionService.activate(
+            user_id=payment.user_id,
+            plan=plan,
+            platform=payment.platform,
+            source="purchase",
         )

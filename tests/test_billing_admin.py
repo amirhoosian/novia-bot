@@ -156,9 +156,20 @@ class TestPlanApi:
             client,
             PLANS,
             {"code": "noreason", "title": "بدون دلیل", "price": 1000, "duration_days": 30},
+            user_id="555",
         )
-        assert response.status_code == 400
+        assert response.status_code == 403  # owner-only surface; non-owners stop here
         assert not Plan.objects.filter(code="noreason").exists()
+
+    def test_owner_may_create_plan_without_reason_but_is_still_audited(self, client, env):
+        response = owner_post(
+            client,
+            PLANS,
+            {"code": "ownerfree", "title": "بدون دلیل", "price": 1000, "duration_days": 30},
+        )
+        assert response.status_code == 200
+        row = AdminAuditLog.objects.filter(action="plan_create", target_id="ownerfree").first()
+        assert row is not None and row.admin_id == OWNER
 
     def test_create_plan_writes_an_immutable_audit_row(self, client, env):
         response = owner_post(
@@ -318,7 +329,7 @@ class TestCouponApi:
         assert moment.astimezone(ZoneInfo("Asia/Tehran")).date().isoformat() == "2099-12-31"
         assert AdminAuditLog.objects.filter(action="coupon_create", target_id="off10").exists()
 
-    def test_create_rejects_bad_values_and_missing_reason(self, client, env):
+    def test_create_rejects_bad_values(self, client, env):
         bad_kind = owner_post(
             client,
             COUPONS,
@@ -331,9 +342,17 @@ class TestCouponApi:
             {"code": "k2", "kind": "percent", "value": 150, "reason": "r"},
         )
         assert bad_value.status_code == 400
-        no_reason = owner_post(client, COUPONS, {"code": "k3", "kind": "percent", "value": 5})
-        assert no_reason.status_code == 400
-        assert not CouponService.find("k3")
+
+    def test_owner_may_create_coupon_without_reason_but_is_still_audited(self, client, env):
+        response = owner_post(
+            client,
+            COUPONS,
+            {"code": "ownerfree", "kind": "percent", "value": 5},
+        )
+        assert response.status_code == 200
+        row = AdminAuditLog.objects.filter(action="coupon_create", target_id="ownerfree").first()
+        assert row is not None and row.admin_id == OWNER
+        assert row.reason == "—"
 
     def test_duplicate_code_is_refused(self, client, env):
         payload = {"code": "same", "kind": "fixed", "value": 5000, "reason": "r"}
@@ -483,12 +502,24 @@ class TestCrm:
         assert "منفی" in response.json()["error"]
         assert WalletService.balance_of(user_id="777", platform=PLATFORM) == 0
 
-    def test_balance_adjustment_requires_reason_and_nonzero_amount(self, client, env):
-        no_reason = owner_post(client, USERS_BALANCE, {"user_id": "777", "amount": 100})
-        assert no_reason.status_code == 400
+    def test_balance_adjustment_requires_nonzero_amount(self, client, env):
         zero = owner_post(client, USERS_BALANCE, {"user_id": "777", "amount": 0, "reason": "صفر"})
         assert zero.status_code == 400
         assert WalletService.balance_of(user_id="777", platform=PLATFORM) == 0
+
+    def test_owner_may_adjust_balance_without_reason_but_is_still_audited(self, client, env):
+        UserProfile.objects.create(platform=PLATFORM, user_id="777", username="ali")
+        response = owner_post(
+            client,
+            USERS_BALANCE,
+            {"user_id": "777", "amount": 100},
+        )
+        assert response.status_code == 200
+        assert response.json()["balance_after"] == 100
+        row = AdminAuditLog.objects.get(action="balance_adj", target_id="777")
+        assert row.admin_id == OWNER
+        assert row.reason == "—"
+        assert row.detail["amount"] == 100
 
     def test_gift_plan_activates_a_subscription(self, client, env):
         UserProfile.objects.create(platform=PLATFORM, user_id="777", username="ali")
@@ -577,14 +608,20 @@ class TestLiveConfig:
         assert settings["gateway"] == "zarinpal"
         assert settings["merchant_id"] == "env-merchant-123456"  # .env still wins
 
-    def test_unknown_gateway_and_missing_reason_are_refused(self, client, env):
-        from apps.core.models import SystemConfig
-
+    def test_unknown_gateway_is_refused(self, client, env):
         bad = owner_post(client, GATEWAY, {"gateway": "paypal", "reason": "r"})
         assert bad.status_code == 400
-        no_reason = owner_post(client, GATEWAY, {"gateway": "idpay"})
-        assert no_reason.status_code == 400
-        assert not SystemConfig.get_section(system_config.GATEWAY_KEY)
+
+    def test_owner_may_update_gateway_without_reason_but_is_still_audited(self, client, env):
+        response = owner_post(
+            client,
+            GATEWAY,
+            {"gateway": "idpay"},
+        )
+        assert response.status_code == 200
+        row = AdminAuditLog.objects.get(action="gateway_cfg")
+        assert row.admin_id == OWNER
+        assert row.reason == "—"
 
     def test_limits_update_reaches_the_role_service(self, client, env):
         response = owner_post(
@@ -673,12 +710,17 @@ class TestCards:
         assert response.json()["card"]["daily_limit"] == 70000
         assert CardInfo.objects.get(pk=card_id).daily_limit == 70000
 
-    def test_card_mutations_require_a_reason(self, client, env):
+    def test_owner_may_create_card_without_reason_but_is_still_audited(self, client, env):
         response = owner_post(
-            client, CARDS, {"card_number": "6037-0000-0000-0004", "card_holder": "علی"}
+            client,
+            CARDS,
+            {"card_number": "6037-0000-0000-0004", "card_holder": "علی"},
         )
-        assert response.status_code == 400
-        assert not CardInfo.objects.filter(card_number="6037-0000-0000-0004").exists()
+        assert response.status_code == 200
+        assert CardInfo.objects.filter(card_number="6037-0000-0000-0004").exists()
+        row = AdminAuditLog.objects.filter(action="card_update", target_id="1").first()
+        assert row is not None and row.admin_id == OWNER
+        assert row.reason == "—"
 
     def test_daily_cap_counts_pending_receipts_not_rejected_ones(self, env):
         set_card(

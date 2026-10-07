@@ -93,7 +93,7 @@ def _show_picker(
         chat_id=target,
         screen=kb.FILES,
         text=_receipt_text(stored.filename or "file", stored.size),
-        markup=kb.file_tools_ikb(stored.handle or ref),
+        markup=kb.file_tools_ikb(stored.handle or ref, stored.mime_type, stored.filename),
         message_id=message_id,
     )
 

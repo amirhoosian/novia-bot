@@ -26,7 +26,7 @@ from apps.core import bot_settings
 from apps.core.permissions import default_platform, main_admin_id
 
 from . import gateways
-from .models import CardInfo, TopUp, TopUpMethod, TopUpStatus
+from .models import CardInfo, PendingTopUpState, TopUp, TopUpMethod, TopUpStatus
 
 logger = logging.getLogger(__name__)
 
@@ -570,32 +570,75 @@ class TopUpService:
 class PendingTopUp:
     """Remembers the card top-up a user is about to send a receipt for.
 
-    Process-local on purpose, exactly like :class:`PendingPlan`: the row
-    itself is in the database, this only links "the photo that arrives next"
-    to the request the user just started.
+    Backed by the database (``PendingTopUpState``) so the receipt upload is
+    correctly handled even when it lands on a different gunicorn worker.
     """
 
-    _store: dict[tuple[str, str], int] = {}
+    #: How long a pending top-up receipt stays valid (seconds).
+    PENDING_TTL_SECONDS = 15 * 60
+
+    @classmethod
+    def _expiry(cls):
+        return timezone.now() + timezone.timedelta(seconds=cls.PENDING_TTL_SECONDS)
+
+    @classmethod
+    def _drop(cls, row: PendingTopUpState) -> None:
+        PendingTopUpState.objects.filter(pk=row.pk).delete()
+
+    @classmethod
+    def _live(cls, platform: str, user_id: str) -> PendingTopUpState | None:
+        row = PendingTopUpState.objects.filter(platform=platform, user_id=str(user_id)).first()
+        if row is None:
+            return None
+        if row.is_expired:
+            cls._drop(row)
+            return None
+        return row
 
     @classmethod
     def set(cls, platform: str, user_id: str, topup_id: int) -> None:
         """Remember the top-up waiting for its receipt."""
-        cls._store[(platform, str(user_id))] = int(topup_id)
+        PendingTopUpState.objects.update_or_create(
+            platform=platform,
+            user_id=str(user_id),
+            defaults={
+                "topup_id": int(topup_id),
+                "expires_at": cls._expiry(),
+            },
+        )
 
     @classmethod
     def get(cls, platform: str, user_id: str) -> int | None:
         """Return the pending top-up id without forgetting it."""
-        return cls._store.get((platform, str(user_id)))
+        row = cls._live(platform, user_id)
+        return row.topup_id if row else None
 
     @classmethod
     def pop(cls, platform: str, user_id: str) -> int | None:
         """Return and forget the pending top-up id."""
-        return cls._store.pop((platform, str(user_id)), None)
+        row = cls._live(platform, user_id)
+        if row is None:
+            return None
+        topup_id = row.topup_id
+        cls._drop(row)
+        return topup_id
 
     @classmethod
     def clear_all(cls) -> None:
         """Forget every pending top-up (tests, shutdown)."""
-        cls._store.clear()
+        PendingTopUpState.objects.all().delete()
+
+    @classmethod
+    def reap_expired(cls) -> int:
+        """Delete expired pending top-up states."""
+        from django.utils import timezone
+
+        rows = list(PendingTopUpState.objects.filter(expires_at__lt=timezone.now()))
+        if not rows:
+            return 0
+        count = len(rows)
+        PendingTopUpState.objects.filter(pk__in=[r.pk for r in rows]).delete()
+        return count
 
 
 __all__ = [

@@ -29,22 +29,27 @@ class CrmError(Exception):
     """Raised when a CRM lookup or override cannot be completed."""
 
 
-def _reason(value: str) -> str:
-    """Validate the mandatory audit reason.
+def _reason(value: str, *, admin_id: str = "") -> str:
+    """Validate the audit reason (the owner may omit it; it is still logged).
 
     Args:
         value: Raw reason string.
+        admin_id: Acting admin — the main admin is exempt, others are not.
 
     Returns:
-        The stripped reason (≤255 chars).
+        The stripped reason (``"—"`` when the owner omitted it).
 
     Raises:
-        CrmError: When empty.
+        CrmError: When a non-owner admin sends an empty reason.
     """
+    from apps.core.permissions import is_main_admin
+
     text = str(value or "").strip()
-    if not text:
-        raise CrmError("دلیل عملیات الزامی است.")
-    return text[:255]
+    if text:
+        return text[:255]
+    if admin_id and is_main_admin(str(admin_id)):
+        return "—"
+    raise CrmError("دلیل عملیات الزامی است.")
 
 
 def resolve(query: str, platform: str | None = None):
@@ -240,7 +245,7 @@ def adjust_balance(
     from apps.wallet.services import WalletError, WalletService
 
     platform = platform or default_platform()
-    reason = _reason(reason)
+    reason = _reason(reason, admin_id=admin_id)
     try:
         value = int(amount)
     except (TypeError, ValueError) as exc:
@@ -311,7 +316,7 @@ def gift_plan(
     from apps.subscriptions.services import SubscriptionService
 
     platform = platform or default_platform()
-    reason = _reason(reason)
+    reason = _reason(reason, admin_id=admin_id)
     user_id = str(user_id).strip()
     if not user_id:
         raise CrmError("شناسه کاربر الزامی است.")

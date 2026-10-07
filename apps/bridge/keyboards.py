@@ -862,15 +862,17 @@ def filetool_data(action: str, ref: str) -> str | None:
     return data if len(data.encode("utf-8")) <= 64 else None
 
 
-def file_tools_ikb(ref: str) -> dict:
+def file_tools_ikb(ref: str, mime_type: str = "", filename: str = "") -> dict:
     """Tool picker shown the moment a file arrives with no tool chosen yet.
 
     The first rows are the tools that make sense for any upload; ``🔙 بازگشت``
     leaves the picker for the full, sectioned tool menu, and the home row is
-    always the last one.
+    always the last one. For ZIP files, the UNZIP tool is offered.
 
     Args:
         ref: Handle of the stored file, embedded in every button.
+        mime_type: MIME type of the file (optional, used to offer relevant tools).
+        filename: Original file name (optional, used to offer relevant tools).
 
     Returns:
         An ``InlineKeyboardMarkup`` with the fast-path tools plus navigation.
@@ -880,6 +882,9 @@ def file_tools_ikb(ref: str) -> dict:
         data = filetool_data(action, ref)
         return (label, data) if data else None
 
+    # Detect if the file is a ZIP archive
+    is_zip = mime_type == "application/zip" or (filename and filename.lower().endswith(".zip"))
+
     rows: list[list[tuple[str, str] | None]] = [
         [tool("📄 استخراج متن", "extract"), tool("📊 شمارش کلمات", "wordcount")],
         [tool("🔄 تبدیل", "convert"), tool("✂️ تقسیم", "split")],
@@ -887,6 +892,9 @@ def file_tools_ikb(ref: str) -> dict:
         [tool("🔍 OCR", "ocr"), nav_button("🔙 بازگشت", FILES)],
         [nav_button("🏠 منوی اصلی", HOME)],
     ]
+    # For ZIP files, add UNZIP as a fast-path tool
+    if is_zip:
+        rows.insert(1, [tool("📂 استخراج ZIP", "unzip"), tool("🗜️ فشرده‌سازی ZIP", "zip")])
     kept = [[button for button in row if button is not None] for row in rows]
     return build_inline_markup(with_close([row for row in kept if row]))
 

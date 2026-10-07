@@ -9,6 +9,7 @@ from apps.payments.models import (
     CardInfo,
     PaymentRequest,
     PaymentRequestStatus,
+    PendingPlanState,
 )
 from apps.subscriptions.models import Plan
 from apps.subscriptions.services import SubscriptionService
@@ -93,7 +94,8 @@ def outbox(monkeypatch):
         bridge_commands._COMMAND_HANDLERS.clear()
         yield box
         bridge_commands._COMMAND_HANDLERS.clear()
-    PendingPlan._store.clear()
+    PendingPlan.clear_all()
+    PendingPlanState.objects.all().delete()
 
 
 @pytest.fixture

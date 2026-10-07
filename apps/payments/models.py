@@ -5,6 +5,8 @@ from __future__ import annotations
 from django.db import models
 from django.utils import timezone
 
+from .exceptions import PurchasePaymentError
+
 
 class InvoiceStatus(models.TextChoices):
     """Lifecycle of a Bale-wallet invoice."""
@@ -305,3 +307,470 @@ class TopUp(models.Model):
         self.admin_note = reason[:500]
         self.reviewed_at = timezone.now()
         self.save(update_fields=["status", "reviewed_by", "admin_note", "reviewed_at"])
+
+
+class Product(models.Model):
+    """A top-level sales catalog item with an independent toggle."""
+
+    code = models.SlugField(max_length=50, unique=True, db_index=True)
+    title = models.CharField(max_length=128)
+    description = models.CharField(max_length=500, blank=True)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "products"
+        ordering = ("sort_order", "id")
+
+    def __str__(self) -> str:
+        return f"{self.title} ({self.code})"
+
+
+class PaymentMethod(models.Model):
+    """A configurable sales channel (out of the box: card-to-card / online gateway)."""
+
+    METHOD_TYPES = (
+        ("card_to_card", "کارت به کارت"),
+        ("online_gateway", "درگاه آنلاین"),
+    )
+
+    name = models.CharField(max_length=64, db_index=True)
+    type = models.CharField(max_length=20, choices=METHOD_TYPES, db_index=True)
+    is_enabled = models.BooleanField(default=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    config = models.JSONField(default=dict, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    updated_by = models.CharField(max_length=191, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "payment_methods"
+        ordering = ("sort_order", "id")
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.get_type_display()})"
+
+    @property
+    def active_cards(self):  # pragma: no cover - convenience only
+        """Return the enabled cards of this method, ordered for display."""
+        return self.cards.filter(is_active=True).order_by("sort_order", "id")
+
+
+class Card(models.Model):
+    """One enabled card belonging to a Card-to-Card payment method."""
+
+    payment_method = models.ForeignKey(
+        PaymentMethod,
+        on_delete=models.CASCADE,
+        related_name="cards",
+        db_index=True,
+    )
+    label = models.CharField(max_length=128, blank=True)
+    card_number = models.CharField(max_length=32, default="")
+    card_holder = models.CharField(max_length=128)
+    bank_name = models.CharField(max_length=64, blank=True)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    #: Daily cap on card top-ups in rials (``0`` = no limit).
+    daily_limit = models.BigIntegerField(default=0)
+    metadata = models.JSONField(default=dict, blank=True)
+    updated_by = models.CharField(max_length=191, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "cards"
+        ordering = ("sort_order", "id")
+        indexes = [
+            models.Index(fields=["payment_method", "is_active"]),
+            models.Index(fields=["is_active"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.label or self.card_holder} (@#{self.payment_method_id})"
+
+
+class Gateway(models.Model):
+    """An online payment gateway with its own config and runtime status."""
+
+    PROVIDERS = (
+        ("zarinpal", "زرین‌پال"),
+        ("idpay", "آیدی‌پی"),
+    )
+    STATUSES = (
+        ("offline", "خاموش"),
+        ("online", "فعال"),
+        ("unknown", "نامشخص"),
+    )
+
+    name = models.CharField(max_length=40, db_index=True)
+    provider = models.CharField(max_length=20, choices=PROVIDERS)
+    is_enabled = models.BooleanField(default=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    #: Credentials + operational config (server-side only). Never exposed to the browser.
+    config = models.JSONField(default=dict, blank=True)
+    status = models.CharField(max_length=20, choices=STATUSES, default="offline")
+    updated_by = models.CharField(max_length=191, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "gateways"
+        ordering = ("sort_order", "id")
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.provider})"
+
+
+class OrderStatus(models.TextChoices):
+    PENDING = "pending", "در انتظار"
+    COMPLETED = "completed", "تکمیل شده"
+    REJECTED = "rejected", "رد شده"
+    FAILED = "failed", "ناموفق"
+    EXPIRED = "expired", "منقضی"
+    CANCELLED = "cancelled", "لغو شده"
+
+
+class Order(models.Model):
+    """The customer's intent to buy a product/plan through a payment method."""
+
+    user_id = models.CharField(max_length=191, db_index=True)
+    platform = models.CharField(max_length=50, default="telegram", db_index=True)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="orders",
+        db_index=True,
+    )
+    plan = models.ForeignKey(
+        "subscriptions.Plan",
+        on_delete=models.PROTECT,
+        related_name="orders",
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+    payment_method = models.ForeignKey(
+        PaymentMethod,
+        on_delete=models.PROTECT,
+        related_name="orders",
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+    amount = models.BigIntegerField(default=0)
+    currency = models.CharField(max_length=10, default="IRR")
+    status = models.CharField(
+        max_length=20,
+        choices=OrderStatus.choices,
+        default=OrderStatus.PENDING,
+        db_index=True,
+    )
+    idempotency_key = models.CharField(max_length=128, unique=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "orders"
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=["product"]),
+            models.Index(fields=["user_id", "status"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"#{self.pk} {self.user_id} {self.amount} {self.get_status_display()}"
+
+
+class PaymentStatus(models.TextChoices):
+    PENDING = "pending", "در انتظار"
+    AWAITING_RECEIPT = "awaiting_receipt", "صورت‌پرداختی ثبت شد، در انتظار رسید"
+    UNDER_REVIEW = "under_review", "در حال بررسی مدیر"
+    APPROVED = "approved", "تایید شده"
+    REJECTED = "rejected", "رد شده"
+    FAILED = "failed", "ناموفق"
+    EXPIRED = "expired", "منقضی"
+    CANCELLED = "cancelled", "لغو شده"
+
+
+class PurchasePayment(models.Model):
+    """The deterministic money state of one order.
+
+    States
+    ------
+    PENDING              -> order created; the customer has not paid yet.
+    AWAITING_RECEIPT     -> card-to-card transfer done; receipt not uploaded.
+    UNDER_REVIEW         -> receipt uploaded; admin decision pending.
+    APPROVED             -> money credited / receipt approved. Final for the
+                            order, but a replayed webhook is dismissed by the
+                            idempotency key.
+    REJECTED             -> receipt rejected. The customer can re-submit a
+                            fresh receipt without corrupting the order.
+    FAILED               -> verification failed (wrong amount, gateway error).
+    EXPIRED              -> the timed window for a pending/awaiting-receipt
+                            payment ended.
+    CANCELLED            -> customer or admin cancelled before success.
+
+    ``idempotency_key`` is unique per purchase and is the only durable key
+    that duplicate callbacks/clicks may carry: two events with the same key
+    are the same event, no matter how many times they arrive.
+    """
+
+    order = models.ForeignKey(
+        Order, on_delete=models.PROTECT, related_name="payments", db_index=True
+    )
+    user_id = models.CharField(max_length=191, db_index=True)
+    platform = models.CharField(max_length=50, default="telegram", db_index=True)
+    amount = models.BigIntegerField(default=0)
+    currency = models.CharField(max_length=10, default="IRR")
+    payment_method = models.ForeignKey(
+        PaymentMethod,
+        on_delete=models.PROTECT,
+        related_name="payments",
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=PaymentStatus.choices,
+        default=PaymentStatus.PENDING,
+        db_index=True,
+    )
+    # Provider/native reference: card tracking code, gateway authority or Bale
+    # invoice ``charge_id``. Stored so a replayed callback can be dismissed.
+    payment_ref = models.CharField(max_length=128, blank=True)
+    receipt_image = models.ImageField(upload_to="receipts/", blank=True, null=True)
+    admin_note = models.CharField(max_length=500, blank=True)
+    reviewed_by = models.CharField(max_length=191, blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    expired_at = models.DateTimeField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=128, unique=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "purchase_payments"
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=["user_id", "status"], name="idx_pp_user_status"),
+            models.Index(fields=["order_id"], name="idx_purchase_payments_order"),
+            models.Index(fields=["idempotency_key"], name="idx_purchase_payments_key"),
+        ]
+
+    def __str__(self) -> str:
+        return f"#{self.pk} {self.user_id} {self.amount} {self.get_status_display()}"
+
+    # ------------------------------------------------------------------
+    # Guards (server-side; the browser never reaches these)
+    # ------------------------------------------------------------------
+
+    @property
+    def is_pending(self) -> bool:
+        return self.status == PaymentStatus.PENDING
+
+    @property
+    def is_awaiting_receipt(self) -> bool:
+        return self.status == PaymentStatus.AWAITING_RECEIPT
+
+    @property
+    def is_under_review(self) -> bool:
+        return self.status == PaymentStatus.UNDER_REVIEW
+
+    @property
+    def is_approved(self) -> bool:
+        return self.status == PaymentStatus.APPROVED
+
+    @property
+    def is_rejected(self) -> bool:
+        return self.status == PaymentStatus.REJECTED
+
+    @property
+    def is_terminal(self) -> bool:
+        return self.status in {
+            PaymentStatus.APPROVED,
+            PaymentStatus.REJECTED,
+            PaymentStatus.FAILED,
+            PaymentStatus.EXPIRED,
+            PaymentStatus.CANCELLED,
+        }
+
+    @property
+    def is_payable(self) -> bool:
+        "A payment the customer may still act on."
+        return self.status in {
+            PaymentStatus.PENDING,
+            PaymentStatus.AWAITING_RECEIPT,
+            PaymentStatus.UNDER_REVIEW,
+        }
+
+    # ------------------------------------------------------------------
+    # Transitions
+    # ------------------------------------------------------------------
+
+    def approve(self, *, reviewer: str = "", note: str = "") -> None:
+        """Approve a payment awaiting review.
+
+        Raises :class:`PurchasePaymentError` when the row is not in a
+        reviewable state, when it is already decided, or when it belongs
+        to another order — so a double-tap on the approve button can
+        never approve twice.
+        """
+        from .exceptions import PurchasePaymentError
+
+        if not self.is_awaiting_receipt:
+            raise PurchasePaymentError(
+                f"نمی‌توان این پرداختی را تایید کرد (وضعیت فعلی: {self.get_status_display()})."
+            )
+        self.status = PaymentStatus.APPROVED
+        self.reviewed_by = str(reviewer)
+        self.admin_note = str(note or "")[:500]
+        self.reviewed_at = timezone.now()
+        self.paid_at = timezone.now()
+        self.save(
+            update_fields=[
+                "status",
+                "reviewed_by",
+                "admin_note",
+                "reviewed_at",
+                "paid_at",
+                "updated_at",
+            ]
+        )
+
+    def reject(self, *, reviewer: str = "", reason: str = "") -> None:
+        """Reject a payment awaiting review.
+
+        A rejected payment stays rejected: the customer may re-submit a
+        fresh receipt (which starts a new :class:`PurchasePayment` row),
+        but this row can never be changed.
+        """
+        from .exceptions import PurchasePaymentError
+
+        if not self.is_awaiting_receipt:
+            raise PurchasePaymentError(
+                f"نمی‌توان این پرداختی را رد کرد (وضعیت فعلی: {self.get_status_display()})."
+            )
+        self.status = PaymentStatus.REJECTED
+        self.reviewed_by = str(reviewer)
+        self.admin_note = str(reason or "")[:500]
+        self.reviewed_at = timezone.now()
+        self.save(
+            update_fields=[
+                "status",
+                "reviewed_by",
+                "admin_note",
+                "reviewed_at",
+                "updated_at",
+            ]
+        )
+
+    def fail(self, *, reviewer: str = "", note: str = "") -> None:
+        """Mark a pending/awaiting-receipt payment as failed (wrong amount, ...)."""
+        from .exceptions import PurchasePaymentError
+
+        if self.status not in {PaymentStatus.PENDING, PaymentStatus.AWAITING_RECEIPT}:
+            raise PurchasePaymentError(
+                f"نمی‌توان وضعیت را به 'ناموفق' تغییر داد (وضعیت فعلی: {self.get_status_display()})."
+            )
+        self.status = PaymentStatus.FAILED
+        self.admin_note = str(note or "")[:500]
+        self.reviewed_at = timezone.now()
+        self.save(update_fields=["status", "admin_note", "reviewed_at", "updated_at"])
+
+    def expire(self) -> None:
+        """Mark a pending/awaiting-receipt payment as expired (timeout)."""
+        if self.status not in {PaymentStatus.PENDING, PaymentStatus.AWAITING_RECEIPT}:
+            raise PurchasePaymentError(
+                f"نمی‌توان وضعیت را به 'منقضی' تغییر داد (وضعیت فعلی: {self.get_status_display()})."
+            )
+        self.status = PaymentStatus.EXPIRED
+        self.expired_at = timezone.now()
+        self.save(update_fields=["status", "expired_at", "updated_at"])
+
+    def cancel(self, *, reviewer: str = "", note: str = "") -> None:
+        """Cancel a pending/awaiting/review payment."""
+        if self.status not in {
+            PaymentStatus.PENDING,
+            PaymentStatus.AWAITING_RECEIPT,
+            PaymentStatus.UNDER_REVIEW,
+        }:
+            raise PurchasePaymentError(
+                f"نمی‌توان وضعیت را به 'لغو شده' تغییر داد (وضعیت فعلی: {self.get_status_display()})."
+            )
+        self.status = PaymentStatus.CANCELLED
+        self.admin_note = str(note or "")[:500]
+        self.reviewed_at = timezone.now()
+        self.save(update_fields=["status", "admin_note", "reviewed_at", "updated_at"])
+
+
+class PendingTopUpState(models.Model):
+    """DB-backed pending card-to-card top-up receipt association.
+
+    One row per (platform, user_id) remembers the TopUp row waiting for its
+    receipt. This replaces the process-local ``PendingTopUp._store`` so the
+    receipt upload is correctly handled even when it lands on a different
+    gunicorn worker.
+    """
+
+    platform = models.CharField(max_length=50, db_index=True)
+    user_id = models.CharField(max_length=191, db_index=True)
+    topup = models.OneToOneField(
+        "TopUp",
+        on_delete=models.CASCADE,
+        related_name="pending_receipt_state",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        db_table = "pending_topup_states"
+        unique_together = (("platform", "user_id"),)
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=["platform", "user_id", "expires_at"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"PendingTopUp({self.platform}:{self.user_id} → #{self.topup_id})"
+
+    @property
+    def is_expired(self) -> bool:
+        return self.expires_at <= timezone.now()
+
+
+class PendingPlanState(models.Model):
+    """DB-backed pending plan purchase state.
+
+    Replaces the process-local ``PendingPlan._store`` so the coupon/plan
+    association survives worker switches.
+    """
+
+    platform = models.CharField(max_length=50, db_index=True)
+    user_id = models.CharField(max_length=191, db_index=True)
+    plan_code = models.CharField(max_length=50)
+    discount_code = models.CharField(max_length=50, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        db_table = "pending_plan_states"
+        unique_together = (("platform", "user_id"),)
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=["platform", "user_id", "expires_at"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"PendingPlan({self.platform}:{self.user_id} → {self.plan_code})"
+
+    @property
+    def is_expired(self) -> bool:
+        return self.expires_at <= timezone.now()

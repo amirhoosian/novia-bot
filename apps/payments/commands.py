@@ -5,10 +5,12 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from django.utils import timezone
+
 from apps.core.permissions import is_main_admin, main_admin_id
 
 from . import card
-from .models import PaymentRequest, PaymentRequestStatus
+from .models import PaymentRequest, PaymentRequestStatus, PendingPlanState
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from apps.bridge.commands import CommandHandler
@@ -429,33 +431,83 @@ def handle_topup_decision(
 class PendingPlan:
     """Remembers the plan (and coupon) a user is about to pay for.
 
-    The plan code stays a plain string so existing callers keep working; the
-    promotion code rides along in a parallel slot that ``set`` rewrites on
-    every new purchase attempt, so a stale coupon can never leak into the
-    next receipt.
+    Backed by the database (``PendingPlanState``) so the plan/coupon
+    association survives worker switches.
     """
 
-    _store: dict[tuple[str, str], str] = {}
-    _discounts: dict[tuple[str, str], str] = {}
+    #: How long a pending plan stays valid (seconds).
+    PENDING_TTL_SECONDS = 15 * 60
+
+    @classmethod
+    def _expiry(cls):
+        return timezone.now() + timezone.timedelta(seconds=cls.PENDING_TTL_SECONDS)
+
+    @classmethod
+    def _drop(cls, row: PendingPlanState) -> None:
+        PendingPlanState.objects.filter(pk=row.pk).delete()
+
+    @classmethod
+    def _live(cls, platform: str, user_id: str) -> PendingPlanState | None:
+        row = PendingPlanState.objects.filter(platform=platform, user_id=str(user_id)).first()
+        if row is None:
+            return None
+        if row.is_expired:
+            cls._drop(row)
+            return None
+        return row
 
     @classmethod
     def set(cls, platform: str, user_id: str, plan_code: str, discount_code: str = "") -> None:
         """Remember the plan (and coupon) the user is paying for."""
-        key = (platform, str(user_id))
-        cls._store[key] = plan_code
-        cls._discounts[key] = str(discount_code or "").strip()
+        PendingPlanState.objects.update_or_create(
+            platform=platform,
+            user_id=str(user_id),
+            defaults={
+                "plan_code": plan_code,
+                "discount_code": str(discount_code or "").strip(),
+                "expires_at": cls._expiry(),
+            },
+        )
 
     @classmethod
     def pop(cls, platform: str, user_id: str) -> str | None:
         """Return and forget the pending plan (the coupon is kept)."""
-        return cls._store.pop((platform, str(user_id)), None)
+        row = cls._live(platform, user_id)
+        if row is None:
+            return None
+        plan_code = row.plan_code
+        cls._drop(row)
+        return plan_code
 
     @classmethod
     def pop_discount(cls, platform: str, user_id: str) -> str:
         """Return and forget the pending coupon code (``""`` when none)."""
-        return cls._discounts.pop((platform, str(user_id)), "")
+        row = cls._live(platform, user_id)
+        if row is None:
+            return ""
+        discount_code = row.discount_code
+        cls._drop(row)
+        return discount_code
 
     @classmethod
     def get(cls, platform: str, user_id: str) -> str | None:
         """Return the pending plan without forgetting it."""
-        return cls._store.get((platform, str(user_id)))
+        row = cls._live(platform, user_id)
+        return row.plan_code if row else None
+
+    @classmethod
+    def clear_all(cls) -> None:
+        """Forget every pending plan (tests, shutdown)."""
+        PendingPlanState.objects.all().delete()
+
+    @classmethod
+    def reap_expired(cls) -> int:
+        """Delete expired pending plan states."""
+        from django.utils import timezone
+
+        rows = list(PendingPlanState.objects.filter(expires_at__lt=timezone.now()))
+        if not rows:
+            return 0
+        count = len(rows)
+        PendingPlanState.objects.filter(pk__in=[r.pk for r in rows]).delete()
+        return count
