@@ -793,9 +793,12 @@ class TestProjectAndUtility:
         from apps.files.projects import unzip_archive
 
         result = unzip_archive(zip_file.read_bytes(), zip_file.name)
-        with zipfile.ZipFile(io.BytesIO(result.data or b"")) as archive:
-            assert "یک" in " ".join(archive.namelist())
-            assert archive.testzip() is None
+        # Extracted files are returned directly, not re-zipped
+        files = result.stats.get("files", [])
+        assert len(files) == 2
+        names = [name for name, _ in files]
+        assert "یک.txt" in names
+        assert "two.txt" in names
 
     def test_unzip_rejects_a_non_zip(self, pdf_file):
         from apps.files.projects import unzip_archive

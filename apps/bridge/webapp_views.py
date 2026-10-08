@@ -86,8 +86,15 @@ def _user_facts(user_id: str, platform: str = "telegram") -> dict:
         "file_count": UploadedFile.objects.filter(platform=platform, user_id=str(user_id)).count(),
         "purchase_count": requests.filter(status=PaymentRequestStatus.APPROVED).count(),
         "total_paid": sum(r.amount for r in requests.filter(status=PaymentRequestStatus.APPROVED)),
-        "is_admin": is_main_admin(str(user_id), platform),
+        "is_admin": is_main_admin(str(user_id), platform) or _is_sub_admin(str(user_id), platform),
     }
+
+
+def _is_sub_admin(user_id: str, platform: str) -> bool:
+    """Return whether the user is a sub-admin (not the main admin)."""
+    from apps.adminpanel.services import AdminService
+
+    return AdminService.is_admin(user_id, platform=platform)
 
 
 def _authenticate(request) -> str:

@@ -126,8 +126,12 @@ class TestProjectTools:
     def test_zip_then_unzip_round_trips_persian_names(self) -> None:
         packed = zip_files([("گزارش.txt", "متن".encode()), ("صورت.pdf", b"%PDF-")], "out.zip")
         unpacked = unzip_archive(packed.data or b"", "out.zip")
-        with zipfile.ZipFile(io.BytesIO(unpacked.data or b"")) as archive:
-            assert sorted(archive.namelist()) == sorted(["گزارش", "صورت"])
+        # Extracted files are returned directly, not re-zipped
+        files = unpacked.stats.get("files", [])
+        assert len(files) == 2
+        names = [name for name, _ in files]
+        assert "گزارش.txt" in names
+        assert "صورت.pdf" in names
 
     def test_unzip_rejects_a_non_zip(self) -> None:
         with pytest.raises(FileToolError):

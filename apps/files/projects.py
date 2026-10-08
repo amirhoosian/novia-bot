@@ -247,7 +247,7 @@ def zip_files(files: list[tuple[str, bytes]], archive_name: str = "archive.zip")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, blob in files:
-            archive.writestr(_safe(Path_stem(name) or name), blob)
+            archive.writestr(_safe(name), blob)
     stem = Path_stem(archive_name) or "archive"
     return FileResult(
         text=f"🗜️ آرشیو ساخته شد — {len(files)} فایل داخل آن قرار گرفت.",
@@ -267,8 +267,10 @@ def unzip_archive(data: bytes, filename: str = "") -> FileResult:
         filename: Source archive name.
 
     Returns:
-        A ``FileResult`` carrying the extracted files as a ZIP again (so the
-        user receives them in one piece).
+        A ``FileResult`` carrying the extracted files. If there is only one
+        file, it is returned directly. If there are multiple files, they are
+        returned as a list in ``stats['files']`` and the delivery layer
+        handles them individually or as a ZIP fallback.
 
     Raises:
         FileToolError: When the archive cannot be opened.
@@ -285,11 +287,26 @@ def unzip_archive(data: bytes, filename: str = "") -> FileResult:
     except zipfile.BadZipFile as exc:
         raise FileToolError("این فایل یک آرشیو ZIP معتبر نیست.") from exc
 
-    stem = Path_stem(filename) or "archive"
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as out:
-        for name, blob in members:
-            out.writestr(Path_stem(name) or name, blob)
+    if not members:
+        return FileResult(
+            text="📂 آرشیو خالی است.",
+            summary="📂 آرشیو خالی است.",
+            stats={"files": []},
+        )
+
+    # Single file: return it directly
+    if len(members) == 1:
+        name, blob = members[0]
+        return FileResult(
+            text=f"📂 استخراج آرشیو انجام شد\n━━━━━━━━━━━━━━━━━\n🗜️ فایل: {filename}\n📄 تعداد فایل‌ها: 1\n\nفایل استخراج‌شده ارسال شد.",
+            data=blob,
+            filename=name,
+            mime_type="application/octet-stream",
+            summary="📂 1 فایل استخراج شد.",
+            stats={"files": [(name, blob)]},
+        )
+
+    # Multiple files: return as list for delivery layer to handle
     return FileResult(
         text=(
             f"📂 استخراج آرشیو انجام شد\n"
@@ -297,13 +314,10 @@ def unzip_archive(data: bytes, filename: str = "") -> FileResult:
             f"🗜️ فایل: {filename}\n"
             f"📄 تعداد فایل‌ها: {len(members)}\n"
             f"📦 حجم باز شده: {sum(len(b) for _n, b in members):,} بایت\n\n"
-            f"محتویات آرشیو ارسال شد."
+            f"فایل‌های استخراج‌شده ارسال شد."
         ),
-        data=buffer.getvalue(),
-        filename=f"{_safe(stem)}_extracted.zip",
-        mime_type="application/zip",
         summary=f"📂 {len(members)} فایل استخراج شد.",
-        stats={"files": len(members)},
+        stats={"files": members},
     )
 
 

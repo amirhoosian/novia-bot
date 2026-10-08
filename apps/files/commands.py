@@ -12,7 +12,9 @@ so every gunicorn worker answers "what is this user waiting for?" identically.
 
 from __future__ import annotations
 
+import io
 import logging
+import zipfile
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -1592,13 +1594,15 @@ def _deliver(
 ) -> bool:
     """Hand the result over and retire the status line.
 
-    Two shapes, and the message has to end up clean in both of them:
+    Three shapes, and the message has to end up clean in all of them:
 
     * **text** — the status message *becomes* the answer (edited in place), so
       the chat keeps one message with the follow-up buttons on it.
     * **file** — the status message is **deleted** and the file is sent as a
       new message, followed by the ``✅ انجام شد`` line carrying the buttons.
       A lingering status line would only orphan above the file.
+    * **multi-file** — extracted files are sent individually when practical,
+      or as a ZIP fallback when there are too many.
 
     Args:
         handler: Command handler.
@@ -1618,6 +1622,11 @@ def _deliver(
     after = kb.after_result_ikb(action, handle)
     # Deliver, then close the status line: "done" must never precede it.
     progress.uploading()
+
+    # Check for multi-file extraction result
+    extracted_files = result.stats.get("files")
+    if extracted_files and isinstance(extracted_files, list) and len(extracted_files) > 1:
+        return _deliver_multi(handler, chat_id, progress, extracted_files, name, after, note)
 
     payload = None
     if result.data:
@@ -1655,6 +1664,76 @@ def _deliver(
         f"{result.summary}\n\n{result.text}" if result.text else (result.summary or "✅ انجام شد.")
     )
     progress.finish(body, after)
+    return True
+
+
+def _deliver_multi(
+    handler: CommandHandler,
+    chat_id: str,
+    progress: Progress,
+    files: list[tuple[str, bytes]],
+    name: str,
+    after: dict,
+    note: str = "",
+) -> bool:
+    """Deliver multiple extracted files individually or as a ZIP fallback.
+
+    Args:
+        handler: Command handler.
+        chat_id: Chat id to answer in.
+        progress: Status message to walk through its last stages.
+        files: List of (filename, bytes) tuples.
+        name: Source file name.
+        after: Inline keyboard for the closing message.
+        note: Optional extra line.
+
+    Returns:
+        ``True`` when files were delivered.
+    """
+    from apps.bridge import keyboards as kb
+
+    from .projects import Path_stem
+
+    MAX_DIRECT_FILES = 10
+
+    removed = progress.delete()
+    headline = progress.done_line()
+
+    if len(files) <= MAX_DIRECT_FILES:
+        # Send files individually
+        for fname, blob in files:
+            _send_binary(
+                handler,
+                chat_id,
+                FileResult(data=blob, filename=fname, mime_type="application/octet-stream"),
+                name,
+            )
+        body = f"{headline}\n📂 {len(files)} فایل استخراج و ارسال شد."
+    else:
+        # ZIP fallback for too many files
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as out:
+            for fname, blob in files:
+                out.writestr(fname, blob)
+        _send_binary(
+            handler,
+            chat_id,
+            FileResult(
+                data=buffer.getvalue(),
+                filename=f"{Path_stem(name) or 'extracted'}.zip",
+                mime_type="application/zip",
+            ),
+            name,
+        )
+        body = f"{headline}\n📦 {len(files)} فایل استخراج شد. تلگرام نمی‌تواند دایرکتوری را بفرستد، بنابراین فایل‌ها در یک ZIP ارسال شدند."
+
+    if note:
+        body += f"\n{note}"
+
+    if removed:
+        handler.send_screen(chat_id, body, kb.HOME, markup=after)
+    else:
+        progress.finish(body, after)
     return True
 
 
