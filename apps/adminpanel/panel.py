@@ -72,6 +72,9 @@ EMPTY_TEXT_REPLY = "❌ متن خالی است."
 #: Toast answered by ``adm:health:clean``.
 HEALTH_CLEAN_TOAST = "✅ لاگ‌ها پاک شد"
 
+#: Prompt state armed while the owner types the id of a new admin.
+PROMPT_ADMIN_ADD = "admin_add"
+
 #: Section head → feature flag gating it.
 SECTION_FLAGS: dict[str, str] = {
     "gateway": "BILLING",
@@ -88,9 +91,10 @@ GATEWAY_LABELS: dict[str, str] = {
     "": "خاموش — فقط کارت به کارت",
 }
 
-#: The six menu entries: exact label → callback token (WebApp parity).
+#: The menu entries: exact label → callback token (WebApp parity).
 MENU_ITEMS: tuple[tuple[str, str], ...] = (
     ("📊 آمار و گزارشات مالی", "stats"),
+    ("🛡 مدیریت ادمین‌ها", "admins"),
     ("💳 مدیریت درگاه‌ها و کارت‌ها", "gateway"),
     ("🤖 مدیریت کلیدهای AI", "ai"),
     ("👥 مدیریت کاربران و CRM", "crm"),
@@ -852,6 +856,166 @@ def _crm_route(rest: str, *, platform: str, user_id: str) -> _Screen:
     return _Screen(alert=INVALID_SECTION)
 
 
+# --- admin management (owner only) ------------------------------------------
+
+
+def _admin_identity(platform: str, user_id: str):
+    """Resolve the owner's identity for the admin-management screens."""
+    from .auth import AdminAuth
+
+    return AdminAuth.resolve(user_id=str(user_id), platform=platform)
+
+
+def _admins_home(*, platform: str, user_id: str, note: str = "") -> _Screen:
+    """The admin-management home: the roster and the ``add`` button."""
+    from .auth import AdminAuth
+    from .domain import AdminService
+
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=platform)
+    rows = AdminService.list_admins(actor=identity)
+    lines = ["🛡 <b>مدیریت ادمین‌ها</b>", "━━━━━━━━━━━━━━━━━"]
+    buttons: list[list[tuple[str, str]]] = []
+    for row in rows:
+        perms = (
+            "دسترسی کامل" if row["is_main"] else (", ".join(row["permissions"]) or "بدون دسترسی")
+        )
+        mark = "👑" if row["is_main"] else "🛡"
+        title = f"{mark} {row['name'] or row['user_id']}"
+        lines.append(f"• <code>{row['user_id']}</code> — {perms}")
+        buttons.append([(title, f"{PANEL_PREFIX}admins:{row['user_id']}")])
+    lines += [
+        "",
+        "برای افزودن، شناسه عددی کاربر را در پاسخ بفرستید.",
+        "دسترسی‌های هر مدیر از صفحهٔ خودش روشن/خاموش می‌شود.",
+    ]
+    if note:
+        lines.append(f"\n{note}")
+    buttons.append([("➕ افزودن مدیر", f"{PANEL_PREFIX}admins:add")])
+    return _Screen(text="\n".join(lines), buttons=_with_back(buttons))
+
+
+def _admin_detail(user_id_admin: str, *, platform: str, user_id: str) -> _Screen:
+    """One admin: role, and every capability as a toggle button."""
+    from .auth import ADMIN_PERMISSIONS, AdminAuth
+    from .domain import AdminError, AdminService
+
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=platform)
+    try:
+        rows = AdminService.list_admins(actor=identity)
+    except Exception as exc:  # pragma: no cover - owner-gated panel
+        return _Screen(text=f"❌ {exc}", buttons=_with_back([]))
+    uid = str(user_id_admin)
+    row = next((r for r in rows if r["user_id"] == uid), None)
+    if row is None:
+        return _Screen(text=f"❌ مدیر «{uid}» پیدا نشد.", buttons=_with_back([]))
+
+    granted = set(row["permissions"])
+    lines = [
+        "🛡 <b>دسترسی‌های مدیر</b>",
+        "━━━━━━━━━━━━━━━━━",
+        f"🆔 <code>{row['user_id']}</code>",
+        f"👤 نام: {row['name'] or '—'}",
+        f"🔗 یوزرنیم: @{row['username'] or '—'}",
+        f"🎖 نقش: {row['role']}",
+        (
+            "دسترسی کامل (مدیر اصلی)"
+            if row["is_main"]
+            else ("فعال: " + (", ".join(row["permissions"]) or "—"))
+        ),
+        "",
+        "دکمه‌ها را برای روشن/خاموش کردن هر دسترسی بزنید:",
+    ]
+    buttons = [
+        [
+            (
+                f"{'✅' if key in granted else '⬜'} {label}",
+                f"{PANEL_PREFIX}admins:perm:{uid}:{key}",
+            )
+        ]
+        for key, (label, _description) in ADMIN_PERMISSIONS.items()
+    ]
+    if not row["is_main"]:
+        buttons.append([("🗑 حذف از مدیران", f"{PANEL_PREFIX}admins:rm:{uid}")])
+    return _Screen(text="\n".join(lines), buttons=_with_back(buttons))
+
+
+def _admins_route(rest: str, *, platform: str, user_id: str) -> _Screen:
+    """Map the part after ``adm:admins`` to its screen."""
+    from .domain import AdminError, AdminService
+
+    identity = _admin_identity(platform, user_id)
+    if not rest:
+        return _admins_home(platform=platform, user_id=user_id)
+    if rest == "add":
+        arm_prompt(platform=platform, user_id=user_id, state=PROMPT_ADMIN_ADD)
+        return _admins_home(
+            platform=platform, user_id=user_id, note="✏️ شناسه عددی کاربر را بفرستید:"
+        )
+    try:
+        if rest.startswith("perm:"):
+            _, uid, key = rest.split(":", 2)
+            row = next(
+                (r for r in AdminService.list_admins(actor=identity) if r["user_id"] == uid),
+                None,
+            )
+            if row is None:
+                return _Screen(text=f"❌ مدیر «{uid}» پیدا نشد.", buttons=_with_back([]))
+            granted = set(row["permissions"]) ^ {key}
+            AdminService.set_admin_permissions(
+                actor=identity,
+                user_id=uid,
+                permissions=sorted(granted),
+                reason=f"تغییر دسترسی {key}",
+            )
+            return _admin_detail(uid, platform=platform, user_id=user_id)
+        if rest.startswith("rm:"):
+            AdminService.remove_admin(actor=identity, user_id=rest[3:], reason="حذف مدیر از پنل")
+            return _admins_home(platform=platform, user_id=user_id, note="✅ مدیر حذف شد.")
+        return _admin_detail(rest, platform=platform, user_id=user_id)
+    except AdminError as exc:
+        return _Screen(text=f"❌ {exc}", buttons=_with_back([]))
+
+
+def _consume_admin_add(*, platform: str, chat_id: str, user_id: str, value: str) -> None:
+    """Add an admin from the id the owner typed after ``➕ افزودن مدیر``."""
+    from .domain import AdminError, AdminService
+
+    parts = value.split()
+    raw = parts[0] if parts else ""
+    if not raw.isdigit():
+        arm_prompt(platform=platform, user_id=user_id, state=PROMPT_ADMIN_ADD)
+        _reply(
+            platform,
+            chat_id,
+            _admins_home(platform=platform, user_id=user_id, note="❌ شناسه باید عددی باشد."),
+        )
+        return
+    identity = _admin_identity(platform, user_id)
+    permissions = parts[1] if len(parts) > 1 else ""
+    try:
+        row = AdminService.add_admin(
+            actor=identity, user_id=raw, permissions=permissions, reason="افزودن مدیر از پنل"
+        )
+    except AdminError as exc:
+        arm_prompt(platform=platform, user_id=user_id, state=PROMPT_ADMIN_ADD)
+        _reply(
+            platform, chat_id, _admins_home(platform=platform, user_id=user_id, note=f"❌ {exc}")
+        )
+        return
+    _reply(
+        platform,
+        chat_id,
+        _admins_home(
+            platform=platform,
+            user_id=user_id,
+            note=(
+                f"✅ مدیر {row['user_id']} اضافه شد — "
+                f"دسترسی‌ها: {', '.join(row['permissions']) or 'بدون دسترسی'}"
+            ),
+        ),
+    )
+
+
 def _health_screen() -> _Screen:
     """Build the system-error health screen.
 
@@ -1176,6 +1340,9 @@ def _route(token: str, *, platform: str, user_id: str) -> _Screen:
     if token == "join:set":
         return _join_set_prompt(platform=platform, user_id=user_id)
 
+    if token == "admins" or token.startswith("admins:"):
+        return _admins_route(token[len("admins") :].lstrip(":"), platform=platform, user_id=user_id)
+
     head = token.split(":", 1)[0]
     # The gateway switches are ``adm:gw:<value>`` (short, per-button data).
     if head == "gw":
@@ -1460,6 +1627,8 @@ def consume_prompt(*, platform: str, chat_id: str, user_id: str, text: str) -> b
         _consume_log_channel(platform=platform, chat_id=chat_id, user_id=user_id, value=value)
     elif state == PROMPT_JOIN_CHANNEL:
         _consume_join_channel(platform=platform, chat_id=chat_id, user_id=user_id, value=value)
+    elif state == PROMPT_ADMIN_ADD:
+        _consume_admin_add(platform=platform, chat_id=chat_id, user_id=user_id, value=value)
     else:  # pragma: no cover - only the constants above are ever armed
         logger.warning("Unknown panel prompt state %r", state)
     return True

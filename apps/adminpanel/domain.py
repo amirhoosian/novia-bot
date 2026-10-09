@@ -444,6 +444,163 @@ class AdminService:
         )
         return bot_settings.sales_open()
 
+    # --- admin management (owner only) --------------------------------------
+    #
+    # Adding, removing and re-permissioning admins is the one administrative
+    # power nobody but the owner may hold (``admins.manage`` is in
+    # ``OWNER_ONLY_ACTIONS``, so a sub-admin can never be granted it either).
+    # The Telegram panel and the WebApp both go through these methods, so the
+    # authorization, the normalization and the audit row are identical.
+
+    @staticmethod
+    def list_admins(*, actor: Identity, platform: str | None = None) -> list[dict]:
+        """Return every admin record of a platform.
+
+        Args:
+            actor: The acting identity — needs ``admins.manage`` (owner).
+            platform: Platform name; defaults to the actor's platform.
+
+        Returns:
+            Rows of ``{user_id, name, username, role, is_main, is_active,
+            permissions, added_by}``, owner first.
+
+        Raises:
+            AuthorizationError: When the actor is not the owner.
+        """
+        AdminAuth.authorize(actor, "admins.manage")
+        from .services import AdminService as Records
+
+        name = platform or actor.platform
+        return [_admin_row(admin, name) for admin in Records.list_admins(platform=name)]
+
+    @staticmethod
+    def add_admin(
+        *,
+        actor: Identity,
+        user_id: str,
+        permissions: object = "",
+        reason: str = "",
+    ) -> dict:
+        """Add an existing user as a sub-admin (or re-activate a removed one).
+
+        Args:
+            actor: The acting identity — needs ``admins.manage`` (owner).
+            user_id: Numeric id of an existing user of this platform.
+            permissions: Permission keys (list or comma string).
+            reason: Optional audit reason.
+
+        Returns:
+            The stored admin row (same shape as :meth:`list_admins` rows).
+
+        Raises:
+            AuthorizationError: When the actor is not the owner.
+            AdminError: When the id is the main admin, already an admin, or
+                unknown to the platform.
+        """
+        AdminAuth.authorize(actor, "admins.manage")
+        from .services import AdminService as Records
+
+        target = str(user_id or "").strip()
+        if not target:
+            raise AdminError("شناسه کاربر الزامی است.")
+        admin = Records.add_sub_admin(
+            user_id=target,
+            added_by=actor.user_id,
+            permissions=permissions,
+            platform=actor.platform,
+        )
+        _audit(
+            actor=actor,
+            action="admin_added",
+            target_id=admin.user_id,
+            reason=(str(reason or "").strip() or "افزودن مدیر"),
+            detail={"permissions": list(admin.permissions or [])},
+            notify=True,
+        )
+        return _admin_row(admin, actor.platform)
+
+    @staticmethod
+    def remove_admin(*, actor: Identity, user_id: str, reason: str = "") -> dict:
+        """Deactivate a sub-admin (the main admin can never be removed).
+
+        Args:
+            actor: The acting identity — needs ``admins.manage`` (owner).
+            user_id: Admin to remove.
+            reason: Optional audit reason.
+
+        Returns:
+            The stored admin row after deactivation.
+
+        Raises:
+            AuthorizationError: When the actor is not the owner.
+            AdminError: When the target is the main admin or not an admin.
+        """
+        AdminAuth.authorize(actor, "admins.manage")
+        from .services import AdminService as Records
+
+        target = str(user_id or "").strip()
+        if not target:
+            raise AdminError("شناسه کاربر الزامی است.")
+        if not Records.remove_admin(user_id=target, platform=actor.platform):
+            raise AdminError("مدیر پیدا نشد.")
+        row = Records.get(target, actor.platform)
+        if row is None:
+            # ``get`` only returns active rows; keep a truthful payload for a
+            # record we just deactivated.
+            from .models import AdminUser
+
+            row = AdminUser.objects.filter(user_id=target, platform=actor.platform).first()
+        _audit(
+            actor=actor,
+            action="admin_removed",
+            target_id=target,
+            reason=(str(reason or "").strip() or "حذف مدیر"),
+            notify=True,
+        )
+        return _admin_row(row, actor.platform) if row is not None else {"user_id": target}
+
+    @staticmethod
+    def set_admin_permissions(
+        *,
+        actor: Identity,
+        user_id: str,
+        permissions: object,
+        reason: str = "",
+    ) -> list[str]:
+        """Replace a sub-admin's permission list.
+
+        Args:
+            actor: The acting identity — needs ``admins.manage`` (owner).
+            user_id: Admin whose permissions change.
+            permissions: New permission keys (list or comma string).
+            reason: Optional audit reason.
+
+        Returns:
+            The stored, normalized permission list.
+
+        Raises:
+            AuthorizationError: When the actor is not the owner.
+            AdminError: When the admin does not exist.
+        """
+        AdminAuth.authorize(actor, "admins.manage")
+        from .services import AdminService as Records
+
+        target = str(user_id or "").strip()
+        if not target:
+            raise AdminError("شناسه کاربر الزامی است.")
+        stored = Records.set_permissions(
+            user_id=target, permissions=permissions, platform=actor.platform
+        )
+        _audit(
+            actor=actor,
+            action="admin_perms",
+            target_id=target,
+            reason=(str(reason or "").strip() or "تغییر دسترسی مدیر"),
+            detail={"permissions": list(stored)},
+            notify=True,
+        )
+        return list(stored)
+
     # --- reports ---
 
     @staticmethod
@@ -562,6 +719,34 @@ def _plan_title(user_id: str, platform: str) -> str:
 def _iso(moment) -> str:
     """ISO-format a datetime, or ``""`` when it is ``None``."""
     return moment.isoformat() if moment is not None else ""
+
+
+def _admin_row(admin, platform: str) -> dict:
+    """Serialize one :class:`~apps.adminpanel.models.AdminUser` for a UI.
+
+    The profile lookup only decorates the row (display name / ``@username``)
+    so an admin without a stored profile still renders by id.
+
+    Args:
+        admin: The admin record.
+        platform: Platform used for the cosmetic profile lookup.
+
+    Returns:
+        A plain dict shared by the Telegram panel and the WebApp.
+    """
+    from apps.users.models import UserProfile
+
+    profile = UserProfile.objects.filter(platform=platform, user_id=str(admin.user_id)).first()
+    return {
+        "user_id": str(admin.user_id),
+        "name": (profile.display_name if profile else ""),
+        "username": ((profile.username or "") if profile else ""),
+        "role": admin.get_role_display(),
+        "is_main": bool(getattr(admin, "is_main", False)),
+        "is_active": bool(admin.is_active),
+        "permissions": list(admin.permissions or []),
+        "added_by": str(admin.added_by or ""),
+    }
 
 
 def _audit(

@@ -43,6 +43,7 @@ NORMAL = "777"
 FULL_HOME: list[tuple[str, str]] = [
     ("📊 آمار", "apan:stats"),
     ("👥 کاربران", "apan:users"),
+    ("🛡 مدیریت ادمین‌ها", "apan:admins"),
     ("💰 مالی", "apan:money"),
     ("📢 پیام همگانی", "apan:broadcast"),
     ("❌ بستن", "apan:close"),

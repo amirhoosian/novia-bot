@@ -320,3 +320,98 @@ def webapp_admin_sales(request):
     except AdminError as exc:
         return _bad(str(exc))
     return Response({"ok": True, "open": state})
+
+
+#: Shared denial for the admin-management endpoints (owner only).
+_ADMINS_DENIED = "⛔️ مدیریت ادمین‌ها فقط برای مدیر اصلی (مالک) ربات است."
+
+
+def _admins_gate(identity):
+    """Return the ``403`` body when the caller may not manage admins."""
+    if not identity.can("admins.manage"):
+        return _forbidden(_ADMINS_DENIED)
+    return None
+
+
+@api_view(["GET", "POST"])
+@permission_classes([permissions.AllowAny])
+def webapp_admin_admins(request):
+    """List the admins, or add an existing user as an admin (owner only).
+
+    ``GET`` answers the roster; ``POST`` takes
+    ``{"user_id": "123", "permissions": [...], "reason": "..."}``. Both the
+    gate here and :class:`apps.adminpanel.domain.AdminService` check
+    ``admins.manage`` server-side, so bypassing the UI changes nothing.
+
+    Returns:
+        ``200`` with the roster / the stored row, ``400``/``403`` on rejection.
+    """
+    identity, error = _identity(request)
+    if error is not None:
+        return error
+    denied = _admins_gate(identity)
+    if denied is not None:
+        return denied
+
+    if request.method == "GET":
+        try:
+            rows = AdminService.list_admins(actor=identity)
+        except AuthorizationError as exc:
+            return _forbidden(str(exc))
+        return Response({"ok": True, "admins": rows})
+
+    body = request.data or {}
+    target = str(body.get("user_id") or "").strip()
+    permissions = body.get("permissions") or []
+    reason = str(body.get("reason") or "").strip()
+    if not target:
+        return _bad("شناسه کاربر الزامی است.")
+    try:
+        row = AdminService.add_admin(
+            actor=identity, user_id=target, permissions=permissions, reason=reason
+        )
+    except AuthorizationError as exc:
+        return _forbidden(str(exc))
+    except AdminError as exc:
+        return _bad(str(exc))
+    return Response({"ok": True, "admin": row})
+
+
+@api_view(["POST"])
+@permission_classes([permissions.AllowAny])
+def webapp_admin_admin_detail(request, user_id: str):
+    """Remove an admin or replace their permissions (owner only).
+
+    Body: ``{"action": "remove"}`` or
+    ``{"action": "permissions", "permissions": [...], "reason": "..."}``.
+
+    Returns:
+        ``200`` with the resulting row/list, ``400``/``403`` on rejection.
+    """
+    identity, error = _identity(request)
+    if error is not None:
+        return error
+    denied = _admins_gate(identity)
+    if denied is not None:
+        return denied
+
+    body = request.data or {}
+    action = str(body.get("action") or "").strip()
+    reason = str(body.get("reason") or "").strip()
+    try:
+        if action == "remove":
+            row = AdminService.remove_admin(actor=identity, user_id=user_id, reason=reason)
+            return Response({"ok": True, "admin": row})
+        if action == "permissions":
+            stored = AdminService.set_admin_permissions(
+                actor=identity,
+                user_id=user_id,
+                permissions=body.get("permissions") or [],
+                reason=reason,
+            )
+            return Response({"ok": True, "permissions": stored})
+    except AuthorizationError as exc:
+        return _forbidden(str(exc))
+    except AdminError as exc:
+        return _bad(str(exc))
+    return _bad("عملیات نامعتبر است.")

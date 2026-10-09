@@ -1,15 +1,15 @@
 """The Admin panel available to every authorized Admin (not just the Owner).
 
 This is the operational half of the admin system: user search, user
-management, wallet adjustments, bans, special status, statistics and
-broadcast. It is driven entirely by shared services in
+management, admin management, wallet adjustments, bans, special status,
+statistics and broadcast. It is driven entirely by shared services in
 :mod:`apps.adminpanel.auth` and :mod:`apps.adminpanel.domain`, so the same
 operation performed from the WebApp executes identical logic and writes
 identical audit rows.
 
 Navigation edits the message in place and every screen ends with a back
-row. Admin management is absent here — it lives in the owner-only
-``adm:`` panel.
+row. The admin-management section (``admins.manage``) only ever renders for
+the owner; a sub-admin is refused by the router even with a crafted press.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ SEARCH_PROMPT = "search"
 MENU_ITEMS: tuple[tuple[str, str], ...] = (
     ("📊 آمار", "stats"),
     ("👥 کاربران", "users"),
+    ("🛡 مدیریت ادمین‌ها", "admins"),
     ("💰 مالی", "money"),
     ("📢 پیام همگانی", "broadcast"),
 )
@@ -84,21 +85,22 @@ def _home_screen(identity: Identity) -> dict:
     }
 
 
+#: Section token → the permission that opens it. ``admins.manage`` is an
+#: owner-only key, so the admin-management section never renders for a
+#: sub-admin (strict visibility, and the router re-checks it too).
+SECTION_PERMISSIONS: dict[str, str] = {
+    "stats": "statistics.view",
+    "users": "users.view",
+    "admins": "admins.manage",
+    "money": "wallet.view",
+    "broadcast": "broadcast.send",
+}
+
+
 def _allowed(identity: Identity, token: str) -> bool:
     """Whether this Admin may open ``token``."""
-    return {
-        "stats": "statistics.view",
-        "users": "users.view",
-        "money": "wallet.view",
-        "broadcast": "broadcast.send",
-    }.get(token, "") and identity.can(
-        {
-            "stats": "statistics.view",
-            "users": "users.view",
-            "money": "wallet.view",
-            "broadcast": "broadcast.send",
-        }[token]
-    )
+    permission = SECTION_PERMISSIONS.get(token, "")
+    return bool(permission) and identity.can(permission)
 
 
 def _role_label(identity: Identity) -> str:
@@ -215,6 +217,128 @@ def _user_screen(identity: Identity, user_id: str) -> dict:
         ),
         "markup": _markup(_rows(*rows)),
     }
+
+
+def _admins_screen(identity: Identity) -> dict:
+    """The admin-management section: roster plus the ``add admin`` button."""
+    rows = AdminService.list_admins(actor=identity)
+    lines = ["🛡 <b>مدیریت ادمین‌ها</b>", "━━━━━━━━━━━━━━━━━"]
+    buttons: list[list[tuple[str, str]]] = []
+    for row in rows:
+        perms = (
+            "دسترسی کامل" if row["is_main"] else (", ".join(row["permissions"]) or "بدون دسترسی")
+        )
+        mark = "👑" if row["is_main"] else "🛡"
+        title = f"{mark} {row['name'] or row['user_id']}"
+        lines.append(f"• <code>{row['user_id']}</code> — {perms}")
+        buttons.append([(title, f"{PANEL_PREFIX}admins:{row['user_id']}")])
+    lines += [
+        "",
+        "برای افزودن، شناسه عددی کاربر را در پاسخ بفرستید.",
+        "دسترسی‌های هر مدیر از صفحهٔ خودش روشن/خاموش می‌شود.",
+    ]
+    buttons.append([("➕ افزودن مدیر", f"{PANEL_PREFIX}admins:add")])
+    return {"text": "\n".join(lines), "markup": _markup(_rows(*buttons))}
+
+
+def _admin_screen(identity: Identity, user_id: str) -> dict:
+    """One admin: role, and every capability as a toggle button."""
+    from .auth import ADMIN_PERMISSIONS
+
+    uid = str(user_id)
+    row = next((r for r in AdminService.list_admins(actor=identity) if r["user_id"] == uid), None)
+    if row is None:
+        return {"text": f"❌ مدیر «{uid}» پیدا نشد.", "markup": _markup(_rows())}
+
+    granted = set(row["permissions"])
+    lines = [
+        "🛡 <b>دسترسی‌های مدیر</b>",
+        "━━━━━━━━━━━━━━━━━",
+        f"🆔 <code>{row['user_id']}</code>",
+        f"👤 نام: {row['name'] or '—'}",
+        f"🔗 یوزرنیم: @{row['username'] or '—'}",
+        f"🎖 نقش: {row['role']}",
+        f"{'دسترسی کامل (مدیر اصلی)' if row['is_main'] else ('فعال: ' + (', '.join(row['permissions']) or '—'))}",
+        "",
+        "دکمه‌ها را برای روشن/خاموش کردن هر دسترسی بزنید:",
+    ]
+    buttons: list[list[tuple[str, str]]] = []
+    for key, (label, _description) in ADMIN_PERMISSIONS.items():
+        mark = "✅" if key in granted else "⬜"
+        buttons.append([(f"{mark} {label}", f"{PANEL_PREFIX}admins:perm:{uid}:{key}")])
+    if not row["is_main"]:
+        buttons.append([("🗑 حذف از مدیران", f"{PANEL_PREFIX}admins:rm:{uid}")])
+    return {"text": "\n".join(lines), "markup": _markup(_rows(*buttons))}
+
+
+def _handle_admin_action(
+    platform: str,
+    chat_id: str,
+    message_id: str,
+    identity: Identity,
+    target: str,
+    callback_query_id: str,
+) -> None:
+    """Route ``admins:<…>`` presses: add prompt, permission toggle, remove."""
+    if target == "add":
+        _arm_prompt(platform, identity.user_id, "admin_add")
+        _answer(platform, callback_query_id, "شناسه عددی کاربر را بفرستید")
+        return
+
+    try:
+        if target.startswith("perm:"):
+            _, uid, key = target.split(":", 2)
+            row = next(
+                (r for r in AdminService.list_admins(actor=identity) if r["user_id"] == uid),
+                None,
+            )
+            if row is None:
+                _answer(platform, callback_query_id, "مدیر پیدا نشد.", alert=True)
+                return
+            granted = set(row["permissions"]) ^ {key}
+            AdminService.set_admin_permissions(
+                actor=identity,
+                user_id=uid,
+                permissions=sorted(granted),
+                reason=f"تغییر دسترسی {key}",
+            )
+            _show(platform, chat_id, message_id, _admin_screen(identity, uid))
+            _answer(platform, callback_query_id, "✅ دسترسی به‌روزرسانی شد")
+            return
+        if target.startswith("rm:"):
+            uid = target[3:]
+            AdminService.remove_admin(actor=identity, user_id=uid, reason="حذف مدیر از پنل")
+            _show(platform, chat_id, message_id, _admins_screen(identity))
+            _answer(platform, callback_query_id, "✅ مدیر حذف شد")
+            return
+        _show(platform, chat_id, message_id, _admin_screen(identity, target))
+    except (AdminError, AuthorizationError) as exc:
+        _answer(platform, callback_query_id, str(exc), alert=True)
+
+
+def _add_admin_from_prompt(handler, identity: Identity, chat_id: str, body: str) -> None:
+    """Add an admin from the typed answer of the ``add`` prompt."""
+    parts = body.split()
+    raw = parts[0] if parts else ""
+    if not raw.isdigit():
+        handler.send_message(chat_id, "❌ شناسه باید عددی باشد؛ شناسه را دوباره بفرستید.")
+        _arm_prompt(handler.platform_name, identity.user_id, "admin_add")
+        return
+    permissions = parts[1] if len(parts) > 1 else ""
+    try:
+        row = AdminService.add_admin(
+            actor=identity, user_id=raw, permissions=permissions, reason="افزودن مدیر از پنل"
+        )
+    except (AdminError, AuthorizationError) as exc:
+        handler.send_message(chat_id, f"❌ {exc}")
+        _arm_prompt(handler.platform_name, identity.user_id, "admin_add")
+        return
+    handler.send_message(
+        chat_id,
+        f"✅ مدیر {row['user_id']} اضافه شد.\n"
+        f"دسترسی‌ها: {', '.join(row['permissions']) or 'بدون دسترسی'}",
+    )
+    _send(handler.platform_name, chat_id, _admins_screen(identity))
 
 
 def _money_screen(identity: Identity) -> dict:
@@ -374,6 +498,21 @@ def handle_callback(
         _show(platform, chat_id, message_id, _broadcast_screen(identity))
         _arm_prompt(platform, user_id, "broadcast")
         return
+    if token == "admins" or token.startswith("admins:"):
+        if not identity.can("admins.manage"):
+            _answer(
+                platform,
+                callback_query_id,
+                "⛔️ مدیریت ادمین‌ها فقط برای مدیر اصلی (مالک) است.",
+                alert=True,
+            )
+            return
+        rest = token[len("admins") :].lstrip(":")
+        if not rest:
+            _show(platform, chat_id, message_id, _admins_screen(identity))
+            return
+        _handle_admin_action(platform, chat_id, message_id, identity, rest, callback_query_id)
+        return
     if token.startswith("u:"):
         _handle_user_action(platform, chat_id, message_id, identity, token[2:], callback_query_id)
         return
@@ -417,6 +556,9 @@ def handle_text(handler, chat_id: str, user_id: str, text: str) -> bool:
 
     if token == "broadcast":
         _run_broadcast(handler, identity, chat_id, body)
+        return True
+    if token == "admin_add":
+        _add_admin_from_prompt(handler, identity, chat_id, body)
         return True
     if token.startswith(SEARCH_PROMPT):
         if not identity.can("users.view"):

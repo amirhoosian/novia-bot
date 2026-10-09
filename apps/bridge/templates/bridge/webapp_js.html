@@ -40,6 +40,7 @@
     // route authorizes server-side; the frontend only decides visibility.
     adminPermissions: "/api/v1/webapp/admin/permissions/",
     adminUsers: "/api/v1/webapp/admin/users/",
+    adminAdmins: "/api/v1/webapp/admin/admins/",
     adminWallet: "/api/v1/webapp/admin/wallet/",
     adminBan: "/api/v1/webapp/admin/ban/",
     adminSpecial: "/api/v1/webapp/admin/special/",
@@ -623,6 +624,7 @@
   var ADMIN_TABS = [
     ["users", "👥", "کاربران", "users.view"],
     ["overview", "📊", "نمای کلی", "statistics.view"],
+    ["admins", "🛡️", "ادمین‌ها", "__owner__"],
     ["plans", "📦", "پلن‌ها", "__owner__"],
     ["coupons", "🎁", "کد تخفیف", "__owner__"],
     ["config", "⚙️", "پیکربندی", "__owner__"],
@@ -652,8 +654,10 @@
           permissions: res.data.permissions || [],
           loaded: true
         };
+        S.adminPermCatalog = res.data.catalog || [];
       } else {
         S.adminPerms = { role: "free", is_owner: false, permissions: [], loaded: true };
+        S.adminPermCatalog = [];
       }
       // Land on a tab this caller may actually open.
       var tabs = visibleAdminTabs();
@@ -721,6 +725,9 @@
     if (S.adminTab === "users") {
       return adminUsersShell();
     }
+    if (S.adminTab === "admins") {
+      return adminAdminsShell();
+    }
     return skel;
   }
 
@@ -783,6 +790,87 @@
       html += crmBlock();
     }
     return html;
+  }
+
+  function adminAdminsShell() {
+    /* The admin-management surface — owner only. The server re-checks
+       admins.manage on every call. */
+    return '<div class="glass p-4 space-y-3">' +
+        '<div class="flex items-center justify-between">' +
+          '<p class="font-bold text-sm">🛡️ مدیریت ادمین‌ها</p>' +
+          '<span class="text-[11px] text-muted">شناسه عددی برای افزودن</span>' +
+        "</div>" +
+        '<div class="flex gap-2">' +
+          '<input id="aa-id" placeholder="شناسه عددی" ' +
+            'class="flex-1 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-[13px] outline-none focus:border-violet">' +
+          '<button data-act="aa-add" class="btn-primary px-4 py-2 text-[12px]">➕ افزودن</button>' +
+        "</div>" +
+        '<div id="aa-list" class="space-y-2"></div>' +
+        '<div id="aa-detail" class="space-y-3"></div>' +
+      "</div>";
+  }
+
+  function aaBadge(u) {
+    if (u.is_main) { return "👑 مدیر اصلی"; }
+    return "🛡️ ادمین";
+  }
+
+  function renderAdminAdmins(admins) {
+    var box = el("aa-list");
+    if (!box) { return; }
+    if (!admins.length) {
+      box.innerHTML = '<p class="text-[12px] text-muted">ادینی ثبت نشده است.</p>';
+      return;
+    }
+    box.innerHTML = admins.map(function (a) {
+      return '<button data-act="aa-open" data-arg="' + esc(a.user_id) + '" class="w-full text-left glass-soft px-3 py-2 flex items-center gap-3">' +
+        '<div class="min-w-0 flex-1">' +
+          '<p class="text-[13px] font-bold truncate">' + esc(a.name || a.user_id) + "</p>" +
+          '<p class="text-[11px] text-muted">@' + esc(a.username || "—") + " · " + esc(a.user_id) + "</p>" +
+        "</div>" +
+        '<span class="text-[11px] shrink-0">' + esc(aaBadge(a)) + "</span>" +
+      "</button>";
+    }).join("");
+  }
+
+  function renderAdminAdminDetail(a) {
+    var box = el("aa-detail");
+    if (!box) { return; }
+    S.adminAdmin = a;
+    var perms = S.adminPermCatalog || [];
+    var granted = a.permissions || [];
+    var permRows = perms.map(function (p) {
+      var mark = granted.indexOf(p.key) !== -1 ? "✅" : "⬜";
+      return '<button data-act="aa-perm" data-perm="' + esc(p.key) + '" data-arg="' + esc(a.user_id) + '" class="w-full text-left glass-soft px-3 py-2 flex items-center gap-3">' +
+        '<span class="flex-1">' + mark + " " + esc(p.label) + "</span>" +
+      "</button>";
+    }).join("");
+    var actions = '<div class="flex gap-2">' +
+      '<button data-act="aa-rm" data-arg="' + esc(a.user_id) + '" class="btn-ghost flex-1 py-2 text-[12px]">🗑 حذف</button>' +
+    "</div>";
+    if (!a.is_main) {
+      actions = '<div class="flex gap-2">' + actions + "</div>";
+    }
+    box.innerHTML = '<div class="glass-soft p-3 space-y-3">' +
+        '<p class="font-bold text-sm">🛡️ ' + esc(a.name || a.user_id) + " (" + esc(aaBadge(a)) + ")</p>" +
+        '<div class="grid grid-cols-2 gap-2 text-[11px] text-muted">' +
+          '<p>🆔 <span class="num">' + esc(a.user_id) + "</span></p>" +
+          '<p>🎖 ' + esc(aaBadge(a)) + "</p>" +
+          '<p>👤 اضافه شده توسط: <span class="num">' + esc(a.added_by || "—") + "</span></p>" +
+        "</div>" +
+        '<p class="font-bold text-sm">دسترسی‌ها:</p>' + permRows + actions +
+      "</div>";
+  }
+
+  function loadAdminsTab() {
+    /* Load the admin roster and render it. */
+    call(API.adminAdmins, { method: "GET" }).then(function (res) {
+      if (res.ok && res.data && res.data.ok) {
+        renderAdminAdmins(res.data.admins || []);
+      } else {
+        toast(res.data && res.data.error || "دسترسی ندارید", "err");
+      }
+    });
   }
 
   function auBadge(u) {
@@ -1257,6 +1345,10 @@
       loadAdminUsersTab();
       return;
     }
+    if (tab === "admins") {
+      loadAdminsTab();
+      return;
+    }
     if (tab === "overview") {
       loadSalesState();
       if (!canDo("statistics.view")) {
@@ -1711,6 +1803,70 @@
             if (fresh.ok && fresh.data.ok) { S.admin.config = fresh.data; renderAdminTab(); }
           });
         } else { toast((res.data && res.data.error) || "ذخیره کارت ممکن نشد", "err"); }
+      });
+      return;
+    }
+
+    // ---- Admin management actions (owner only) ----
+    if (act === "aa-add") {
+      var uid = val("aa-id").trim();
+      if (!uid) { toast("شناسه عددی الزامی است", "err"); return; }
+      var reason = window.prompt("دلیل افزودن مدیر (اختیاری):") || "افزودن مدیر از پنل وب";
+      adminPost(API.adminAdmins, { user_id: uid, permissions: [], reason: reason }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          toast("مدیر اضافه شد", "ok");
+          loadAdminsTab();
+        } else { toast((res.data && res.data.error) || "افزودن مدیر ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "aa-open") {
+      call(API.adminAdmins + arg + "/", { method: "GET" }).then(function (res) {
+        if (res.ok && res.data && res.data.ok) {
+          renderAdminAdminDetail(res.data.admin);
+        } else {
+          toast((res.data && res.data.error) || "مدیر پیدا نشد", "err");
+        }
+      });
+      return;
+    }
+    if (act === "aa-perm") {
+      var perm = target.getAttribute("data-perm");
+      var adminId = target.getAttribute("data-arg");
+      var admin = S.adminAdmin;
+      if (!admin || admin.user_id !== adminId) { toast("ابتدا مدیر را انتخاب کنید", "err"); return; }
+      var granted = (admin.permissions || []).slice();
+      var idx = granted.indexOf(perm);
+      if (idx !== -1) {
+        granted.splice(idx, 1);
+      } else {
+        granted.push(perm);
+      }
+      var reason = window.prompt("دلیل تغییر دسترسی (اختیاری):") || "تغییر دسترسی از پنل وب";
+      adminPost(API.adminAdmins + adminId + "/", {
+        action: "permissions",
+        permissions: granted,
+        reason: reason
+      }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          toast("دسترسی به‌روزرسانی شد", "ok");
+          call(API.adminAdmins + adminId + "/", { method: "GET" }).then(function (again) {
+            if (again.ok && again.data.ok) { renderAdminAdminDetail(again.data.admin); }
+          });
+        } else { toast((again.data && again.data.error) || "تغییر دسترسی ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "aa-rm") {
+      var reason = window.prompt("دلیل حذف مدیر (اختیاری):") || "حذف مدیر از پنل وب";
+      adminPost(API.adminAdmins + arg + "/", {
+        action: "remove",
+        reason: reason
+      }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          toast("مدیر حذف شد", "ok");
+          loadAdminsTab();
+        } else { toast((res.data && res.data.error) || "حذف مدیر ممکن نشد", "err"); }
       });
       return;
     }
