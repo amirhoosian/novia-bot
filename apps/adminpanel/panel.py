@@ -897,7 +897,7 @@ def _admins_home(*, platform: str, user_id: str, note: str = "") -> _Screen:
 def _admin_detail(user_id_admin: str, *, platform: str, user_id: str) -> _Screen:
     """One admin: role, and every capability as a toggle button."""
     from .auth import ADMIN_PERMISSIONS, AdminAuth
-    from .domain import AdminError, AdminService
+    from .domain import AdminService
 
     identity = AdminAuth.resolve(user_id=str(user_id), platform=platform)
     try:

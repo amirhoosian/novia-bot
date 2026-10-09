@@ -351,6 +351,73 @@ class TestBroadcastAndPurge:
         assert (sent, failed) == (1, 0)
         assert AdminAuditLog.objects.filter(action="broadcast").exists()
 
+    def test_recipients_respect_platform_isolation(self) -> None:
+        """Recipients on one platform must not leak into another platform's broadcast."""
+        from apps.adminpanel.broadcast import recipients
+        from apps.chat.models import ChatMessage
+        from apps.wallet.models import Wallet
+
+        # Create users on different platforms
+        ChatMessage.objects.create(
+            platform="telegram", platform_user_id="tg_user_1", role="user", content="hi"
+        )
+        ChatMessage.objects.create(
+            platform="bale", platform_user_id="bl_user_1", role="user", content="hi"
+        )
+        Wallet.objects.create(platform="telegram", user_id="tg_wallet_1", balance=100)
+        Wallet.objects.create(platform="bale", user_id="bl_wallet_1", balance=100)
+
+        tg_recipients = recipients(platform="telegram")
+        bale_recipients = recipients(platform="bale")
+        all_recipients = recipients()  # no platform filter = union
+
+        # Telegram platform should only see telegram users
+        assert "tg_user_1" in tg_recipients
+        assert "bl_user_1" not in tg_recipients
+        assert "tg_wallet_1" in tg_recipients
+        assert "bl_wallet_1" not in tg_recipients
+
+        # Bale platform should only see bale users
+        assert "bl_user_1" in bale_recipients
+        assert "tg_user_1" not in bale_recipients
+        assert "bl_wallet_1" in bale_recipients
+        assert "tg_wallet_1" not in bale_recipients
+
+        # Union (no platform) should contain all
+        assert set(all_recipients) == {
+            "tg_user_1",
+            "bl_user_1",
+            "tg_wallet_1",
+            "bl_wallet_1",
+        }
+
+    def test_broadcast_connector_matches_platform(self, monkeypatch) -> None:
+        """Broadcast uses the connector for the specified platform."""
+        from apps.adminpanel.broadcast import broadcast
+        from apps.chat.models import ChatMessage
+
+        ChatMessage.objects.create(
+            platform="telegram", platform_user_id="tg_user_1", role="user", content="hi"
+        )
+
+        called_platform = {}
+
+        class Conn:
+            def send_message(self, chat_id, text, **_):
+                pass
+
+        def capture_connector(platform):
+            called_platform["platform"] = platform
+            return Conn()
+
+        monkeypatch.setattr("apps.platforms.registry.get_connector", capture_connector)
+        broadcast(platform="telegram", text="test", admin_id="admin1")
+        assert called_platform["platform"] == "telegram"
+
+        called_platform.clear()
+        broadcast(platform="bale", text="test", admin_id="admin1")
+        assert called_platform["platform"] == "bale"
+
     def test_only_the_admin_purge_deletes_stored_rows(self) -> None:
         from apps.bridge.history import purge_user_history
         from apps.chat.models import ChatMessage

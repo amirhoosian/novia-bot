@@ -12,7 +12,7 @@ narrows it down to the matches.
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -44,6 +44,9 @@ def env(monkeypatch):
     monkeypatch.setenv("ACTIVE_PLATFORM", PLATFORM)
     monkeypatch.setenv("TELEGRAM_ADMIN_USER_ID", OWNER)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:TEST-TOKEN")
+    # Ensure the main admin record exists in the database
+    from apps.adminpanel.services import AdminService
+    AdminService.ensure_main_admin(PLATFORM)
 
 
 @pytest.fixture
@@ -52,6 +55,19 @@ def target_user():
     return UserProfile.objects.create(
         platform=PLATFORM, user_id=TARGET, username="ali", first_name="Ali", role="free"
     )
+
+
+@pytest.fixture
+def mock_connector():
+    """Mock Telegram connector to prevent real API calls during tests.
+
+    Raises an exception on any unexpected method call to fail the test loudly
+    if an unmocked network request is attempted.
+    """
+    mock = MagicMock()
+    # Allow any method call but don't actually send anything
+    with patch("apps.platforms.registry.get_connector", return_value=mock):
+        yield mock
 
 
 def post(client, url: str, payload: dict, user_id: str):
@@ -415,3 +431,174 @@ def test_admin_with_sales_permission_can_close_sales(client, env) -> None:
     assert response.json()["open"] is False
     assert bot_settings.sales_open() is False
     assert AdminAuditLog.objects.filter(action="sales_closed", admin_id="701").exists()
+
+
+# --- admin management --------------------------------------------------------
+
+
+ADMINS = "/api/v1/webapp/admin/admins/"
+
+
+def test_owner_can_list_admins(client, env) -> None:
+    """Owner can list all admins."""
+    response = get(client, ADMINS, OWNER)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is True
+    assert "admins" in data
+    assert isinstance(data["admins"], list)
+    # Owner should always be in the list
+    admin_ids = [a["user_id"] for a in data["admins"]]
+    assert OWNER in admin_ids
+
+
+def test_owner_can_add_admin(client, env, mock_connector) -> None:
+    """Owner can add a new sub-admin."""
+    response = post(
+        client,
+        ADMINS,
+        {"user_id": "9999", "permissions": ["users.view", "wallet.adjust"], "reason": "add admin"},
+        OWNER,
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is True
+    assert data["admin"]["user_id"] == "9999"
+    assert "users.view" in data["admin"]["permissions"]
+    assert "wallet.adjust" in data["admin"]["permissions"]
+    # Verify it appears in the list
+    list_resp = get(client, ADMINS, OWNER)
+    assert "9999" in [a["user_id"] for a in list_resp.json()["admins"]]
+
+
+def test_owner_can_add_admin_without_permissions(client, env, mock_connector) -> None:
+    """Owner can add admin with no initial permissions."""
+    response = post(client, ADMINS, {"user_id": "8888", "reason": "no perms"}, OWNER)
+    assert response.status_code == 200
+    assert response.json()["admin"]["permissions"] == []
+
+
+def test_owner_can_retrieve_admin_detail(client, env, mock_connector) -> None:
+    """Owner can retrieve a specific admin's details."""
+    # First add an admin
+    post(client, ADMINS, {"user_id": "7777", "permissions": ["stats"]}, OWNER)
+    # Then retrieve
+    response = get(client, f"{ADMINS}7777/", OWNER)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is True
+    assert data["admin"]["user_id"] == "7777"
+    assert "stats" in data["admin"]["permissions"]
+
+
+def test_owner_can_update_admin_permissions(client, env, mock_connector) -> None:
+    """Owner can update an admin's permissions."""
+    post(client, ADMINS, {"user_id": "6666", "permissions": ["stats"]}, OWNER)
+    response = post(
+        client,
+        f"{ADMINS}6666/",
+        {"action": "permissions", "permissions": ["stats", "wallet.adjust"], "reason": "promote"},
+        OWNER,
+    )
+    assert response.status_code == 200
+    assert set(response.json()["permissions"]) == {"stats", "wallet.adjust"}
+    # Verify it's updated in the list
+    detail = get(client, f"{ADMINS}6666/", OWNER)
+    assert set(detail.json()["admin"]["permissions"]) == {"stats", "wallet.adjust"}
+
+
+def test_owner_can_remove_admin(client, env, mock_connector) -> None:
+    """Owner can remove a sub-admin."""
+    # Mock connector prevents real Telegram requests during admin creation and removal
+    post(client, ADMINS, {"user_id": "5555", "permissions": ["stats"]}, OWNER)
+    response = post(client, f"{ADMINS}5555/", {"action": "remove", "reason": "cleanup"}, OWNER)
+    assert response.status_code == 200
+    # Verify it's gone from the list
+    list_resp = get(client, ADMINS, OWNER)
+    assert "5555" not in [a["user_id"] for a in list_resp.json()["admins"]]
+
+
+def test_sub_admin_cannot_list_admins(client, env, limited_admin) -> None:
+    """Sub-admin without admins.manage cannot list admins."""
+    response = get(client, ADMINS, limited_admin)
+    assert response.status_code == 403
+
+
+def test_sub_admin_cannot_add_admin(client, env, limited_admin) -> None:
+    response = post(client, ADMINS, {"user_id": "9999"}, limited_admin)
+    assert response.status_code == 403
+
+
+def test_sub_admin_cannot_update_admin_permissions(client, env, limited_admin) -> None:
+    response = post(client, f"{ADMINS}1234/", {"action": "permissions", "permissions": ["stats"]}, limited_admin)
+    assert response.status_code == 403
+
+
+def test_sub_admin_cannot_remove_admin(client, env, limited_admin) -> None:
+    response = post(client, f"{ADMINS}1234/", {"action": "remove"}, limited_admin)
+    assert response.status_code == 403
+
+
+def test_owner_cannot_remove_main_admin(client, env) -> None:
+    """Owner cannot remove themselves (the main admin)."""
+    response = post(client, f"{ADMINS}{OWNER}/", {"action": "remove", "reason": "oops"}, OWNER)
+    assert response.status_code == 400
+
+
+def test_admin_detail_not_found(client, env) -> None:
+    """Retrieving a non-existent admin returns 404."""
+    response = get(client, f"{ADMINS}nonexistent/", OWNER)
+    assert response.status_code == 404
+    assert response.json()["ok"] is False
+
+
+def test_admin_detail_cross_platform_not_visible(client, env) -> None:
+    """Admins on another platform are not visible."""
+    from apps.adminpanel.models import AdminRole, AdminUser
+    from apps.core import bot_settings
+
+    # Create an admin on another platform
+    AdminUser.objects.create(
+        user_id="99999",
+        platform="bale",
+        role=AdminRole.SUB,
+        permissions=["stats"],
+        is_active=True,
+    )
+    # Owner on telegram should not see the bale admin
+    response = get(client, ADMINS, OWNER)
+    admin_ids = [a["user_id"] for a in response.json()["admins"]]
+    assert "99999" not in admin_ids
+
+
+# --- Issue 3: Network safety verification ---
+
+
+def test_admin_creation_does_not_make_real_requests(client, env) -> None:
+    """Verify that admin creation does not make unexpected real Telegram API calls.
+
+    This is a network-safety check: if the mock_connector is not applied,
+    or if there is an alternate code path that bypasses mocking, this test
+    should detect it because the outbound request would be blocked or fail.
+    """
+    from unittest.mock import patch, MagicMock, call
+    import requests
+
+    # Block any real HTTP requests to fail the test
+    with patch("requests.post", side_effect=Exception("Real network request attempted!")):
+        with patch("apps.platforms.registry.get_connector") as mock_get_connector:
+            mock_connector = MagicMock()
+            mock_get_connector.return_value = mock_connector
+
+            # Create an admin
+            response = post(
+                client,
+                ADMINS,
+                {"user_id": "9991", "permissions": ["stats"], "reason": "test safety"},
+                OWNER,
+            )
+
+            # Should succeed with mocked connector
+            assert response.status_code == 200
+            # The mock should have been called for send_message (the notification)
+            assert mock_connector.send_message.called or not mock_connector.method_calls

@@ -39,29 +39,51 @@ def recipients(platform: str = "") -> list[str]:
                 if value:
                     found.add(str(value))
 
-    try:
-        from apps.chat.models import ChatMessage
-
-        _collect(ChatMessage.objects.all(), "platform_user_id")
-    except Exception:  # pragma: no cover - table missing mid-migrate
-        logger.debug("Could not read chat recipients", exc_info=True)
-
-    for module, model in (
-        ("apps.files.models", "ProcessedFile"),
-        ("apps.wallet.models", "Wallet"),
-        ("apps.payments.models", "Payment"),
-        ("apps.subscriptions.models", "Subscription"),
-    ):
-        try:
-            import importlib
-
-            rows = getattr(importlib.import_module(module), model).objects.all()
-            _collect(rows, "user_id")
-        except Exception:  # pragma: no cover - table missing mid-migrate
-            logger.debug("Could not read %s recipients", model, exc_info=True)
-
     if platform:
-        return sorted(found)
+        # Platform-specific queries
+        try:
+            from apps.chat.models import ChatMessage
+
+            _collect(ChatMessage.objects.filter(platform=platform), "platform_user_id")
+        except Exception:  # pragma: no cover - table missing mid-migrate
+            logger.debug("Could not read chat recipients", exc_info=True)
+
+        for module, model in (
+            ("apps.files.models", "ProcessedFile"),
+            ("apps.wallet.models", "Wallet"),
+            ("apps.payments.models", "Payment"),
+            ("apps.subscriptions.models", "Subscription"),
+        ):
+            try:
+                import importlib
+
+                model_cls = getattr(importlib.import_module(module), model)
+                _collect(model_cls.objects.filter(platform=platform), "user_id")
+            except Exception:  # pragma: no cover - table missing mid-migrate
+                logger.debug("Could not read %s recipients", model, exc_info=True)
+    else:
+        # Cross-platform union (legacy behavior)
+        try:
+            from apps.chat.models import ChatMessage
+
+            _collect(ChatMessage.objects.all(), "platform_user_id")
+        except Exception:  # pragma: no cover - table missing mid-migrate
+            logger.debug("Could not read chat recipients", exc_info=True)
+
+        for module, model in (
+            ("apps.files.models", "ProcessedFile"),
+            ("apps.wallet.models", "Wallet"),
+            ("apps.payments.models", "Payment"),
+            ("apps.subscriptions.models", "Subscription"),
+        ):
+            try:
+                import importlib
+
+                rows = getattr(importlib.import_module(module), model).objects.all()
+                _collect(rows, "user_id")
+            except Exception:  # pragma: no cover - table missing mid-migrate
+                logger.debug("Could not read %s recipients", model, exc_info=True)
+
     return sorted(found)
 
 
@@ -95,7 +117,9 @@ def broadcast(
         logger.exception("Broadcast could not resolve the connector")
         return 0, 0
 
-    targets = [uid for uid in recipients() if str(uid) != str(admin_id)][:MAX_RECIPIENTS]
+    targets = [uid for uid in recipients(platform=platform) if str(uid) != str(admin_id)][
+        :MAX_RECIPIENTS
+    ]
     sent = failed = 0
     for uid in targets:
         try:

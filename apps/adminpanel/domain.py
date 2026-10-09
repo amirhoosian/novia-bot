@@ -474,6 +474,31 @@ class AdminService:
         return [_admin_row(admin, name) for admin in Records.list_admins(platform=name)]
 
     @staticmethod
+    def get_admin_detail(*, actor: Identity, user_id: str, platform: str | None = None) -> dict:
+        """Return the detail row for one admin.
+
+        Args:
+            actor: The acting identity — needs ``admins.manage`` (owner).
+            user_id: The admin to look up.
+            platform: Platform name; defaults to the actor's platform.
+
+        Returns:
+            The admin row (same shape as :meth:`list_admins` rows).
+
+        Raises:
+            AuthorizationError: When the actor is not the owner.
+            AdminError: When the admin does not exist.
+        """
+        AdminAuth.authorize(actor, "admins.manage")
+        from .services import AdminService as Records
+
+        name = platform or actor.platform
+        admin = Records.get(user_id, name)
+        if admin is None:
+            raise AdminError("مدیر پیدا نشد.")
+        return _admin_row(admin, name)
+
+    @staticmethod
     def add_admin(
         *,
         actor: Identity,

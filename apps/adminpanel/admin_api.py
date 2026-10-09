@@ -377,16 +377,18 @@ def webapp_admin_admins(request):
     return Response({"ok": True, "admin": row})
 
 
-@api_view(["POST"])
+@api_view(["GET", "POST"])
 @permission_classes([permissions.AllowAny])
 def webapp_admin_admin_detail(request, user_id: str):
-    """Remove an admin or replace their permissions (owner only).
+    """Retrieve, remove, or replace permissions of an admin (owner only).
 
-    Body: ``{"action": "remove"}`` or
-    ``{"action": "permissions", "permissions": [...], "reason": "..."}``.
+    ``GET`` answers the admin row; ``POST`` takes
+    ``{"action": "remove"}`` or ``{"action": "permissions", "permissions": [...], "reason": "..."}``.
+    Both the gate here and :class:`apps.adminpanel.domain.AdminService` check
+    ``admins.manage`` server-side, so bypassing the UI changes nothing.
 
     Returns:
-        ``200`` with the resulting row/list, ``400``/``403`` on rejection.
+        ``200`` with the admin row / permissions list, ``404``/``400``/``403`` on rejection.
     """
     identity, error = _identity(request)
     if error is not None:
@@ -394,6 +396,15 @@ def webapp_admin_admin_detail(request, user_id: str):
     denied = _admins_gate(identity)
     if denied is not None:
         return denied
+
+    if request.method == "GET":
+        try:
+            row = AdminService.get_admin_detail(actor=identity, user_id=user_id)
+        except AuthorizationError as exc:
+            return _forbidden(str(exc))
+        except AdminError as exc:
+            return Response({"ok": False, "error": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"ok": True, "admin": row})
 
     body = request.data or {}
     action = str(body.get("action") or "").strip()

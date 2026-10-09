@@ -30,9 +30,7 @@ logger = logging.getLogger(__name__)
 #: callback_data prefix used by the inline approval buttons.
 APPROVAL_PREFIX = "appr"
 
-
-class AdminError(Exception):
-    """Raised when an admin operation is not allowed or fails."""
+from .domain import AdminError
 
 
 def normalize_permissions(raw: Any) -> list[str]:
@@ -130,10 +128,10 @@ class AdminService:
 
     @staticmethod
     def list_admins(platform: str | None = None) -> list[AdminUser]:
-        """Return all admins (main first)."""
+        """Return all active admins (main first)."""
         platform = platform or default_platform()
         platform = platform or default_platform()
-        return list(AdminUser.objects.filter(platform=platform).order_by("role", "-created_at"))
+        return list(AdminUser.objects.filter(platform=platform, is_active=True).order_by("role", "-created_at"))
 
     @staticmethod
     def add_sub_admin(

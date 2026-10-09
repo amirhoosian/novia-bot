@@ -426,9 +426,14 @@ def menu_keyboard_for(user_id: str, platform: str) -> list[list[str]]:
         return [list(row) for row in MENU_KEYBOARD]
     rows = [list(row) for row in USER_MENU_KEYBOARD]
     if _is_admin(user_id, platform):
-        rows.insert(0, [ADMIN_TRIGGER_LABEL])
-        # Every authorized Admin gets the operational panel trigger too.
-        rows.insert(1, [ADMIN_PANEL_LABEL])
+        from apps.core.permissions import is_main_admin
+
+        if is_main_admin(user_id, platform):
+            rows.insert(0, [ADMIN_TRIGGER_LABEL])
+            rows.insert(1, [ADMIN_PANEL_LABEL])
+        else:
+            # Sub-admin: only the operational panel trigger at the top
+            rows.insert(0, [ADMIN_PANEL_LABEL])
     # Strict visibility: rows whose service is switched off never reach the
     # chat at all (the owner keeps everything so they can re-enable them).
     return prune_rows(rows, user_id=user_id, platform=platform)

@@ -615,3 +615,64 @@ def test_the_flag_off_disables_the_prompt_hook(env, outbox):
     assert response.status_code == 200
     assert panel._PENDING[prompt_key()] == panel.PROMPT_LOG_CHANNEL
     assert channel.settings()["channel_id"] == ""
+
+
+# --- Issue 2 regression: Telegram admin buttons do nothing ---
+
+
+def test_admin_add_callback_answers_with_prompt_message(env, outbox):
+    """
+    Issue 2 fix: When admin add button is pressed, the callback should be
+    answered with the prompt message (not an empty string that prevents
+    the message from being shown).
+    """
+    # Press the "add admin" button
+    update = callback_update(
+        user_id=int(OWNER),
+        chat_id="123",
+        message_id="999",
+        callback_id="cb_add",
+        data="apan:admins:add",
+    )
+    response = post_webhook(update)
+    assert response.status_code == 200
+
+    # Find the answer for this callback
+    add_answers = [ans for ans in outbox.answers if ans[0] == "cb_add"]
+    assert len(add_answers) > 0, "Callback should be answered"
+
+    callback_id, answer_text, is_alert = add_answers[-1]
+    # The critical assertion: the answer should contain the prompt text,
+    # not be empty. Empty answers prevent Telegram from showing the message.
+    assert answer_text == "شناسه عددی کاربر را بفرستید"
+    assert is_alert is False
+
+
+def test_admin_permission_toggle_callback_answers_with_success_message(env, outbox):
+    """
+    Issue 2 fix: When admin permission toggle is pressed, the callback
+    should be answered with the success message.
+    """
+    # First add an admin
+    AdminService.add_sub_admin(
+        user_id="2001", added_by=OWNER, permissions="stats", platform=PLATFORM
+    )
+
+    # Press the "toggle permission" button
+    update = callback_update(
+        user_id=int(OWNER),
+        chat_id="123",
+        message_id="999",
+        callback_id="cb_perm",
+        data="apan:admins:perm:2001:stats",
+    )
+    response = post_webhook(update)
+    assert response.status_code == 200
+
+    # Find the answer for this callback
+    perm_answers = [ans for ans in outbox.answers if ans[0] == "cb_perm"]
+    assert len(perm_answers) > 0, "Callback should be answered"
+
+    callback_id, answer_text, is_alert = perm_answers[-1]
+    assert "دسترسی" in answer_text  # Should contain success message with "dastorsi"
+    assert is_alert is False

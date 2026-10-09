@@ -436,6 +436,14 @@ class TestAdminCommands:
         handler, sent = make_handler()
         assert handler.handle_admin_menu_text("1", MAIN, "سلام") is False
 
+    def test_sub_admin_can_access_permitted_section(self) -> None:
+        """A sub-admin with a specific permission can access that section."""
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        handler, sent = make_handler()
+        result = handler.handle_admin_menu_text("1", SUB, "📊 آمار")
+        assert result is True
+        assert "آمار کلی" in sent[0]
+
     def test_menu_label_denied_for_sub_admin(self) -> None:
         AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
         handler, sent = make_handler()

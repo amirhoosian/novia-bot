@@ -446,7 +446,6 @@ def handle_callback(
     if identity is None:
         _answer(platform, callback_query_id, "⛔️ دسترسی مدیریتی ندارید.", alert=True)
         return
-    _answer(platform, callback_query_id, "")
 
     token = callback_data[len(PANEL_PREFIX) :] if callback_data.startswith(PANEL_PREFIX) else ""
 
@@ -463,12 +462,14 @@ def handle_callback(
         return
     if token == "home":
         _show(platform, chat_id, message_id, _home_screen(identity))
+        _answer(platform, callback_query_id, "")
         return
     if token == "stats":
         if not identity.can("statistics.view"):
             _answer(platform, callback_query_id, "⛔️ دسترسی آمار ندارید.", alert=True)
             return
         _show(platform, chat_id, message_id, _stats_screen(identity))
+        _answer(platform, callback_query_id, "")
         return
     if token == "users":
         if not identity.can("users.view"):
@@ -477,6 +478,7 @@ def handle_callback(
         _show(platform, chat_id, message_id, _users_screen(identity))
         _SEARCH.pop(f"{platform}:{user_id}", None)
         _arm_prompt(platform, user_id, SEARCH_PROMPT)
+        _answer(platform, callback_query_id, "")
         return
     if token.startswith("users:"):
         if not identity.can("users.view"):
@@ -484,12 +486,14 @@ def handle_callback(
             return
         _show_users_slice(platform, chat_id, message_id, identity, token.split(":", 1)[1])
         _arm_prompt(platform, user_id, SEARCH_PROMPT)
+        _answer(platform, callback_query_id, "")
         return
     if token == "money":
         if not identity.can("wallet.view"):
             _answer(platform, callback_query_id, "⛔️ دسترسی مالی ندارید.", alert=True)
             return
         _show(platform, chat_id, message_id, _money_screen(identity))
+        _answer(platform, callback_query_id, "")
         return
     if token == "broadcast":
         if not identity.can("broadcast.send"):
@@ -497,6 +501,7 @@ def handle_callback(
             return
         _show(platform, chat_id, message_id, _broadcast_screen(identity))
         _arm_prompt(platform, user_id, "broadcast")
+        _answer(platform, callback_query_id, "")
         return
     if token == "admins" or token.startswith("admins:"):
         if not identity.can("admins.manage"):
@@ -510,6 +515,7 @@ def handle_callback(
         rest = token[len("admins") :].lstrip(":")
         if not rest:
             _show(platform, chat_id, message_id, _admins_screen(identity))
+            _answer(platform, callback_query_id, "")
             return
         _handle_admin_action(platform, chat_id, message_id, identity, rest, callback_query_id)
         return

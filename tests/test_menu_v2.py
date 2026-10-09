@@ -82,14 +82,14 @@ class TestKeyboardRows:
         assert rows[1] == [kb.ADMIN_PANEL_LABEL]
         assert rows[2:] == USER_ROWS
 
-    def test_a_sub_admin_gets_the_trigger_row_too(self, main_admin) -> None:
+    def test_a_sub_admin_gets_only_the_operational_panel_trigger(self, main_admin) -> None:
         from apps.adminpanel.models import AdminUser
 
         AdminUser.objects.create(user_id=SUB_ADMIN_ID, platform="telegram")
         rows = kb.menu_keyboard_for(SUB_ADMIN_ID, "telegram")
-        assert rows[0] == [kb.ADMIN_TRIGGER_LABEL]
-        assert rows[1] == [kb.ADMIN_PANEL_LABEL]
-        assert rows[2:] == USER_ROWS
+        # Sub-admin gets operational panel trigger, NOT the superadmin trigger
+        assert rows[0] == [kb.ADMIN_PANEL_LABEL]
+        assert rows[1:] == USER_ROWS
 
     def test_menu_v2_off_restores_the_legacy_keyboard(self, main_admin, monkeypatch) -> None:
         monkeypatch.setitem(kb.FEATURE_FLAGS, "MENU_V2", False)
