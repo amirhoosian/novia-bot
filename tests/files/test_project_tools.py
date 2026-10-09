@@ -137,6 +137,44 @@ class TestProjectTools:
         with pytest.raises(FileToolError):
             unzip_archive(b"not a zip at all", "fake.zip")
 
+    def test_unzip_single_file_never_returns_zip(self) -> None:
+        """UNZIP of a single-file archive must return the actual file, not a ZIP."""
+        packed = zip_files([("photo.jpg", b"\xff\xd8\xffJPEGDATA")], "archive.zip")
+        result = unzip_archive(packed.data or b"", "archive.zip")
+        # The result data must NOT be a ZIP archive
+        assert result.data is not None
+        assert not result.data.startswith(b"PK\x03\x04"), "UNZIP must not return a ZIP"
+        assert result.filename == "photo.jpg"
+        assert result.data == b"\xff\xd8\xffJPEGDATA"
+        assert result.mime_type != "application/zip"
+
+    def test_unzip_multiple_files_never_returns_zip(self) -> None:
+        """UNZIP of a multi-file archive must expose files, not a ZIP."""
+        packed = zip_files(
+            [("a.jpg", b"\xff\xd8\xffA"), ("b.pdf", b"%PDF-B"), ("c.txt", b"hello")],
+            "archive.zip",
+        )
+        result = unzip_archive(packed.data or b"", "archive.zip")
+        # No binary payload — files are exposed via stats, not re-zipped
+        assert result.data is None
+        assert result.mime_type != "application/zip"
+        files = result.stats.get("files", [])
+        assert len(files) == 3
+        names = sorted(name for name, _ in files)
+        assert names == ["a.jpg", "b.pdf", "c.txt"]
+
+    def test_unzip_many_files_never_returns_zip(self) -> None:
+        """UNZIP of an archive with >10 files must not create a ZIP fallback."""
+        entries = [(f"file_{i:02d}.txt", f"content-{i}".encode()) for i in range(15)]
+        packed = zip_files(entries, "many.zip")
+        result = unzip_archive(packed.data or b"", "many.zip")
+        # No binary payload — no ZIP was created
+        assert result.data is None
+        assert result.mime_type != "application/zip"
+        # All 15 files still exposed for delivery
+        files = result.stats.get("files", [])
+        assert len(files) == 15
+
     def test_batch_rename_applies_the_template(self) -> None:
         result = batch_rename([("عکس اول.jpg", b"a"), ("عکس دوم.jpg", b"b")], "{n}_{stem}")
         with zipfile.ZipFile(io.BytesIO(result.data or b"")) as archive:

@@ -1,0 +1,642 @@
+"""The Admin panel available to every authorized Admin (not just the Owner).
+
+This is the operational half of the admin system: user search, user
+management, wallet adjustments, bans, special status, statistics and
+broadcast. It is driven entirely by shared services in
+:mod:`apps.adminpanel.auth` and :mod:`apps.adminpanel.domain`, so the same
+operation performed from the WebApp executes identical logic and writes
+identical audit rows.
+
+Navigation edits the message in place and every screen ends with a back
+row. Admin management is absent here — it lives in the owner-only
+``adm:`` panel.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from apps.bridge.callbacks import register_callback
+
+from .auth import AdminAuth, AuthorizationError, Identity
+from .domain import AdminError, AdminService
+
+logger = logging.getLogger(__name__)
+
+PANEL_PREFIX = "apan:"
+
+#: Screens per row: (label, token).
+MENU_ITEMS: tuple[tuple[str, str], ...] = (
+    ("📊 آمار", "stats"),
+    ("👥 کاربران", "users"),
+    ("💰 مالی", "money"),
+    ("📢 پیام همگانی", "broadcast"),
+)
+
+_BACK_LABEL = "◀️ بازگشت"
+_CLOSE_LABEL = "❌ بستن"
+_HOME = f"{PANEL_PREFIX}home"
+_BACK = f"{PANEL_PREFIX}home"
+
+#: Pending text prompts: ``platform:user`` → action token.
+_PROMPTS: dict[str, str] = {}
+
+#: How many users one search page shows.
+USERS_PER_PAGE = 8
+
+#: Pagination cursors: ``platform:user`` → the query it is paging through.
+_SEARCH: dict[str, str] = {}
+
+
+# --- rendering --------------------------------------------------------------
+
+
+def _rows(*items: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
+    """Build button rows and always append the back row."""
+    out = [list(row) for row in items if row]
+    out.append([(_BACK_LABEL, _BACK)])
+    return out
+
+
+def _home_screen(identity: Identity) -> dict:
+    """The admin home screen: the sections this Admin may open."""
+    rows = [_row for _row, _label in MENU_ITEMS if _allowed(identity, _row)]
+    rows.append([(_CLOSE_LABEL, f"{PANEL_PREFIX}close")])
+    return {
+        "text": (
+            "⚙️ <b>پنل مدیریت</b>\n"
+            "━━━━━━━━━━━━━━━━━\n"
+            f"نقش شما: <b>{_role_label(identity)}</b>\n\n"
+            "یکی از بخش‌ها را انتخاب کنید:"
+        ),
+        "markup": _markup(rows),
+    }
+
+
+def _allowed(identity: Identity, token: str) -> bool:
+    """Whether this Admin may open ``token``."""
+    return {
+        "stats": "statistics.view",
+        "users": "users.view",
+        "money": "wallet.view",
+        "broadcast": "broadcast.send",
+    }.get(token, "") and identity.can(
+        {
+            "stats": "statistics.view",
+            "users": "users.view",
+            "money": "wallet.view",
+            "broadcast": "broadcast.send",
+        }[token]
+    )
+
+
+def _role_label(identity: Identity) -> str:
+    """Persian label of the identity's role."""
+    return {
+        "owner": "مدیر اصلی",
+        "admin": "ادمین",
+        "premium": "کاربر ویژه",
+        "free": "کاربر",
+    }.get(identity.role, identity.role)
+
+
+def _markup(rows: list[list[tuple[str, str]]]) -> dict:
+    """Serialize button rows into a platform inline markup."""
+    from apps.platforms.bale import build_inline_markup
+
+    return build_inline_markup(rows)
+
+
+def _stats_screen(identity: Identity) -> dict:
+    """The statistics section."""
+    s = AdminService.stats(platform=identity.platform)
+    tools = AdminService.top_tools(platform=identity.platform, limit=5)
+    tool_lines = "\n".join(f"• {a} — {n:,}" for a, n in tools) or "—"
+    return {
+        "text": (
+            "📊 <b>آمار سیستم</b>\n"
+            "━━━━━━━━━━━━━━━━━\n"
+            f"👥 کل کاربران: {s.total_users:,}\n"
+            f"🟢 فعال (۲۴ ساعت): {s.active_24h:,}\n"
+            f"🆕 جدید این هفته: {s.new_week:,}\n"
+            f"⭐ اشتراک‌دار: {s.premium:,}\n"
+            f"🚫 مسدود: {s.banned:,}\n\n"
+            f"💰 موجودی کل: {s.balance_total:,} ریال\n"
+            f"🧾 تراکنش‌ها: {s.tx_total:,}\n"
+            f"✅ پرداخت‌های تاییدشده: {s.payments_approved:,}\n"
+            f"💵 درآمد: {s.revenue:,} ریال\n"
+            f"🧰 فایل‌های پردازش‌شده: {s.files_total:,}\n\n"
+            f"🔝 پرمصرف‌ترین ابزارها:\n{tool_lines}"
+        ),
+        "markup": _markup(_rows([(_BACK_LABEL, _BACK)])),
+    }
+
+
+def _users_screen(identity: Identity, page: int = 0) -> dict:
+    """The user-management section: search prompt plus recent users."""
+    from apps.users.models import UserProfile
+
+    rows_count = UserProfile.objects.filter(platform=identity.platform).count()
+    return {
+        "text": (
+            "👥 <b>مدیریت کاربران</b>\n"
+            "━━━━━━━━━━━━━━━━━\n"
+            f"کل کاربران ثبت‌شده: {rows_count:,}\n\n"
+            "برای جستجو، شناسه عددی، @یوزرنیم یا نام کاربر را بفرستید.\n"
+            "یا از دکمه‌های زیر استفاده کنید:"
+        ),
+        "markup": _markup(
+            _rows(
+                [("🆕 آخرین کاربران", f"{PANEL_PREFIX}users:recent")],
+                [("⭐ اشتراک‌داران", f"{PANEL_PREFIX}users:premium")],
+                [("🚫 مسدودان", f"{PANEL_PREFIX}users:banned")],
+            )
+        ),
+    }
+
+
+def _user_list_screen(identity: Identity, title: str, users: list[dict]) -> dict:
+    """Render a page of users as buttons."""
+    if not users:
+        return {
+            "text": f"<b>{title}</b>\n\nنتیجه‌ای پیدا نشد.",
+            "markup": _markup(_rows([(_BACK_LABEL, _BACK)])),
+        }
+    rows = [[(f"👤 {u['name'] or u['user_id']}", f"{PANEL_PREFIX}u:{u['user_id']}")] for u in users]
+    return {
+        "text": f"<b>{title}</b> — {len(users)} کاربر",
+        "markup": _markup(_rows(rows)),
+    }
+
+
+def _user_screen(identity: Identity, user_id: str) -> dict:
+    """The full management view of one user."""
+    try:
+        snap = AdminService.snapshot(user_id=user_id, platform=identity.platform)
+    except AdminError as exc:
+        return {"text": f"❌ {exc}", "markup": _markup(_rows([(_BACK_LABEL, _BACK)]))}
+
+    ban_label = "✅ آزادسازی" if snap.is_banned else "🚫 مسدودسازی"
+    special_label = "➖ حذف ویژه" if snap.role == "premium" else "⭐ اعطای ویژه"
+    rows: list[list[tuple[str, str]]] = [
+        [("✉️ ارسال پیام", f"{PANEL_PREFIX}u:{snap.user_id}:msg")],
+        [("💰 تغییر موجودی", f"{PANEL_PREFIX}u:{snap.user_id}:bal")],
+        [(ban_label, f"{PANEL_PREFIX}u:{snap.user_id}:ban")],
+        [(special_label, f"{PANEL_PREFIX}u:{snap.user_id}:spec")],
+    ]
+    return {
+        "text": (
+            "👤 <b>اطلاعات کاربر</b>\n"
+            "━━━━━━━━━━━━━━━━━\n"
+            f"🆔 <code>{snap.user_id}</code>\n"
+            f"👤 نام: {snap.name or '—'}\n"
+            f"🔗 یوزرنیم: @{snap.username or '—'}\n"
+            f"🎖 نقش: {snap.role}\n"
+            f"🚫 وضعیت: {'مسدود' if snap.is_banned else 'فعال'}\n\n"
+            f"📅 عضویت: {(snap.first_seen_at or '—')[:10]}\n"
+            f"🕐 آخرین فعالیت: {(snap.last_seen_at or '—')[:10]}\n"
+            f"💎 اشتراک: {snap.subscription or 'ندارد'}\n\n"
+            f"💰 موجودی: {snap.balance:,} ریال\n"
+            f"💵 مجموع پرداخت: {snap.total_paid:,} ریال\n"
+            f"🧾 تراکنش‌ها: {snap.tx_count:,}\n"
+            f"🛒 خریدها: {snap.purchase_count:,}\n"
+            f"🧰 فایل‌ها: {snap.file_count:,}"
+        ),
+        "markup": _markup(_rows(rows)),
+    }
+
+
+def _money_screen(identity: Identity) -> dict:
+    """The finance section entry point."""
+    s = AdminService.stats(platform=identity.platform)
+    can_adjust = identity.can("wallet.adjust")
+    text = (
+        "💰 <b>بخش مالی</b>\n"
+        "━━━━━━━━━━━━━━━━━\n"
+        f"موجودی کل کاربران: {s.balance_total:,} ریال\n"
+        f"درآمد تاییدشده: {s.revenue:,} ریال\n"
+        f"پرداخت‌های تاییدشده: {s.payments_approved:,}\n"
+        f"تراکنش‌ها: {s.tx_total:,}\n\n"
+    )
+    if can_adjust:
+        text += (
+            "برای تغییر موجودی یک کاربر، ابتدا از بخش «👥 کاربران» "
+            "کاربر را پیدا کنید سپس «💰 تغییر موجودی» را بزنید."
+        )
+    else:
+        text += "شما دسترسی تغییر موجودی ندارید؛ فقط مشاهده."
+    return {"text": text, "markup": _markup(_rows())}
+
+
+def _broadcast_screen(identity: Identity) -> dict:
+    """The broadcast section entry point."""
+    from apps.users.models import UserProfile
+
+    count = UserProfile.objects.filter(platform=identity.platform).count()
+    return {
+        "text": (
+            "📢 <b>پیام همگانی</b>\n"
+            "━━━━━━━━━━━━━━━━━\n"
+            f"گیرندگان تخمینی: {count:,} کاربر\n\n"
+            "متن پیام را در پیام بعدی بفرستید.\n"
+            "⚠️ این عملیات بازگشت‌پذیر نیست — با احتیاط ادامه دهید."
+        ),
+        "markup": _markup(_rows([("❌ انصراف", _BACK)])),
+    }
+
+
+# --- prompts ----------------------------------------------------------------
+
+
+def _arm_prompt(platform: str, user_id: str, token: str) -> None:
+    """Remember that the next message from this Admin is a target."""
+    _PROMPTS[f"{platform}:{user_id}"] = token
+
+
+def _take_prompt(platform: str, user_id: str) -> str | None:
+    """Return and forget the armed prompt token."""
+    return _PROMPTS.pop(f"{platform}:{user_id}", None)
+
+
+def has_prompt(platform: str, user_id: str) -> bool:
+    """Whether this Admin has an armed text prompt."""
+    return f"{platform}:{user_id}" in _PROMPTS
+
+
+def clear_all() -> None:
+    """Forget every armed prompt (used by tests)."""
+    _PROMPTS.clear()
+    _SEARCH.clear()
+
+
+# --- entry point ------------------------------------------------------------
+
+
+def open_panel(*, platform: str, chat_id: str, user_id: str, message_id: str = "") -> None:
+    """Render the Admin home screen for an authorized Admin.
+
+    Args:
+        platform: Platform name.
+        chat_id: Chat to answer in.
+        user_id: Caller id.
+        message_id: Message to edit in place, when known.
+    """
+    identity = _identity(platform, user_id)
+    if identity is None:
+        _toast(platform, chat_id, "⛔️ دسترسی مدیریتی ندارید.")
+        return
+    _show(platform, chat_id, message_id, _home_screen(identity))
+
+
+def handle_callback(
+    *,
+    platform: str,
+    callback_data: str,
+    callback_query_id: str,
+    user_id: str,
+    chat_id: str,
+    message_id: str = "",
+) -> None:
+    """Route one ``apan:`` press.
+
+    Args:
+        platform: Platform the press arrived on.
+        callback_data: ``apan:<token>``.
+        callback_query_id: Press id used to clear the spinner.
+        user_id: Presser id.
+        chat_id: Chat the pressed message belongs to.
+        message_id: Message to edit in place.
+    """
+    identity = _identity(platform, user_id)
+    if identity is None:
+        _answer(platform, callback_query_id, "⛔️ دسترسی مدیریتی ندارید.", alert=True)
+        return
+    _answer(platform, callback_query_id, "")
+
+    token = callback_data[len(PANEL_PREFIX) :] if callback_data.startswith(PANEL_PREFIX) else ""
+
+    if token == "close":
+        from apps.bridge.uistate import close_panel
+
+        close_panel(platform, chat_id, message_id, user_id=user_id)
+        return
+    if token == "home":
+        _show(platform, chat_id, message_id, _home_screen(identity))
+        return
+    if token == "stats":
+        if not identity.can("statistics.view"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی آمار ندارید.", alert=True)
+            return
+        _show(platform, chat_id, message_id, _stats_screen(identity))
+        return
+    if token == "users":
+        if not identity.can("users.view"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی کاربران ندارید.", alert=True)
+            return
+        _show(platform, chat_id, message_id, _users_screen(identity))
+        _SEARCH.pop(f"{platform}:{user_id}", None)
+        return
+    if token.startswith("users:"):
+        if not identity.can("users.view"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی کاربران ندارید.", alert=True)
+            return
+        _show_users_slice(platform, chat_id, message_id, identity, token.split(":", 1)[1])
+        return
+    if token == "money":
+        _show(platform, chat_id, message_id, _money_screen(identity))
+        return
+    if token == "broadcast":
+        if not identity.can("broadcast.send"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی پیام همگانی ندارید.", alert=True)
+            return
+        _show(platform, chat_id, message_id, _broadcast_screen(identity))
+        _arm_prompt(platform, user_id, "broadcast")
+        return
+    if token.startswith("u:"):
+        _handle_user_action(platform, chat_id, message_id, identity, token[2:], callback_query_id)
+        return
+    _answer(platform, callback_query_id, "بخش نامعتبر است.", alert=True)
+
+
+def handle_text(handler, chat_id: str, user_id: str, text: str) -> bool:
+    """Handle the next text message when a prompt is armed.
+
+    Args:
+        handler: Command handler used to reply.
+        chat_id: Chat id.
+        user_id: Caller id.
+        text: The message text.
+
+    Returns:
+        ``True`` when the message consumed an armed prompt.
+    """
+    token = _take_prompt(handler.platform_name, user_id)
+    if token is None:
+        return False
+    identity = _identity(handler.platform_name, user_id)
+    if identity is None:
+        handler.send_message(chat_id, "⛔️ دسترسی مدیریتی ندارید.")
+        return True
+
+    body = (text or "").strip()
+    if not body:
+        handler.send_message(chat_id, "❌ متن خالی است.")
+        return True
+
+    if token == "broadcast":
+        _run_broadcast(handler, identity, chat_id, body)
+        return True
+    if token.startswith("search"):
+        _show_users_slice(handler.platform_name, chat_id, "", identity, body, as_message=True)
+        return True
+    if token.startswith("bal:"):
+        _apply_balance(handler, identity, chat_id, token[4:], body)
+        return True
+    if token.startswith("msg:"):
+        _send_user_message(handler, identity, chat_id, token[4:], body)
+        return True
+    if token.startswith("reason:"):
+        _finish_reasoned_action(handler, identity, chat_id, token[7:], body)
+        return True
+    handler.send_message(chat_id, "❌ عملیات نامعتبر است.")
+    return True
+
+
+# --- handlers ---------------------------------------------------------------
+
+
+def _show_users_slice(
+    platform: str,
+    chat_id: str,
+    message_id: str,
+    identity: Identity,
+    query: str,
+    *,
+    as_message: bool = False,
+) -> None:
+    """Render a user list for ``query`` (or a canned slice)."""
+    titles = {"recent": "🆕 آخرین کاربران", "premium": "⭐ اشتراک‌داران", "banned": "🚫 مسدودان"}
+    if query in titles:
+        users = _canned_users(identity, query)
+        screen = _user_list_screen(identity, titles[query], users)
+    else:
+        users = AdminService.search_users(query=query, platform=identity.platform)
+        screen = _user_list_screen(identity, f"🔍 نتایج «{query}»", users)
+    if as_message:
+        _send(platform, chat_id, screen)
+    else:
+        _show(platform, chat_id, message_id, screen)
+
+
+def _canned_users(identity: Identity, kind: str) -> list[dict]:
+    """Return a canned user slice (recent / premium / banned)."""
+    from apps.users.models import UserProfile
+
+    qs = UserProfile.objects.filter(platform=identity.platform).order_by("-last_seen_at")
+    if kind == "premium":
+        from apps.subscriptions.models import Subscription
+
+        now_ids = list(
+            Subscription.objects.filter(
+                platform=identity.platform, is_active=True, expires_at__gt=identity.now()
+            ).values_list("user_id", flat=True)[:20]
+        )
+        qs = qs.filter(user_id__in=now_ids)
+    elif kind == "banned":
+        qs = qs.filter(is_banned=True)
+    return [
+        {
+            "user_id": r.user_id,
+            "name": r.display_name,
+            "username": r.username or "",
+            "role": AdminAuth.resolve(user_id=r.user_id, platform=identity.platform).role,
+            "is_banned": bool(r.is_banned),
+        }
+        for r in qs[:USERS_PER_PAGE]
+    ]
+
+
+def _handle_user_action(
+    platform: str,
+    chat_id: str,
+    message_id: str,
+    identity: Identity,
+    target: str,
+    callback_query_id: str,
+) -> None:
+    """Route ``u:<user_id>[:<action>]`` presses."""
+    parts = target.split(":", 1)
+    uid = parts[0]
+    action = parts[1] if len(parts) > 1 else ""
+
+    if not action:
+        _show(platform, chat_id, message_id, _user_screen(identity, uid))
+        return
+    if action == "msg":
+        if not identity.can("users.message"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی پیام ندارید.", alert=True)
+            return
+        _arm_prompt(platform, identity.user_id, f"msg:{uid}")
+        _answer(platform, callback_query_id, "متن پیام را بفرستید")
+        return
+    if action == "bal":
+        if not identity.can("wallet.adjust"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی تغییر موجودی ندارید.", alert=True)
+            return
+        _arm_prompt(platform, identity.user_id, f"bal:{uid}")
+        _answer(platform, callback_query_id, "مبلغ را بفرستید (مثلاً 50000 یا -50000)")
+        return
+    if action == "ban":
+        if not identity.can("users.manage"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی مدیریت کاربران ندارید.", alert=True)
+            return
+        _arm_prompt(platform, identity.user_id, f"reason:ban:{uid}")
+        _answer(platform, callback_query_id, "دلیل مسدودسازی را بفرستید")
+        return
+    if action == "spec":
+        if not identity.can("users.manage"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی مدیریت کاربران ندارید.", alert=True)
+            return
+        _arm_prompt(platform, identity.user_id, f"reason:spec:{uid}")
+        _answer(platform, callback_query_id, "دلیل تغییر وضعیت ویژه را بفرستید")
+        return
+    _answer(platform, callback_query_id, "عملیات نامعتبر است.", alert=True)
+
+
+def _finish_reasoned_action(
+    handler, identity: Identity, chat_id: str, target: str, reason: str
+) -> None:
+    """Run a ban/special mutation after the reason prompt."""
+    action, _, uid = target.partition(":")
+    try:
+        if action == "ban":
+            from apps.users.models import UserProfile
+
+            banned = (
+                UserProfile.objects.filter(platform=identity.platform, user_id=uid)
+                .values_list("is_banned", flat=True)
+                .first()
+            )
+            AdminService.set_ban(
+                actor=identity, user_id=uid, banned=not bool(banned), reason=reason
+            )
+            handler.send_message(chat_id, "✅ وضعیت کاربر به‌روزرسانی شد.")
+        elif action == "spec":
+            role = AdminAuth.resolve(user_id=uid, platform=identity.platform).role
+            AdminService.set_special(
+                actor=identity, user_id=uid, special=(role != "premium"), reason=reason
+            )
+            handler.send_message(chat_id, "✅ وضعیت ویژه کاربر به‌روزرسانی شد.")
+        else:
+            handler.send_message(chat_id, "❌ عملیات نامعتبر است.")
+    except (AdminError, AuthorizationError) as exc:
+        handler.send_message(chat_id, f"❌ {exc}")
+
+
+def _apply_balance(handler, identity: Identity, chat_id: str, uid: str, body: str) -> None:
+    """Apply a balance adjustment from the prompt."""
+    try:
+        amount = int(body.replace(",", "").strip())
+    except ValueError:
+        handler.send_message(chat_id, "❌ مبلغ باید عدد باشد (مثلاً 50000 یا -50000).")
+        return
+    _arm_prompt(handler.platform_name, identity.user_id, f"reason:bal:{uid}:{amount}")
+    handler.send_message(chat_id, "دلیل این تغییر را بفرستید (اجباری):")
+
+
+def _send_user_message(handler, identity: Identity, chat_id: str, uid: str, body: str) -> None:
+    """Send one message to a user."""
+    from apps.platforms.registry import get_connector
+
+    try:
+        get_connector(identity.platform).send_message(str(uid), body)
+        handler.send_message(chat_id, "✅ پیام ارسال شد.")
+    except Exception:
+        logger.exception("Admin message to %s failed", uid)
+        handler.send_message(chat_id, "⚠️ ارسال پیام ممکن نشد.")
+
+
+def _run_broadcast(handler, identity: Identity, chat_id: str, body: str) -> None:
+    """Run a broadcast through the existing shared service."""
+    from apps.adminpanel.broadcast import broadcast
+
+    sent, failed = broadcast(platform=identity.platform, text=body, admin_id=identity.user_id)
+    handler.send_message(
+        chat_id,
+        f"📢 پیام همگانی ارسال شد.\nموفق: {sent}\nناموفق: {failed}",
+    )
+
+
+# --- plumbing ---------------------------------------------------------------
+
+
+def _identity(platform: str, user_id: str) -> Identity | None:
+    """Resolve the identity, or ``None`` when the caller is not staff."""
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=platform)
+    return identity if identity.is_staff else None
+
+
+def _connector(platform: str):
+    """Return the platform connector."""
+    from apps.platforms.registry import get_connector
+
+    return get_connector(platform)
+
+
+def _send(platform: str, chat_id: str, screen: dict) -> None:
+    """Send a screen as a new message."""
+    try:
+        _connector(platform).send_inline_keyboard(
+            str(chat_id), screen["text"], screen["markup"].get("inline_keyboard", [])
+        )
+    except Exception:  # pragma: no cover - transport failure is cosmetic
+        logger.exception("Could not send admin screen")
+
+
+def _show(platform: str, chat_id: str, message_id: str, screen: dict) -> None:
+    """Show a screen, editing in place when possible."""
+    if message_id and str(message_id).isdigit():
+        try:
+            _connector(platform).edit_message_text(
+                str(chat_id), int(message_id), screen["text"], screen["markup"]
+            )
+            return
+        except Exception:
+            logger.debug("Edit failed; sending a new message")
+    _send(platform, chat_id, screen)
+
+
+def _answer(platform: str, callback_query_id: str, text: str, *, alert: bool = False) -> None:
+    """Acknowledge a press (best effort)."""
+    if not callback_query_id:
+        return
+    try:
+        _connector(platform).answer_callback_query(callback_query_id, text, show_alert=alert)
+    except Exception:  # pragma: no cover - toast is cosmetic
+        logger.debug("Could not answer callback")
+
+
+def _toast(platform: str, chat_id: str, text: str) -> None:
+    """Send a plain message."""
+    try:
+        _connector(platform).send_message(str(chat_id), text)
+    except Exception:  # pragma: no cover
+        logger.debug("Could not send toast")
+
+
+def register() -> None:
+    """Bind the ``apan:`` prefix to :func:`handle_callback` (idempotent)."""
+    register_callback(PANEL_PREFIX, handle_callback)
+
+
+register()
+
+
+__all__ = [
+    "PANEL_PREFIX",
+    "clear_all",
+    "handle_callback",
+    "handle_text",
+    "has_prompt",
+    "open_panel",
+]

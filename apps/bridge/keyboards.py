@@ -120,6 +120,8 @@ PREVIOUS_MENU_V2_LABELS: tuple[str, ...] = (
 
 #: Extra row prepended for admins only — the glass admin-panel trigger.
 ADMIN_TRIGGER_LABEL = "⚙️ پنل مدیریت ارشد"
+#: Trigger for the operational Admin panel (available to every Admin).
+ADMIN_PANEL_LABEL = "🛠 پنل مدیریت"
 
 #: Tier-1 category buttons of the combined tools flow.
 AI_CATEGORY_LABEL = "🤖 ابزارها و دستیار هوش مصنوعی"
@@ -425,6 +427,8 @@ def menu_keyboard_for(user_id: str, platform: str) -> list[list[str]]:
     rows = [list(row) for row in USER_MENU_KEYBOARD]
     if _is_admin(user_id, platform):
         rows.insert(0, [ADMIN_TRIGGER_LABEL])
+        # Every authorized Admin gets the operational panel trigger too.
+        rows.insert(1, [ADMIN_PANEL_LABEL])
     # Strict visibility: rows whose service is switched off never reach the
     # chat at all (the owner keeps everything so they can re-enable them).
     return prune_rows(rows, user_id=user_id, platform=platform)
@@ -499,6 +503,7 @@ def menu_labels() -> list[str]:
     """
     labels = [label for row in USER_MENU_KEYBOARD for label in row]
     labels.append(ADMIN_TRIGGER_LABEL)
+    labels.append(ADMIN_PANEL_LABEL)
     # The history entry lives on the account card, not the reply keyboard, but
     # it must still be recognised as navigation (never mistaken for a ticket).
     # Imported lazily: ``history`` builds keyboards of its own, so a top-level

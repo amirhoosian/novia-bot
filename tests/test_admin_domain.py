@@ -1,0 +1,233 @@
+"""Shared Admin domain services: user search, mutations, audit, wallet.
+
+These tests prove that the administrative operations are authorized, audited
+and go through the real wallet layer — regardless of which interface called
+them.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from apps.adminpanel.auth import AdminAuth, AuthorizationError
+from apps.adminpanel.domain import AdminError, AdminService
+from apps.users.models import UserProfile
+from apps.wallet.services import WalletService
+
+pytestmark = pytest.mark.django_db
+
+OWNER = "1008962574"
+SUB_ADMIN = "555001"
+TARGET = "4242"
+PLATFORM = "telegram"
+
+
+@pytest.fixture
+def owner_identity():
+    """The resolved owner identity."""
+    return AdminAuth.resolve(user_id=OWNER, platform=PLATFORM)
+
+
+@pytest.fixture
+def admin_identity():
+    """A sub-admin with users + wallet permissions."""
+    from apps.adminpanel.models import AdminRole, AdminUser
+
+    AdminUser.objects.create(
+        user_id=SUB_ADMIN,
+        platform=PLATFORM,
+        role=AdminRole.SUB,
+        permissions=["users", "wallet"],
+        is_active=True,
+    )
+    return AdminAuth.resolve(user_id=SUB_ADMIN, platform=PLATFORM)
+
+
+@pytest.fixture
+def target_user():
+    """A registered target user."""
+    return UserProfile.objects.create(
+        platform=PLATFORM,
+        user_id=TARGET,
+        username="ali",
+        first_name="Ali",
+        last_name="Rezaei",
+        role="free",
+    )
+
+
+@pytest.fixture
+def free_plan():
+    """The seeded free plan (``grant_free`` needs it)."""
+    from apps.subscriptions.models import Plan
+
+    plan, _ = Plan.objects.get_or_create(
+        code="free",
+        defaults={"title": "رایگان", "price": 0, "duration_days": 30, "is_default": True},
+    )
+    return plan
+
+
+# --- search -----------------------------------------------------------------
+
+
+def test_search_by_numeric_id(target_user) -> None:
+    rows = AdminService.search_users(query=TARGET, platform=PLATFORM)
+    assert [r["user_id"] for r in rows] == [TARGET]
+
+
+def test_search_by_at_username(target_user) -> None:
+    rows = AdminService.search_users(query="@ali", platform=PLATFORM)
+    assert [r["user_id"] for r in rows] == [TARGET]
+
+
+def test_search_by_username_without_at(target_user) -> None:
+    rows = AdminService.search_users(query="ali", platform=PLATFORM)
+    assert [r["user_id"] for r in rows] == [TARGET]
+
+
+def test_search_by_name(target_user) -> None:
+    rows = AdminService.search_users(query="Rezaei", platform=PLATFORM)
+    assert [r["user_id"] for r in rows] == [TARGET]
+
+
+def test_search_empty_query_returns_nothing(target_user) -> None:
+    assert AdminService.search_users(query="", platform=PLATFORM) == []
+
+
+def test_search_no_match_returns_empty(target_user) -> None:
+    assert AdminService.search_users(query="nobody", platform=PLATFORM) == []
+
+
+def test_search_finds_wallet_only_user() -> None:
+    """A user with a wallet but no profile is still found by numeric id."""
+    WalletService.get_wallet(user_id="314159", platform=PLATFORM)
+    rows = AdminService.search_users(query="314159", platform=PLATFORM)
+    assert [r["user_id"] for r in rows] == ["314159"]
+
+
+# --- profile ----------------------------------------------------------------
+
+
+def test_snapshot_reports_real_figures(target_user) -> None:
+    from apps.payments.models import PaymentRequest, PaymentRequestStatus
+    from apps.subscriptions.models import Plan
+
+    plan = Plan.objects.create(code="pro", title="حرفه‌ای", price=50000, duration_days=30)
+    PaymentRequest.objects.create(
+        user_id=TARGET,
+        platform=PLATFORM,
+        plan=plan,
+        amount=50000,
+        status=PaymentRequestStatus.APPROVED,
+    )
+    WalletService.deposit(user_id=TARGET, amount=120000, platform=PLATFORM)
+
+    snap = AdminService.snapshot(user_id=TARGET, platform=PLATFORM)
+    assert snap.balance == 120000
+    assert snap.total_paid == 50000
+    assert snap.purchase_count == 1
+    assert snap.username == "ali"
+    assert snap.name  # display name is populated
+
+
+def test_snapshot_unknown_user_raises() -> None:
+    with pytest.raises(AdminError):
+        AdminService.snapshot(user_id="0000", platform=PLATFORM)
+
+
+# --- wallet adjustment ------------------------------------------------------
+
+
+def test_admin_can_adjust_balance(admin_identity, target_user) -> None:
+    result = AdminService.adjust_balance(
+        actor=admin_identity, user_id=TARGET, amount=50000, reason="جبران"
+    )
+    assert result == 50000
+    assert WalletService.balance_of(user_id=TARGET, platform=PLATFORM) == 50000
+
+
+def test_balance_adjustment_requires_permission(owner_identity, target_user) -> None:
+    """An identity without wallet.adjust is rejected."""
+    from apps.adminpanel.models import AdminRole, AdminUser
+
+    AdminUser.objects.create(
+        user_id="333",
+        platform=PLATFORM,
+        role=AdminRole.SUB,
+        permissions=["users"],  # no wallet
+        is_active=True,
+    )
+    identity = AdminAuth.resolve(user_id="333", platform=PLATFORM)
+    with pytest.raises(AuthorizationError):
+        AdminService.adjust_balance(actor=identity, user_id=TARGET, amount=1, reason="x")
+
+
+def test_balance_adjustment_requires_reason(owner_identity, target_user) -> None:
+    with pytest.raises(AdminError):
+        AdminService.adjust_balance(actor=owner_identity, user_id=TARGET, amount=1, reason="")
+
+
+def test_balance_adjustment_refuses_zero(owner_identity, target_user) -> None:
+    with pytest.raises(AdminError):
+        AdminService.adjust_balance(actor=owner_identity, user_id=TARGET, amount=0, reason="x")
+
+
+def test_balance_adjustment_writes_audit(admin_identity, target_user) -> None:
+    from apps.adminpanel.models import AdminAuditLog
+
+    AdminService.adjust_balance(actor=admin_identity, user_id=TARGET, amount=25000, reason="هدیه")
+    row = AdminAuditLog.objects.filter(action="wallet_adjusted", target_id=TARGET).first()
+    assert row is not None
+    assert row.admin_id == SUB_ADMIN
+    assert row.detail["amount"] == 25000
+
+
+def test_negative_adjustment_cannot_go_below_zero(admin_identity, target_user) -> None:
+    with pytest.raises(AdminError):
+        AdminService.adjust_balance(
+            actor=admin_identity, user_id=TARGET, amount=-100, reason="جریمه"
+        )
+
+
+# --- ban / special ----------------------------------------------------------
+
+
+def test_admin_can_ban_and_unban(admin_identity, target_user) -> None:
+    AdminService.set_ban(actor=admin_identity, user_id=TARGET, banned=True, reason="اسپم")
+    target_user.refresh_from_db()
+    assert target_user.is_banned is True
+
+    AdminService.set_ban(actor=admin_identity, user_id=TARGET, banned=False, reason="رفع")
+    target_user.refresh_from_db()
+    assert target_user.is_banned is False
+
+
+def test_ban_requires_reason(admin_identity, target_user) -> None:
+    with pytest.raises(AdminError):
+        AdminService.set_ban(actor=admin_identity, user_id=TARGET, banned=True, reason="")
+
+
+def test_admin_can_grant_special(admin_identity, target_user, free_plan) -> None:
+    AdminService.set_special(actor=admin_identity, user_id=TARGET, special=True, reason="ویژه")
+    identity = AdminAuth.resolve(user_id=TARGET, platform=PLATFORM)
+    assert identity.role == "premium"
+
+
+def test_special_does_not_grant_admin_powers(admin_identity, target_user, free_plan) -> None:
+    """Granting special must never make the user staff or authorized."""
+    AdminService.set_special(actor=admin_identity, user_id=TARGET, special=True, reason="ویژه")
+    identity = AdminAuth.resolve(user_id=TARGET, platform=PLATFORM)
+    assert identity.is_staff is False
+    assert not identity.can("users.view")
+
+
+# --- statistics -------------------------------------------------------------
+
+
+def test_stats_report_real_counts(target_user) -> None:
+    stats = AdminService.stats(platform=PLATFORM)
+    assert stats.total_users >= 1
+    assert stats.premium >= 0
+    assert stats.revenue >= 0
+    assert stats.balance_total >= 0

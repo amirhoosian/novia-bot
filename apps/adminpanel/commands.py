@@ -828,6 +828,21 @@ def _userinfo() -> object:
     return userinfo
 
 
+def _open_admin_panel(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
+    """``/apanel`` — open the operational Admin panel (any authorized Admin)."""
+    del cmd
+    from . import admin_panel
+    from .auth import AdminAuth
+
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=handler.platform_name)
+    if not identity.is_staff:
+        from .guards import deny
+
+        deny(handler, chat_id)
+        return
+    admin_panel.open_panel(platform=handler.platform_name, chat_id=chat_id, user_id=user_id)
+
+
 #: command name -> handler
 ADMIN_COMMANDS = {
     "/admin": handle_admin,
@@ -850,6 +865,8 @@ ADMIN_COMMANDS = {
     "/admin_delete_user": handle_admin_delete_user,
     "/admin_approvals": handle_admin_approvals,
     "/admin_grant": handle_admin_grant,
+    # The operational Admin panel (inline buttons, every authorized Admin).
+    "/apanel": _open_admin_panel,
     # User lookup and statistics (apps.adminpanel.userinfo).
     "/admin_user_info": _userinfo().handle_admin_user_info,
     "/admin_stats": _userinfo().handle_admin_stats,

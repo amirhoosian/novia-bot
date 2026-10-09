@@ -36,6 +36,14 @@
     ask: "/api/v1/webapp/ask/",
     adminOverview: "/api/v1/webapp/admin/overview/",
     adminRole: "/api/v1/webapp/admin/role/",
+    // The unified Admin API — shared with the Telegram ``/apanel``. Every
+    // route authorizes server-side; the frontend only decides visibility.
+    adminPermissions: "/api/v1/webapp/admin/permissions/",
+    adminUsers: "/api/v1/webapp/admin/users/",
+    adminWallet: "/api/v1/webapp/admin/wallet/",
+    adminBan: "/api/v1/webapp/admin/ban/",
+    adminSpecial: "/api/v1/webapp/admin/special/",
+    adminStats: "/api/v1/webapp/admin/stats/",
     // Super-admin commercial panel (owner-only: everyone else gets a 403).
     plans: "/api/v1/admin/plans/",
     planUpdate: "/api/v1/admin/plans/update/",
@@ -76,6 +84,10 @@
     // Admin panel: active tab + the payloads each tab renders from.
     adminTab: "overview",
     admin: { plans: [], coupons: [], config: null, analytics: null, profile: null, aiKeys: null },
+    // Authoritative role/permission snapshot from the shared Admin API.
+    adminPerms: { role: "free", is_owner: false, permissions: [], loaded: false },
+    adminUser: null,
+    adminUserQuery: "",
     analyticsDays: 30
   };
 
@@ -602,17 +614,53 @@
   }
 
   // --------------------------------------------------------- admin view
-  /* Six tabs behind one guard: every payload below comes from
-     /api/v1/admin/*, which only ever answers the owner — anyone else
-     (including a sub-admin) receives a flat 403 from the shared guard. */
+  /* Tab visibility is derived from the authoritative permission snapshot
+     returned by /api/v1/webapp/admin/permissions/ — it is UX only: every
+     mutation below re-checks the permission server-side. Owner-only tabs
+     (plans, coupons, config) render solely for the owner; the users tab is
+     available to any Admin holding ``users.view``. */
   var ADMIN_TABS = [
-    ["overview", "📊", "نمای کلی"],
-    ["plans", "📦", "پلن‌ها"],
-    ["coupons", "🎁", "کد تخفیف"],
-    ["users", "👥", "کاربران"],
-    ["config", "⚙️", "پیکربندی"],
-    ["analytics", "📈", "آمار"]
+    ["users", "👥", "کاربران", "users.view"],
+    ["overview", "📊", "نمای کلی", "statistics.view"],
+    ["plans", "📦", "پلن‌ها", "__owner__"],
+    ["coupons", "🎁", "کد تخفیف", "__owner__"],
+    ["config", "⚙️", "پیکربندی", "__owner__"],
+    ["analytics", "📈", "آمار", "__owner__"]
   ];
+
+  function perms() { return S.adminPerms || { role: "free", is_owner: false, permissions: [] }; }
+
+  function canDo(permission) {
+    var p = perms();
+    if (p.is_owner) { return true; }
+    return (p.permissions || []).indexOf(permission) !== -1;
+  }
+
+  function visibleAdminTabs() {
+    return ADMIN_TABS.filter(function (t) {
+      return t[3] === "__owner__" ? perms().is_owner : canDo(t[3]);
+    });
+  }
+
+  function loadAdminPermissions() {
+    return call(API.adminPermissions, { method: "GET" }).then(function (res) {
+      if (res.ok && res.data && res.data.ok) {
+        S.adminPerms = {
+          role: res.data.role,
+          is_owner: !!res.data.is_owner,
+          permissions: res.data.permissions || [],
+          loaded: true
+        };
+      } else {
+        S.adminPerms = { role: "free", is_owner: false, permissions: [], loaded: true };
+      }
+      // Land on a tab this caller may actually open.
+      var tabs = visibleAdminTabs();
+      if (!tabs.length) { return; }
+      var allowed = tabs.some(function (t) { return t[0] === S.adminTab; });
+      if (!allowed) { S.adminTab = tabs[0][0]; }
+    });
+  }
 
   function renderAdmin() {
     if (!role().is_staff) {
@@ -623,13 +671,15 @@
           '<p class="text-[12px] text-muted mt-1">این بخش فقط برای مدیران نمایش داده می‌شود.</p>' +
         "</div></section>";
     }
+    var tabs = visibleAdminTabs();
+    var roleLabel = perms().is_owner ? "مدیر اصلی" : "ادمین";
     return '<section class="view-enter space-y-4" id="admin-panel">' +
       '<div class="flex items-center justify-between">' +
         '<h1 class="text-lg font-extrabold">⚙️ پنل مدیریت</h1>' +
-        '<span class="text-[11px] text-muted">دسترسی: مدیر اصلی</span>' +
+        '<span class="text-[11px] text-muted">نقش: ' + esc(roleLabel) + "</span>" +
       "</div>" +
       '<div class="flex gap-1 overflow-x-auto pb-1" id="admin-tabs">' +
-        ADMIN_TABS.map(function (t) {
+        tabs.map(function (t) {
           var active = S.adminTab === t[0];
           return '<button data-atab="' + t[0] + '" class="shrink-0 px-3 py-2 rounded-xl text-[12px] font-bold ' +
             (active ? "bg-violet text-white" : "bg-white/5 text-muted") + '">' + t[1] + " " + esc(t[2]) + "</button>";
@@ -663,20 +713,94 @@
     var skel = '<div class="skeleton h-24"></div><div class="skeleton h-20"></div>';
     if (S.adminTab === "overview") {
       return '<div id="admin-kpis" class="grid grid-cols-2 gap-2">' +
-        '<div class="skeleton h-20"></div><div class="skeleton h-20"></div></div>';
+        '<div class="skeleton h-20"></div><div class="skeleton h-20"></div></div>' +
+        '<div id="admin-toptools"></div>';
     }
     if (S.adminTab === "users") {
-      return '<div class="glass p-4">' +
-          '<div class="flex items-center justify-between mb-3">' +
-            '<p class="font-bold text-sm">مدیریت نقش کاربران</p>' +
-            '<span class="text-[11px] text-muted">سقف رایگان: <span id="limit-mb" class="num">۵</span> مگابایت</span>' +
-          "</div>" +
-          '<input id="admin-search" placeholder="جستجوی نام یا شناسه…" ' +
-            'class="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-[13px] outline-none mb-3 focus:border-violet">' +
-          '<div id="admin-users" class="space-y-2"><div class="skeleton h-12"></div></div>' +
-        "</div>" + crmBlock();
+      return adminUsersShell();
     }
     return skel;
+  }
+
+  function adminUsersShell() {
+    /* The user-management surface served by the shared Admin API. Every
+       action is gated by the same permission the backend enforces. */
+    var html = '<div class="glass p-4 space-y-3">' +
+        '<div class="flex items-center justify-between">' +
+          '<p class="font-bold text-sm">👥 مدیریت کاربران</p>' +
+          '<span class="text-[11px] text-muted">جستجو با شناسه، @یوزرنیم یا نام</span>' +
+        "</div>" +
+        '<div class="flex gap-2">' +
+          '<input id="au-q" placeholder="شناسه عددی یا @username" value="' + esc(S.adminUserQuery) + '" ' +
+            'class="flex-1 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-[13px] outline-none focus:border-violet">' +
+          '<button data-act="au-search" class="btn-primary px-4 py-2 text-[12px]">جستجو</button>' +
+        "</div>" +
+        '<div id="au-results" class="space-y-2"></div>' +
+        '<div id="au-detail" class="space-y-3"></div>' +
+      "</div>";
+    if (perms().is_owner) {
+      html += crmBlock();
+    }
+    return html;
+  }
+
+  function auBadge(u) {
+    if (u.is_banned) { return "🚫 مسدود"; }
+    if (u.role === "owner") { return "👑 مدیر اصلی"; }
+    if (u.role === "admin") { return "🛡️ ادمین"; }
+    if (u.role === "premium") { return "⚡ کاربر ویژه"; }
+    return "👤 کاربر عادی";
+  }
+
+  function renderAdminUsers(users) {
+    var box = el("au-results");
+    if (!box) { return; }
+    if (!users.length) {
+      box.innerHTML = '<p class="text-[12px] text-muted">نتیجه‌ای پیدا نشد.</p>';
+      return;
+    }
+    box.innerHTML = users.map(function (u) {
+      return '<button data-act="au-open" data-arg="' + esc(u.user_id) + '" class="w-full text-left glass-soft px-3 py-2 flex items-center gap-3">' +
+        '<div class="min-w-0 flex-1">' +
+          '<p class="text-[13px] font-bold truncate">' + esc(u.name || u.user_id) + "</p>" +
+          '<p class="text-[11px] text-muted">@' + esc(u.username || "—") + " · " + esc(u.user_id) + "</p>" +
+        "</div>" +
+        '<span class="text-[11px] shrink-0">' + esc(auBadge(u)) + "</span>" +
+      "</button>";
+    }).join("");
+  }
+
+  function auActionButton(label, act, uid, permission) {
+    if (!canDo(permission)) { return ""; }
+    return '<button data-act="' + act + '" data-arg="' + esc(uid) + '" class="btn-ghost flex-1 py-2 text-[12px]">' +
+      esc(label) + "</button>";
+  }
+
+  function renderAdminUserDetail(u) {
+    var box = el("au-detail");
+    if (!box) { return; }
+    S.adminUser = u;
+    var buttons = '<div class="flex gap-2">' +
+      auActionButton("✉️ پیام", "au-msg", u.user_id, "users.message") +
+      auActionButton("💳 تغییر موجودی", "au-bal", u.user_id, "wallet.adjust") +
+      "</div>" +
+      '<div class="flex gap-2">' +
+        auActionButton(u.is_banned ? "✅ آزادسازی" : "🚫 مسدودسازی", "au-ban", u.user_id, "users.manage") +
+        auActionButton(u.role === "premium" ? "➖ حذف ویژه" : "⭐ اعطای ویژه", "au-spec", u.user_id, "users.manage") +
+      "</div>";
+    box.innerHTML = '<div class="glass-soft p-3 space-y-3">' +
+        '<p class="font-bold text-sm">👤 ' + esc(u.name || u.user_id) + "</p>" +
+        '<div class="grid grid-cols-2 gap-2 text-[11px] text-muted">' +
+          '<p>🆔 <span class="num">' + esc(u.user_id) + "</span></p>" +
+          "<p>🎖 " + esc(auBadge(u)) + "</p>" +
+          "<p>💰 موجودی: <span class='num'>" + fa(u.balance) + "</span> ریال</p>" +
+          "<p>💵 پرداخت: <span class='num'>" + fa(u.total_paid) + "</span> ریال</p>" +
+          "<p>🧾 تراکنش: <span class='num'>" + fa(u.tx_count) + "</span></p>" +
+          "<p>🛒 خرید: <span class='num'>" + fa(u.purchase_count) + "</span></p>" +
+          "<p>🧰 فایل: <span class='num'>" + fa(u.file_count) + "</span></p>" +
+          "<p>💎 اشتراک: " + esc(u.subscription || "ندارد") + "</p>" +
+        "</div>" + buttons +
+      "</div>";
   }
 
   function crmBlock() {
@@ -736,27 +860,22 @@
   }
 
   function renderAdminData(data) {
-    var k = data.kpis;
+    var k = data.kpis || {};
     if (el("admin-kpis")) {
       el("admin-kpis").innerHTML =
         statCard("کل کاربران", fa(k.total_users), "👥") +
-        statCard("فعال ۷ روزه", fa(k.active_users), "⚡") +
-        statCard("تبدیل امروز", fa(k.conversions_today), "🔁") +
-        statCard("درآمد کل", fa(k.revenue), "💰");
+        statCard("فعال ۲۴ ساعت", fa(k.active_24h), "⚡") +
+        statCard("جدید این هفته", fa(k.new_week), "🆕") +
+        statCard("درآمد", fa(k.revenue), "💰");
     }
-    if (el("limit-mb")) { el("limit-mb").textContent = fa(data.file_limit_mb); }
-
-    if (el("admin-users")) {
-      el("admin-users").innerHTML = data.users.map(function (user) {
-        return '<div class="glass-soft px-3 py-2 flex items-center gap-2" data-uid="' + esc(user.user_id) + '">' +
-          '<div class="min-w-0 flex-1"><p class="text-[13px] font-bold truncate">' + esc(user.name) + "</p>" +
-          '<p class="text-[11px] text-muted num">@' + esc(user.username || user.user_id) + "</p></div>" +
-          '<select data-role-for="' + esc(user.user_id) + '" class="bg-white/5 border border-white/10 rounded-lg px-2 py-1 text-[11px] outline-none">' +
-            data.roles.map(function (role) {
-              return '<option value="' + role.value + '"' + (role.value === user.role ? " selected" : "") + ">" + esc(badgeFor(role.value)) + "</option>";
-            }).join("") +
-          "</select></div>";
-      }).join("") || '<p class="text-[12px] text-muted text-center py-4">کاربری یافت نشد.</p>';
+    var tools = el("admin-toptools");
+    if (tools && data.top_tools) {
+      tools.innerHTML = data.top_tools.length
+        ? '<div class="glass p-4"><p class="font-bold text-sm mb-2">🔝 پرمصرف‌ترین ابزارها</p>' +
+            '<div class="space-y-1">' + data.top_tools.map(function (t) {
+              return '<p class="text-[12px] text-muted num">' + esc(t.action) + " — " + fa(t.count) + "</p>";
+            }).join("") + "</div></div>"
+        : "";
     }
   }
 
@@ -1087,48 +1206,71 @@
 
   function loadAdminTab() {
     var tab = S.adminTab;
-    if (tab === "overview" || tab === "users") {
-      call(API.adminOverview, { method: "POST" }).then(function (res) {
-        if (res.ok && res.data.ok) { renderAdminData(res.data); }
-        else { toast(res.data.error || "دسترسی ندارید", "err"); }
-      });
-      if (tab === "users") {
-        call(API.plans, { method: "GET" }).then(function (res) {
-          if (res.ok && res.data.ok) {
-            S.admin.plans = res.data.plans;
-            if (S.admin.profile) { renderAdminTabUsers(); }
-          }
+    // The authoritative permission snapshot gates every tab; it is fetched
+    // once per panel entry and refreshed after each mutation.
+    if (!perms().loaded) {
+      loadAdminPermissions().then(function () { render(); loadAdminTab(); });
+      return;
+    }
+    if (tab === "users") {
+      loadAdminUsersTab();
+      return;
+    }
+    if (tab === "overview") {
+      if (!canDo("statistics.view")) {
+        call(API.adminOverview, { method: "POST" }).then(function (res) {
+          if (res.ok && res.data.ok) { renderAdminData(res.data); }
+          else { toast(res.data.error || "دسترسی ندارید", "err"); }
         });
+        return;
       }
+      call(API.adminStats, { method: "GET" }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          renderAdminData({ kpis: res.data.stats, top_tools: res.data.top_tools || [] });
+        } else { toast(res.data.error || "دسترسی ندارید", "err"); }
+      });
       return;
     }
     if (tab === "plans") {
       call(API.plans, { method: "GET" }).then(function (res) {
         if (res.ok && res.data.ok) { S.admin.plans = res.data.plans; renderAdminTab(); }
-        else { toast(res.data.error || "پلن‌ها بارگذاری نشد", "err"); }
       });
       return;
     }
     if (tab === "coupons") {
       call(API.coupons, { method: "GET" }).then(function (res) {
         if (res.ok && res.data.ok) { S.admin.coupons = res.data.coupons; renderAdminTab(); }
-        else { toast(res.data.error || "کدها بارگذاری نشد", "err"); }
       });
       return;
     }
     if (tab === "config") {
       call(API.config, { method: "GET" }).then(function (res) {
         if (res.ok && res.data.ok) { S.admin.config = res.data; renderAdminTab(); }
-        else { toast(res.data.error || "پیکربندی بارگذاری نشد", "err"); }
-      });
-      // AI keys ride along so the config tab renders them in one go.
-      // A missing endpoint (flag off) silently keeps the card hidden.
-      call(API.aiKeys, { method: "GET" }).then(function (res) {
-        if (res.ok && res.data.ok) { S.admin.aiKeys = res.data.keys || []; renderAdminTab(); }
       });
       return;
     }
-    loadAnalytics();
+    if (tab === "analytics") {
+      call(API.analytics, { method: "GET" }).then(function (res) {
+        if (res.ok && res.data.ok) { S.admin.analytics = res.data; renderAdminTab(); }
+      });
+    }
+  }
+
+  function loadAdminUsersTab() {
+    /* Users tab: the shared Admin API. The owner also keeps the legacy CRM
+       card (balance/gift) which is owner-only by design. */
+    call(API.adminUsers, { method: "GET" }).then(function (res) {
+      if (res.ok && res.data.ok) { renderAdminUsers(res.data.users || []); }
+      else { toast(res.data.error || "دسترسی ندارید", "err"); }
+    });
+    if (perms().is_owner) {
+      call(API.plans, { method: "GET" }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          S.admin.plans = res.data.plans;
+          if (S.admin.profile) { renderAdminTabUsers(); }
+        }
+      });
+    }
   }
 
   function loadAnalytics() {
@@ -1281,6 +1423,74 @@
         if (res.ok && res.data.ok) { toast("وضعیت کد عوض شد", "ok"); loadAdminTab(); }
         else { toast((res.data && res.data.error) || "تغییر وضعیت ممکن نشد", "err"); }
       });
+      return;
+    }
+
+    // ---- shared Admin API actions (authorized server-side) ----
+    if (act === "au-search") {
+      var auQuery = val("au-q").trim();
+      S.adminUserQuery = auQuery;
+      adminPost(API.adminUsers, { q: auQuery }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          renderAdminUsers(res.data.users || []);
+          el("au-detail").innerHTML = "";
+        } else { toast(res.data.error || "جستجو ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "au-open") {
+      var auId = arg;
+      call(API.adminUsers + auId + "/", { method: "GET" }).then(function (res) {
+        if (res.ok && res.data.ok) { renderAdminUserDetail(res.data.user); }
+        else { toast(res.data.error || "کاربر پیدا نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "au-bal") {
+      var auAmount = window.prompt("مبلغ را وارد کنید (مثلاً 50000 یا -50000):");
+      if (!auAmount) { return; }
+      var auReason = window.prompt("دلیل تغییر موجودی (اجباری):");
+      if (!auReason) { toast("دلیل الزامی است", "err"); return; }
+      adminPost(API.adminWallet, {
+        user_id: arg, amount: parseInt(String(auAmount).replace(/[,٬]/g, ""), 10), reason: auReason
+      }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          toast("موجودی به " + fa(res.data.balance) + " ریال رسید", "ok");
+          call(API.adminUsers + arg + "/", { method: "GET" }).then(function (again) {
+            if (again.ok && again.data.ok) { renderAdminUserDetail(again.data.user); }
+          });
+        } else { toast(res.data.error || "تغییر موجودی ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "au-ban") {
+      var auBanReason = window.prompt("دلیل این عملیات (اجباری):");
+      if (!auBanReason) { toast("دلیل الزامی است", "err"); return; }
+      var auBan = !(S.adminUser && S.adminUser.is_banned);
+      adminPost(API.adminBan, { user_id: arg, banned: auBan, reason: auBanReason }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          toast(auBan ? "کاربر مسدود شد" : "کاربر آزاد شد", "ok");
+          loadAdminUsersTab();
+        } else { toast(res.data.error || "تغییر وضعیت ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "au-spec") {
+      var auSpecReason = window.prompt("دلیل این عملیات (اجباری):");
+      if (!auSpecReason) { toast("دلیل الزامی است", "err"); return; }
+      var auSpecial = !(S.adminUser && S.adminUser.role === "premium");
+      adminPost(API.adminSpecial, { user_id: arg, special: auSpecial, reason: auSpecReason }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          toast(auSpecial ? "وضعیت ویژه اعطا شد" : "وضعیت ویژه حذف شد", "ok");
+          loadAdminUsersTab();
+        } else { toast(res.data.error || "تغییر وضعیت ممکن نشد", "err"); }
+      });
+      return;
+    }
+    if (act === "au-msg") {
+      var auText = window.prompt("متن پیام:");
+      if (!auText) { return; }
+      toast("ارسال پیام تکی از طریق پنل تلگرام (/apanel) پشتیبانی می‌شود.", "err");
       return;
     }
 
@@ -1800,14 +2010,9 @@
       ask(event.target.value);
       event.target.value = "";
     }
-  });
-
-  document.addEventListener("input", function (event) {
-    if (event.target.id === "admin-search") {
-      var term = event.target.value.trim().toLowerCase();
-      Array.prototype.forEach.call(document.querySelectorAll("#admin-users > div"), function (row) {
-        row.style.display = row.textContent.toLowerCase().indexOf(term) >= 0 ? "" : "none";
-      });
+    if (event.key === "Enter" && event.target.id === "au-q") {
+      event.preventDefault();
+      adminAction("au-search", event.target);
     }
   });
 

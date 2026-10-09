@@ -12,9 +12,7 @@ so every gunicorn worker answers "what is this user waiting for?" identically.
 
 from __future__ import annotations
 
-import io
 import logging
-import zipfile
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -41,6 +39,25 @@ logger = logging.getLogger(__name__)
 #: Longest answer that is still sent inline; anything longer goes out as a
 #: ``.txt`` file so a big document is never truncated in the chat.
 MAX_INLINE_TEXT = 3500
+
+
+def _delivery_name(name: str) -> str:
+    """Return a safe Telegram filename for an extracted archive member.
+
+    Only the base name is kept — any directory component an archive tried to
+    smuggle in (``../../evil.txt``, ``/abs/evil.txt``) is dropped, so a
+    malicious member can never escape as a path. The extension is preserved
+    because it is part of the real filename the user zipped.
+
+    Args:
+        name: Raw archive member name.
+
+    Returns:
+        The base name, or ``"file"`` when nothing usable remains.
+    """
+    base = str(name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    return base or "file"
+
 
 #: Actions that expect a file upload right after the command.
 FILE_ACTIONS = {
@@ -1692,40 +1709,32 @@ def _deliver_multi(
     """
     from apps.bridge import keyboards as kb
 
-    from .projects import Path_stem
-
     MAX_DIRECT_FILES = 10
 
     removed = progress.delete()
     headline = progress.done_line()
 
     if len(files) <= MAX_DIRECT_FILES:
-        # Send files individually
+        # Send the actual extracted files, keeping their names and extensions.
         for fname, blob in files:
             _send_binary(
                 handler,
                 chat_id,
-                FileResult(data=blob, filename=fname, mime_type="application/octet-stream"),
+                FileResult(
+                    data=blob,
+                    filename=_delivery_name(fname),
+                    mime_type="application/octet-stream",
+                ),
                 name,
             )
         body = f"{headline}\n📂 {len(files)} فایل استخراج و ارسال شد."
     else:
-        # ZIP fallback for too many files
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as out:
-            for fname, blob in files:
-                out.writestr(fname, blob)
-        _send_binary(
-            handler,
-            chat_id,
-            FileResult(
-                data=buffer.getvalue(),
-                filename=f"{Path_stem(name) or 'extracted'}.zip",
-                mime_type="application/zip",
-            ),
-            name,
+        # No ZIP fallback: explain why the files are not delivered instead.
+        body = (
+            f"{headline}\n📂 {len(files)} فایل از آرشیو استخراج شد.\n\n"
+            "⚠️ ارسال این تعداد فایل به‌صورت جداگانه از طریق تلگرام پشتیبانی نمی‌شود.\n"
+            "لطفاً آرشیو را با فایل‌های کمتر امتحان کنید."
         )
-        body = f"{headline}\n📦 {len(files)} فایل استخراج شد. تلگرام نمی‌تواند دایرکتوری را بفرستد، بنابراین فایل‌ها در یک ZIP ارسال شدند."
 
     if note:
         body += f"\n{note}"

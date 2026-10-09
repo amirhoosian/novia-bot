@@ -445,6 +445,8 @@ class BasePlatformWebhookAPIView(APIView):
         callback = data.get("callback_query")
         if not isinstance(callback, dict):
             return False
+        # Registers apanel: — the operational Admin panel (idempotent).
+        from apps.adminpanel import admin_panel as _admin_panel  # noqa: F401
         from apps.adminpanel import callbacks as _admin_callbacks  # noqa: F401
 
         # Registers filetool: — the buttons of the file-first flow (idempotent).

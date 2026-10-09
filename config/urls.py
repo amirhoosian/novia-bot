@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
-from apps.adminpanel import settings_api
+from apps.adminpanel import admin_api, settings_api
 from apps.ai import views as ai_views
 from apps.analytics import views as analytics_views
 from apps.billing import views as billing_views
@@ -67,6 +67,42 @@ urlpatterns = [
                 name="webapp-admin-overview",
             ),
             path("api/v1/webapp/admin/role/", webapp_set_role, name="webapp-admin-role"),
+            # The unified Admin API — shared with the Telegram ``/apanel``.
+            path(
+                "api/v1/webapp/admin/permissions/",
+                admin_api.webapp_admin_permissions,
+                name="webapp-admin-permissions",
+            ),
+            path(
+                "api/v1/webapp/admin/users/",
+                admin_api.webapp_admin_users,
+                name="webapp-admin-users",
+            ),
+            path(
+                "api/v1/webapp/admin/users/<str:user_id>/",
+                admin_api.webapp_admin_user,
+                name="webapp-admin-user",
+            ),
+            path(
+                "api/v1/webapp/admin/wallet/",
+                admin_api.webapp_admin_wallet,
+                name="webapp-admin-wallet",
+            ),
+            path(
+                "api/v1/webapp/admin/ban/",
+                admin_api.webapp_admin_ban,
+                name="webapp-admin-ban",
+            ),
+            path(
+                "api/v1/webapp/admin/special/",
+                admin_api.webapp_admin_special,
+                name="webapp-admin-special",
+            ),
+            path(
+                "api/v1/webapp/admin/stats/",
+                admin_api.webapp_admin_stats,
+                name="webapp-admin-stats",
+            ),
         ]
         if FEATURE_FLAGS["WEBAPP"]
         else []

@@ -92,6 +92,12 @@ def handle_main_menu_text(handler: CommandHandler, chat_id: str, user_id: str, t
 
         handle_admin(handler, chat_id, user_id, "/admin")
         return True
+    if label == kb.ADMIN_PANEL_LABEL:
+        # The operational Admin panel — available to every authorized Admin.
+        from apps.adminpanel.commands import _open_admin_panel
+
+        _open_admin_panel(handler, chat_id, user_id, "/apanel")
+        return True
     if label == "👤 حساب کاربری":
         from apps.bridge.keyboards import account_ikb
 

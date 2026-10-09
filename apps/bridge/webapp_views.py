@@ -87,7 +87,26 @@ def _user_facts(user_id: str, platform: str = "telegram") -> dict:
         "purchase_count": requests.filter(status=PaymentRequestStatus.APPROVED).count(),
         "total_paid": sum(r.amount for r in requests.filter(status=PaymentRequestStatus.APPROVED)),
         "is_admin": is_main_admin(str(user_id), platform) or _is_sub_admin(str(user_id), platform),
+        "role": _identity_role(user_id, platform),
+        "permissions": _identity_permissions(user_id, platform),
     }
+
+
+def _identity_role(user_id: str, platform: str) -> str:
+    """The effective role from the single authoritative resolver."""
+    from apps.adminpanel.auth import AdminAuth
+
+    return AdminAuth.resolve(user_id=str(user_id), platform=platform).role
+
+
+def _identity_permissions(user_id: str, platform: str) -> list[str]:
+    """The granted permissions from the single authoritative resolver."""
+    from apps.adminpanel.auth import ADMIN_PERMISSIONS, AdminAuth
+
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=platform)
+    if identity.is_owner:
+        return list(ADMIN_PERMISSIONS)
+    return sorted(identity.permissions)
 
 
 def _is_sub_admin(user_id: str, platform: str) -> bool:

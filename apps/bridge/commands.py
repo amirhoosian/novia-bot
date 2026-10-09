@@ -387,16 +387,23 @@ class CommandHandler(ABC):
     def handle_admin_menu_text(self, chat_id: str, user_id: str, text: str) -> bool:
         """Handle a pressed admin-menu button label (non-command text).
 
+        The operational Admin panel prompt (user search, balance amount,
+        message body or reason) is consumed first; a leftover label is then
+        routed to the legacy section menu.
+
         Args:
             chat_id: Chat id.
             user_id: Caller id.
-            text: The pressed button label.
+            text: The pressed label or typed answer.
 
         Returns:
-            ``True`` when the label belonged to the admin menu.
+            ``True`` when the text belonged to the admin menu.
         """
+        from apps.adminpanel import admin_panel
         from apps.adminpanel.commands import handle_admin_menu_text
 
+        if admin_panel.has_prompt(self.platform_name, user_id):
+            return admin_panel.handle_text(self, chat_id, user_id, text)
         return handle_admin_menu_text(self, chat_id, user_id, text)
 
     def handle_status(self, chat_id: str, user_id: str, _command: str = "") -> None:
