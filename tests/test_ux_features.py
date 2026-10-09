@@ -344,7 +344,10 @@ class TestBroadcastAndPurge:
 
         monkeypatch.setattr("apps.platforms.registry.get_connector", lambda *_a: Conn())
         sent, failed = broadcast(platform="telegram", text="سلام", admin_id="102")
-        assert sorted(sent_to) == ["101"], "the admin must not message themselves"
+        owner = OWNER
+        recipients = [uid for uid in sent_to if uid != owner]
+        assert sorted(recipients) == ["101"], "the admin must not message themselves"
+        assert owner in sent_to, "the owner is told that a broadcast went out"
         assert (sent, failed) == (1, 0)
         assert AdminAuditLog.objects.filter(action="broadcast").exists()
 

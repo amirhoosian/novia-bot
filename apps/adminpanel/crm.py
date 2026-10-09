@@ -29,12 +29,13 @@ class CrmError(Exception):
     """Raised when a CRM lookup or override cannot be completed."""
 
 
-def _reason(value: str, *, admin_id: str = "") -> str:
+def _reason(value: str, *, admin_id: str = "", platform: str | None = None) -> str:
     """Validate the audit reason (the owner may omit it; it is still logged).
 
     Args:
         value: Raw reason string.
         admin_id: Acting admin — the main admin is exempt, others are not.
+        platform: Platform the caller acts on (the owner id is per platform).
 
     Returns:
         The stripped reason (``"—"`` when the owner omitted it).
@@ -47,13 +48,16 @@ def _reason(value: str, *, admin_id: str = "") -> str:
     text = str(value or "").strip()
     if text:
         return text[:255]
-    if admin_id and is_main_admin(str(admin_id)):
+    if admin_id and is_main_admin(str(admin_id), platform):
         return "—"
     raise CrmError("دلیل عملیات الزامی است.")
 
 
 def resolve(query: str, platform: str | None = None):
-    """Find a user profile by exact id or by (partial) @username.
+    """Find a user profile by exact id or by username.
+
+    A thin wrapper over :meth:`apps.adminpanel.domain.AdminService.resolve_profile`,
+    so the CRM card and the admin search follow one lookup rule.
 
     Args:
         query: Telegram id or username.
@@ -62,21 +66,9 @@ def resolve(query: str, platform: str | None = None):
     Returns:
         The :class:`~apps.users.models.UserProfile`, or ``None``.
     """
-    from apps.users.models import UserProfile
+    from apps.adminpanel.domain import AdminService
 
-    platform = platform or default_platform()
-    text = str(query or "").strip().lstrip("@")
-    if not text:
-        return None
-    if text.isdigit():
-        profile = UserProfile.objects.filter(platform=platform, user_id=text).first()
-        if profile is not None:
-            return profile
-    return (
-        UserProfile.objects.filter(platform=platform, username__iexact=text)
-        .order_by("-last_seen_at")
-        .first()
-    )
+    return AdminService.resolve_profile(query=query, platform=platform or default_platform())
 
 
 def user_profile(*, query: str, platform: str | None = None) -> dict[str, Any]:
@@ -245,7 +237,7 @@ def adjust_balance(
     from apps.wallet.services import WalletError, WalletService
 
     platform = platform or default_platform()
-    reason = _reason(reason, admin_id=admin_id)
+    reason = _reason(reason, admin_id=admin_id, platform=platform)
     try:
         value = int(amount)
     except (TypeError, ValueError) as exc:
@@ -279,6 +271,7 @@ def adjust_balance(
         target_id=user_id,
         reason=reason,
         detail={"amount": value, "balance_before": before, "balance_after": after},
+        notify=True,
     )
     logger.info("Balance of %s adjusted by %s (%+d)", user_id, admin_id, value)
     return {
@@ -316,7 +309,7 @@ def gift_plan(
     from apps.subscriptions.services import SubscriptionService
 
     platform = platform or default_platform()
-    reason = _reason(reason, admin_id=admin_id)
+    reason = _reason(reason, admin_id=admin_id, platform=platform)
     user_id = str(user_id).strip()
     if not user_id:
         raise CrmError("شناسه کاربر الزامی است.")
@@ -339,6 +332,7 @@ def gift_plan(
             "plan": plan.code,
             "expires_at": subscription.expires_at.isoformat() if subscription.expires_at else "",
         },
+        notify=True,
     )
     logger.info("Gift plan %s → %s by %s", plan.code, user_id, admin_id)
     return {

@@ -389,7 +389,9 @@ class CommandHandler(ABC):
 
         The operational Admin panel prompt (user search, balance amount,
         message body or reason) is consumed first; a leftover label is then
-        routed to the legacy section menu.
+        routed to the legacy section menu. A prompt that declines the message
+        (a search prompt seeing a reply-keyboard label) falls through instead
+        of swallowing the navigation press.
 
         Args:
             chat_id: Chat id.
@@ -403,7 +405,8 @@ class CommandHandler(ABC):
         from apps.adminpanel.commands import handle_admin_menu_text
 
         if admin_panel.has_prompt(self.platform_name, user_id):
-            return admin_panel.handle_text(self, chat_id, user_id, text)
+            if admin_panel.handle_text(self, chat_id, user_id, text):
+                return True
         return handle_admin_menu_text(self, chat_id, user_id, text)
 
     def handle_status(self, chat_id: str, user_id: str, _command: str = "") -> None:

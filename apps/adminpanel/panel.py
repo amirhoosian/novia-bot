@@ -515,6 +515,7 @@ def _toggle_card(*, platform: str, user_id: str) -> _Screen:
     except card_module.CardPaymentError as exc:
         return _gateway_screen(platform=platform, user_id=user_id, note=f"❌ {exc}")
     audit(
+        notify=True,
         admin_id=user_id,
         platform=platform,
         action="card_update",
@@ -552,6 +553,7 @@ def _gateway_action(value: str, *, platform: str, user_id: str) -> _Screen:
     except ConfigError as exc:
         return _gateway_screen(platform=platform, user_id=user_id, note=f"❌ {exc}")
     audit(
+        notify=True,
         admin_id=user_id,
         platform=platform,
         action="gateway_cfg",
@@ -650,6 +652,7 @@ def _ai_action(action: str, raw_id: str, *, platform: str, user_id: str) -> _Scr
     except AIKeyError as exc:
         return _ai_screen(platform=platform, note=f"❌ {exc}")
     audit(
+        notify=True,
         admin_id=user_id,
         platform=platform,
         action="ai_key_toggle" if action == "tgl" else "ai_key_delete",
@@ -790,6 +793,7 @@ def _crm_action(action: str, uid: str, *, platform: str, user_id: str) -> _Scree
         except SubscriptionError as exc:
             return _user_card(uid=uid, platform=platform, note=f"❌ {exc}")
         audit(
+            notify=True,
             admin_id=user_id,
             platform=platform,
             action="gift_plan",
@@ -816,6 +820,7 @@ def _crm_action(action: str, uid: str, *, platform: str, user_id: str) -> _Scree
     except WalletError as exc:
         return _user_card(uid=uid, platform=platform, note=f"❌ {exc}")
     audit(
+        notify=True,
         admin_id=user_id,
         platform=platform,
         action="balance_adj",
@@ -938,6 +943,7 @@ def _logs_toggle(*, platform: str, user_id: str) -> _Screen:
     new_state = not bool(current.get("enabled"))
     merged = channel.set_settings({"enabled": new_state}, updated_by=user_id)
     audit(
+        notify=True,
         admin_id=user_id,
         platform=platform,
         action="logs_cfg",
@@ -1127,6 +1133,7 @@ def _audit(
         from apps.adminpanel.restrictions import audit as audit_row
 
         audit_row(
+            notify=True,
             admin_id=str(user_id),
             platform=platform,
             action=action[:20],
@@ -1303,6 +1310,7 @@ def _consume_ai_key(*, platform: str, chat_id: str, user_id: str, value: str) ->
         _reply(platform, chat_id, _ai_screen(platform=platform, note=f"❌ {exc}"))
         return
     audit(
+        notify=True,
         admin_id=user_id,
         platform=platform,
         action="ai_key_add",
@@ -1329,6 +1337,7 @@ def _consume_join_channel(*, platform: str, chat_id: str, user_id: str, value: s
     if raw.lower() in {"off", "none", "-", "خاموش"}:
         bot_settings.set_value(bot_settings.CHANNEL_KEY, "", updated_by=user_id)
         audit(
+            notify=True,
             admin_id=user_id,
             platform=platform,
             action="join_channel",
@@ -1347,6 +1356,7 @@ def _consume_join_channel(*, platform: str, chat_id: str, user_id: str, value: s
 
     bot_settings.set_value(bot_settings.CHANNEL_KEY, raw, updated_by=user_id)
     audit(
+        notify=True,
         admin_id=user_id,
         platform=platform,
         action="join_channel",
@@ -1392,6 +1402,7 @@ def _consume_log_channel(*, platform: str, chat_id: str, user_id: str, value: st
         )
         return
     audit(
+        notify=True,
         admin_id=user_id,
         platform=platform,
         action="logs_cfg",

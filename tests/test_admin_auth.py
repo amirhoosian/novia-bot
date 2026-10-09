@@ -5,6 +5,9 @@ These tests prove that:
 * the Telegram bot and the WebApp resolve the same identity through
   :class:`apps.adminpanel.auth.AdminAuth`;
 * an Admin can never manage Admins, the Owner, or escalate itself;
+* admin management writes through the one record service the bot commands
+  use, so every surface accepts the same permission keys and re-activates a
+  removed admin the same way;
 * role changes are visible immediately to both interfaces (the database is
   the only source of truth);
 * the domain services authorize, audit, and never bypass the wallet layer.
@@ -165,6 +168,37 @@ def test_owner_only_permissions_cannot_be_granted(owner) -> None:
         AdminAuth.set_permissions(
             actor=_identity(owner), user_id="999", permissions=["admins.manage"]
         )
+
+
+def test_admin_management_writes_through_the_shared_service(owner) -> None:
+    """The auth API and the bot commands change one and the same record."""
+    from apps.adminpanel.models import AdminUser
+
+    AdminAuth.grant_admin(actor=_identity(owner), user_id="910", permissions=["users.view"])
+    row = AdminUser.objects.get(user_id="910", platform=PLATFORM)
+    assert row.is_active is True
+    assert row.permissions == ["users.view"]
+    assert _identity("910").can("users.view") is True
+
+    AdminAuth.revoke_admin(actor=_identity(owner), user_id="910")
+    assert _identity("910").is_admin is False
+
+    # A removed admin is re-activated, never stuck behind the tombstone.
+    AdminAuth.grant_admin(actor=_identity(owner), user_id="910", permissions=["statistics.view"])
+    row.refresh_from_db()
+    assert row.is_active is True
+    assert row.permissions == ["statistics.view"]
+    assert _identity("910").can("statistics.view") is True
+
+
+def test_granting_an_active_admin_is_refused_on_every_surface(owner, sub_admin) -> None:
+    """Adding an admin twice means the same thing from the API and the bot."""
+    from apps.adminpanel.services import AdminError, AdminService
+
+    with pytest.raises(AuthorizationError):
+        AdminAuth.grant_admin(actor=_identity(owner), user_id=sub_admin, permissions=["users"])
+    with pytest.raises(AdminError):
+        AdminService.add_sub_admin(user_id=sub_admin, added_by=owner, permissions="users")
 
 
 # --- Bot / WebApp synchronization ------------------------------------------

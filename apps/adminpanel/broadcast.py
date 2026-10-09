@@ -145,6 +145,7 @@ def _audit(
         from apps.adminpanel.restrictions import audit
 
         audit(
+            notify=True,
             admin_id=admin_id or "-",
             platform=platform,
             action="broadcast",

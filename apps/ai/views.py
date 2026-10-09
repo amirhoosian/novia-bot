@@ -61,6 +61,7 @@ def admin_ai_keys(request, caller):
     except AIKeyError as exc:
         return _bad(str(exc))
     audit(
+        notify=True,
         admin_id=caller,
         platform=PLATFORM,
         action="aikey_cfg",
@@ -99,6 +100,7 @@ def admin_ai_key_update(request, caller):
     except AIKeyError as exc:
         return _bad(str(exc))
     audit(
+        notify=True,
         admin_id=caller,
         platform=PLATFORM,
         action="aikey_cfg",

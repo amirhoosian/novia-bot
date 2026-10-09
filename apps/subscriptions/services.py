@@ -237,6 +237,7 @@ class SubscriptionService:
         source: str = "manual",
         payment=None,
         extend: bool = True,
+        days: int | None = None,
     ) -> Subscription:
         """Activate (or extend) a subscription for a user.
 
@@ -248,6 +249,8 @@ class SubscriptionService:
             payment: Optional related payment row.
             extend: When the user already has a valid subscription, extend it
                 instead of replacing the expiry date.
+            days: Override the plan duration (admin gifts use it so the number
+                of days shown to the admin is the number of days granted).
 
         Returns:
             The created/updated :class:`Subscription`.
@@ -264,9 +267,10 @@ class SubscriptionService:
             if extend and subscription.expires_at and subscription.is_valid
             else now
         )
+        duration = int(plan.duration_days) if days is None else int(days)
         subscription.plan = plan
         subscription.started_at = subscription.started_at or now
-        subscription.expires_at = base + timedelta(days=int(plan.duration_days))
+        subscription.expires_at = base + timedelta(days=duration)
         subscription.is_active = True
         subscription.source = source
         # A fresh activation re-arms the one-time expiry event for later.
@@ -420,13 +424,17 @@ class SubscriptionService:
         return subscription.is_active
 
     @staticmethod
-    def grant_free(*, user_id: str, platform: str | None = None, days: int = 30) -> Subscription:
+    def grant_free(
+        *, user_id: str, platform: str | None = None, days: int | None = None
+    ) -> Subscription:
         """Grant the free plan to a user (used by admins).
 
         Args:
             user_id: Platform user id.
             platform: Platform name.
-            days: Duration in days when the free plan is missing.
+            days: Duration actually granted; ``None`` uses the plan's own
+                ``duration_days``. The panel's 7-day gift passes ``7`` so the
+                message, the audit row and the expiry all agree.
 
         Returns:
             The active :class:`Subscription`.
@@ -441,16 +449,29 @@ class SubscriptionService:
         if plan is None:
             raise SubscriptionError("پلن رایگان تعریف نشده است.")
         return SubscriptionService.activate(
-            user_id=user_id, plan=plan, platform=platform, source="admin"
+            user_id=user_id,
+            plan=plan,
+            platform=platform,
+            source="admin",
+            days=days,
         )
 
     @staticmethod
     def stats() -> dict[str, int]:
-        """Return subscription statistics for the admin panel."""
+        """Return subscription statistics for the admin panel.
+
+        ``expires_at = NULL`` never expires (``Subscription.is_valid`` treats
+        the row as valid), so those rows must count as active — filtering on
+        ``expires_at__gt`` alone silently hides perpetual subscriptions.
+        """
+        from django.db.models import Q
+
         now = timezone.now()
         return {
             "total": Subscription.objects.count(),
-            "active": Subscription.objects.filter(is_active=True, expires_at__gt=now).count(),
+            "active": Subscription.objects.filter(is_active=True)
+            .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+            .count(),
             "expired": Subscription.objects.filter(expires_at__lt=now).count(),
             "exemptions": Exemption.objects.filter(is_active=True).count(),
             "discounts": Discount.objects.filter(is_active=True).count(),

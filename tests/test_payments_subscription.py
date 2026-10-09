@@ -273,6 +273,38 @@ class TestSubscriptions:
         assert stats["total"] == 1
         assert stats["active"] == 1
 
+    def test_grant_free_honors_a_custom_duration(self) -> None:
+        """The panel offers 7/30/90 days; the plan length must not win."""
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        plan = Plan.objects.create(
+            code="free", title="رایگان", price=0, is_default=True, duration_days=30
+        )
+        assert plan.duration_days == 30
+
+        sub = SubscriptionService.grant_free(user_id="5", days=7)
+
+        assert sub.expires_at is not None
+        assert sub.expires_at <= timezone.now() + timedelta(days=7, minutes=1)
+        assert sub.expires_at > timezone.now() + timedelta(days=6)
+
+        # With no override the plan's own duration still applies.
+        default_days = SubscriptionService.grant_free(user_id="6")
+        assert default_days.expires_at is not None
+        assert default_days.expires_at <= timezone.now() + timedelta(days=30, minutes=1)
+
+    def test_perpetual_subscription_counts_as_active(self) -> None:
+        """A row with no expiry never expires — it must not be undercounted."""
+        plan = Plan.objects.create(code="pro", title="حرفه‌ای", price=50000, duration_days=30)
+        SubscriptionService.activate(user_id="1", plan=plan)  # expires in 30 days
+        Subscription.objects.create(user_id="2", plan=plan, is_active=True, expires_at=None)
+
+        stats = SubscriptionService.stats()
+        assert stats["total"] == 2
+        assert stats["active"] == 2  # both are valid: is_valid() says so
+
     def test_subscription_str(self) -> None:
         plan = Plan.objects.create(code="pro", title="حرفه‌ای", price=50000)
         sub = SubscriptionService.activate(user_id="1", plan=plan)

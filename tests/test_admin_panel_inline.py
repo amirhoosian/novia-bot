@@ -492,9 +492,18 @@ def test_the_crm_finds_a_user_charges_and_gifts(env, outbox, free_plan):
     assert AdminAuditLog.objects.filter(action="balance_adj").exists()
 
     press("adm:crm:gift:4242", callback_id="cb4")
-    assert Subscription.objects.filter(platform=PLATFORM, user_id="4242", is_active=True).exists()
+    gifted = Subscription.objects.filter(platform=PLATFORM, user_id="4242", is_active=True).get()
     assert "✅ هدیه ۷ روز اشتراک فعال شد." in last_edit(outbox)[0]
     assert AdminAuditLog.objects.filter(action="gift_plan").exists()
+    # The message promises 7 days, so the row must expire in 7 — not in the
+    # free plan's own 30.
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    assert gifted.expires_at is not None
+    assert gifted.expires_at <= timezone.now() + timedelta(days=7, minutes=1)
+    assert gifted.expires_at > timezone.now() + timedelta(days=6)
 
 
 def test_an_unknown_crm_id_is_a_clean_error_screen(env, outbox, free_plan):

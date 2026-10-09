@@ -103,6 +103,11 @@ urlpatterns = [
                 admin_api.webapp_admin_stats,
                 name="webapp-admin-stats",
             ),
+            path(
+                "api/v1/webapp/admin/sales/",
+                admin_api.webapp_admin_sales,
+                name="webapp-admin-sales",
+            ),
         ]
         if FEATURE_FLAGS["WEBAPP"]
         else []

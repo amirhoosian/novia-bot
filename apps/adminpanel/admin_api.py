@@ -88,7 +88,10 @@ def webapp_admin_permissions(request):
 @api_view(["GET", "POST"])
 @permission_classes([permissions.AllowAny])
 def webapp_admin_users(request):
-    """Search users (``?q=``) or list recent ones.
+    """List the most recent users, or search when ``?q=`` (or ``q``) is set.
+
+    An empty query is "show me users", not "nothing matched": the WebApp users
+    tab opens without a query and must not come back empty.
 
     Returns:
         ``200`` with a list of ``{user_id, name, username, role, is_banned}``.
@@ -99,12 +102,14 @@ def webapp_admin_users(request):
     if not identity.can("users.view"):
         return _forbidden("⛔️ شما دسترسی مشاهده کاربران را ندارید.")
 
-    query = ""
     if request.method == "POST":
         query = str((request.data or {}).get("q") or "")
     else:
         query = str(request.query_params.get("q") or "")
-    users = AdminService.search_users(query=query, platform=PLATFORM, limit=20)
+    if query.strip():
+        users = AdminService.search_users(query=query, platform=PLATFORM, limit=20)
+    else:
+        users = AdminService.recent_users(platform=PLATFORM, limit=20)
     return Response({"ok": True, "users": users})
 
 
@@ -277,3 +282,41 @@ def webapp_admin_stats(request):
             ],
         }
     )
+
+
+@api_view(["GET", "POST"])
+@permission_classes([permissions.AllowAny])
+def webapp_admin_sales(request):
+    """Read or flip the global sales window (``sales.manage``).
+
+    ``GET`` answers ``{"open": bool}``; ``POST`` takes
+    ``{"open": true, "reason": "..."}``. The switch, the audit row and the
+    owner alert all come from
+    :meth:`apps.adminpanel.domain.AdminService.set_sales`, so the WebApp and
+    the Telegram ``/admin_sales`` command behave identically.
+
+    Returns:
+        ``200`` with the resulting state, ``403`` without the permission.
+    """
+    identity, error = _identity(request)
+    if error is not None:
+        return error
+    if not identity.can("sales.manage"):
+        return _forbidden(
+            "⛔️ کنترل فروش فقط برای مدیر اصلی (مالک) یا ادمین دارای دسترسی " "«sales.manage» است."
+        )
+    from apps.core import bot_settings
+
+    if request.method == "GET":
+        return Response({"ok": True, "open": bot_settings.sales_open()})
+
+    body = request.data or {}
+    open_ = bool(body.get("open"))
+    reason = str(body.get("reason") or "").strip()
+    try:
+        state = AdminService.set_sales(actor=identity, open_=open_, reason=reason)
+    except AuthorizationError as exc:
+        return _forbidden(str(exc))
+    except AdminError as exc:
+        return _bad(str(exc))
+    return Response({"ok": True, "open": state})

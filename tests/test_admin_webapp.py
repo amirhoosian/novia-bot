@@ -3,11 +3,16 @@
 The frontend may hide what a caller may not do, but these tests prove the
 backend rejects unauthorized direct requests — a hidden button is not
 security.
+
+The users tab additionally proves its list contract: an opened (query-less)
+request answers with the most recent users of this platform, while a query
+narrows it down to the matches.
 """
 
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import pytest
 
@@ -30,6 +35,7 @@ BAN = "/api/v1/webapp/admin/ban/"
 SPECIAL = "/api/v1/webapp/admin/special/"
 STATS = "/api/v1/webapp/admin/stats/"
 PERMISSIONS = "/api/v1/webapp/admin/permissions/"
+SALES = "/api/v1/webapp/admin/sales/"
 
 
 @pytest.fixture
@@ -117,6 +123,34 @@ def test_owner_can_search_and_fetch_user(client, env, target_user) -> None:
     detail = get(client, USER_DETAIL, OWNER)
     assert detail.status_code == 200
     assert detail.json()["user"]["username"] == "ali"
+
+
+def test_an_opened_users_tab_lists_recent_users(client, env, target_user) -> None:
+    """Opening the users tab (GET, no ``q``) must not come back empty."""
+    UserProfile.objects.create(platform=PLATFORM, user_id="9002", first_name="Nas")
+
+    response = get(client, USERS, OWNER)
+
+    assert response.status_code == 200
+    assert {u["user_id"] for u in response.json()["users"]} == {TARGET, "9002"}
+
+
+def test_an_empty_search_box_lists_recent_users(client, env, target_user) -> None:
+    """``{"q": ""}`` from the search box means "show me users" as well."""
+    response = post(client, USERS, {"q": ""}, OWNER)
+
+    assert response.status_code == 200
+    assert [u["user_id"] for u in response.json()["users"]] == [TARGET]
+
+
+def test_the_recent_list_stays_on_this_platform(client, env, target_user) -> None:
+    """Users of another platform never appear in the list."""
+    UserProfile.objects.create(platform="bale", user_id="9003", first_name="Bale")
+
+    response = get(client, USERS, OWNER)
+
+    assert response.status_code == 200
+    assert {u["user_id"] for u in response.json()["users"]} == {TARGET}
 
 
 def test_owner_can_ban(client, env, target_user) -> None:
@@ -217,6 +251,8 @@ def test_admin_without_stats_permission_is_rejected(
         (WALLET, "POST", {"user_id": TARGET, "amount": 1, "reason": "x"}),
         (BAN, "POST", {"user_id": TARGET, "banned": True, "reason": "x"}),
         (SPECIAL, "POST", {"user_id": TARGET, "special": True, "reason": "x"}),
+        (SALES, "GET", None),
+        (SALES, "POST", {"open": False}),
     ],
 )
 def test_every_route_requires_authentication(
@@ -239,6 +275,8 @@ def test_every_route_requires_authentication(
         (WALLET, "POST", {"user_id": TARGET, "amount": 1, "reason": "x"}),
         (BAN, "POST", {"user_id": TARGET, "banned": True, "reason": "x"}),
         (SPECIAL, "POST", {"user_id": TARGET, "special": True, "reason": "x"}),
+        (SALES, "GET", None),
+        (SALES, "POST", {"open": False}),
     ],
 )
 def test_every_route_rejects_normal_users(client, env, target_user, url, method, payload) -> None:
@@ -321,3 +359,59 @@ def test_admin_cannot_escalate_through_the_role_endpoint(client, env, target_use
     assert response.status_code == 403
     identity = AdminAuth.resolve(user_id=SUB_ADMIN, platform=PLATFORM)
     assert identity.is_owner is False
+
+
+# --- sales window (shared with Telegram ``/admin_sales``) --------------------
+
+
+def test_owner_reads_and_flips_the_sales_window(client, env) -> None:
+    """The WebApp drives the very same switch the Telegram command drives."""
+    from apps.adminpanel.models import AdminAuditLog
+    from apps.core import bot_settings
+
+    state = get(client, SALES, OWNER)
+    assert state.status_code == 200
+    assert state.json()["open"] is True
+
+    with patch("apps.platforms.registry.get_connector"):
+        response = post(client, SALES, {"open": False, "reason": "تست"}, OWNER)
+
+    assert response.status_code == 200
+    assert response.json()["open"] is False
+    assert bot_settings.sales_open() is False
+    assert AdminAuditLog.objects.filter(action="sales_closed", admin_id=OWNER).exists()
+
+
+def test_admin_without_sales_permission_is_refused(client, env, limited_admin) -> None:
+    """Hiding the button is not security: the endpoint re-checks the key."""
+    from apps.core import bot_settings
+
+    assert get(client, SALES, limited_admin).status_code == 403
+
+    response = post(client, SALES, {"open": False}, limited_admin)
+
+    assert response.status_code == 403
+    assert response.json()["ok"] is False
+    assert bot_settings.sales_open() is True
+
+
+def test_admin_with_sales_permission_can_close_sales(client, env) -> None:
+    """``sales.manage`` is the whole authorization rule, on both interfaces."""
+    from apps.adminpanel.models import AdminAuditLog
+    from apps.core import bot_settings
+
+    AdminUser.objects.create(
+        user_id="701",
+        platform=PLATFORM,
+        role=AdminRole.SUB,
+        permissions=["sales.manage"],
+        is_active=True,
+    )
+
+    with patch("apps.platforms.registry.get_connector"):
+        response = post(client, SALES, {"open": False}, "701")
+
+    assert response.status_code == 200
+    assert response.json()["open"] is False
+    assert bot_settings.sales_open() is False
+    assert AdminAuditLog.objects.filter(action="sales_closed", admin_id="701").exists()

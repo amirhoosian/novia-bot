@@ -265,12 +265,13 @@ def handle_admin_add(handler: CommandHandler, chat_id: str, user_id: str, cmd: s
         handler.send_message(
             chat_id,
             "ℹ️ نحوه استفاده:\n/admin_add «شناسه» [دسترسی‌ها]\n\n"
-            "مثال: /admin_add 123456 stats,wallet",
+            "مثال: /admin_add 123456 stats,wallet\n"
+            "تفکیکی: /admin_add 123456 users.view,wallet.adjust",
         )
         return
     target = parts[1]
     perms = parts[2] if len(parts) > 2 else ""
-    if is_main_admin(user_id):
+    if is_main_admin(user_id, handler.platform_name):
         try:
             admin = AdminService.add_sub_admin(
                 user_id=target,
@@ -299,7 +300,7 @@ def handle_admin_remove(handler: CommandHandler, chat_id: str, user_id: str, cmd
         return
     target = parts[1]
     try:
-        if is_main_admin(user_id):
+        if is_main_admin(user_id, handler.platform_name):
             ok = AdminService.remove_admin(user_id=target, platform=handler.platform_name)
             handler.send_message(
                 chat_id,
@@ -319,6 +320,7 @@ def handle_admin_perms(handler: CommandHandler, chat_id: str, user_id: str, cmd:
             chat_id,
             "ℹ️ نحوه استفاده:\n/admin_perms «شناسه» «دسترسی‌ها»\n\n"
             "مثال: /admin_perms 123456 stats,wallet\n"
+            "تفکیکی: /admin_perms 123456 users.view,wallet.adjust\n"
             "برای حذف همه دسترسی‌ها: /admin_perms 123456 -",
         )
         return
@@ -327,7 +329,7 @@ def handle_admin_perms(handler: CommandHandler, chat_id: str, user_id: str, cmd:
     if perms.strip() == "-":
         perms = ""
     try:
-        if is_main_admin(user_id):
+        if is_main_admin(user_id, handler.platform_name):
             new_perms = AdminService.set_permissions(
                 user_id=target, permissions=perms, platform=handler.platform_name
             )
@@ -351,16 +353,23 @@ def handle_admin_toggle_subscription(
     target = parts[1]
     if not _require(handler, chat_id, user_id, "subscription"):
         return
-    if is_main_admin(user_id):
+    if is_main_admin(user_id, handler.platform_name):
         from apps.subscriptions.services import SubscriptionService
 
         state = SubscriptionService.toggle(user_id=target, platform=handler.platform_name)
         if state is None:
             handler.send_message(chat_id, f"کاربر {target} اشتراکی ندارد.")
-        else:
-            handler.send_message(
-                chat_id, f"✅ اشتراک {target} {'فعال' if state else 'غیرفعال'} شد."
-            )
+            return
+        restrictions.audit(
+            admin_id=user_id,
+            platform=handler.platform_name,
+            action="subscription_toggle",
+            target_id=target,
+            reason="تغییر دستی وضعیت اشتراک",
+            detail={"is_active": bool(state)},
+            notify=True,
+        )
+        handler.send_message(chat_id, f"✅ اشتراک {target} {'فعال' if state else 'غیرفعال'} شد.")
         return
     _ask_approval(
         handler,
@@ -419,6 +428,15 @@ def handle_admin_plan_create(handler: CommandHandler, chat_id: str, user_id: str
     except SubscriptionError as exc:
         handler.send_message(chat_id, f"❌ {exc}")
         return
+    restrictions.audit(
+        admin_id=user_id,
+        platform=handler.platform_name,
+        action="plan_create",
+        target_id=plan.code,
+        reason="ساخت پلن از فرمان ادمین",
+        detail={"price": int(plan.price), "duration_days": int(plan.duration_days)},
+        notify=True,
+    )
     handler.send_message(chat_id, f"✅ پلن «{plan.title}» ساخته شد (کد: {plan.code}).")
 
 
@@ -454,10 +472,24 @@ def handle_admin_plan_edit(handler: CommandHandler, chat_id: str, user_id: str, 
     if plan is None:
         handler.send_message(chat_id, "❌ پلن پیدا نشد.")
         return
+    before = {
+        "title": plan.title,
+        "price": int(plan.price),
+        "duration_days": int(plan.duration_days),
+    }
     for key, value in payload.items():
         setattr(plan, key, value)
     plan.full_clean(exclude=["code"])
     plan.save()
+    restrictions.audit(
+        admin_id=user_id,
+        platform=handler.platform_name,
+        action="plan_update",
+        target_id=plan.code,
+        reason="ویرایش پلن از فرمان ادمین",
+        detail={"before": before, "after": dict(payload)},
+        notify=True,
+    )
     handler.send_message(chat_id, f"✅ پلن «{plan.title}» به‌روزرسانی شد.")
 
 
@@ -481,7 +513,17 @@ def handle_admin_plan_delete(handler: CommandHandler, chat_id: str, user_id: str
     elif plan.subscriptions.exists():
         handler.send_message(chat_id, "❌ این پلن برای کاربران فعال است و حذف نمی‌شود.")
     else:
+        title, price = plan.title, int(plan.price)
         plan.delete()
+        restrictions.audit(
+            admin_id=user_id,
+            platform=handler.platform_name,
+            action="plan_delete",
+            target_id=code,
+            reason="حذف پلن از فرمان ادمین",
+            detail={"title": title, "price": price},
+            notify=True,
+        )
         handler.send_message(chat_id, f"✅ پلن {code} حذف شد.")
 
 
@@ -516,6 +558,15 @@ def handle_admin_discount(handler: CommandHandler, chat_id: str, user_id: str, c
         discount.title = title
         discount.is_active = True
         discount.save()
+    restrictions.audit(
+        admin_id=user_id,
+        platform=handler.platform_name,
+        action="discount_create",
+        target_id=discount.code,
+        reason=title,
+        detail={"percent": discount.percent, "created": bool(created)},
+        notify=True,
+    )
     handler.send_message(
         chat_id,
         f"✅ تخفیف «{discount.title}» با کد {discount.code} ({discount.percent}٪) "
@@ -547,12 +598,16 @@ def handle_admin_wallet_edit(handler: CommandHandler, chat_id: str, user_id: str
     except restrictions.RestrictionError as exc:
         handler.send_message(chat_id, f"❌ {exc}")
         return
-    if is_main_admin(user_id):
+    if is_main_admin(user_id, handler.platform_name):
         from apps.wallet.services import WalletError, WalletService
 
         try:
             txn = WalletService.adjust(
-                user_id=target, amount=amount, description=reason, performed_by=user_id
+                user_id=target,
+                amount=amount,
+                description=reason,
+                performed_by=user_id,
+                platform=handler.platform_name,
             )
         except WalletError as exc:
             handler.send_message(chat_id, f"❌ {exc}")
@@ -667,24 +722,47 @@ def handle_admin_maintenance(handler: CommandHandler, chat_id: str, user_id: str
     enabled = parts[1].lower() in {"on", "روشن"}
     message = parts[2].strip() if len(parts) > 2 else ""
     notice = bot_settings.set_maintenance(enabled=enabled, message=message, updated_by=user_id)
+    restrictions.audit(
+        admin_id=user_id,
+        platform=handler.platform_name,
+        action="maintenance_on" if enabled else "maintenance_off",
+        target_id="maintenance",
+        reason=message or "تغییر وضعیت تعمیرات",
+        detail={"enabled": enabled},
+        notify=True,
+    )
     state = "🔴 ربات متوقف شد" if enabled else "🟢 ربات دوباره فعال شد"
     handler.send_message(chat_id, f"{state}\n📌 پیام: {notice}")
 
 
 def handle_admin_sales(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
-    """``/admin_sales on|off`` — open/close the sales window (owner only)."""
+    """``/admin_sales on|off`` — open/close the sales window.
+
+    The owner always holds ``sales.manage``; a sub-admin needs it granted
+    explicitly (``ADMIN_PERMISSIONS["sales.manage"]``). The switch itself is
+    flipped by :meth:`apps.adminpanel.domain.AdminService.set_sales`, the same
+    service the WebApp sales control calls.
+    """
     from apps.core import bot_settings
+
+    from .auth import AdminAuth
 
     parts = cmd.split()
     if len(parts) < 2 or parts[1].lower() not in {"on", "off", "باز", "بسته"}:
         state = "باز ✅" if bot_settings.sales_open() else "بسته ❌"
         handler.send_message(chat_id, f"ℹ️ وضعیت فروش: {state}\nنحوه استفاده: /admin_sales on|off")
         return
-    if not rbac.can(user_id, "global_settings", platform=handler.platform_name):
-        handler.send_message(chat_id, rbac.deny_message("global_settings"))
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=handler.platform_name)
+    if not identity.can("sales.manage"):
+        handler.send_message(
+            chat_id,
+            "⛔️ کنترل فروش فقط برای مدیر اصلی (مالک) یا ادمین دارای دسترسی " "«sales.manage» است.",
+        )
         return
     open_ = parts[1].lower() in {"on", "باز"}
-    bot_settings.set_sales(open_=open_, updated_by=user_id)
+    from .domain import AdminService as DomainAdminService
+
+    DomainAdminService.set_sales(actor=identity, open_=open_)
     handler.send_message(
         chat_id,
         (
@@ -697,23 +775,28 @@ def handle_admin_sales(handler: CommandHandler, chat_id: str, user_id: str, cmd:
 
 def handle_admin_perm_toggle(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_perm_toggle <user_id> <permission>`` — flip one admin permission."""
+    from apps.core.permissions import ALL_PERMISSIONS
+
+    from .auth import ADMIN_PERMISSIONS, OWNER_ONLY_ACTIONS
+
     parts = cmd.split()
     if len(parts) < 3:
-        from apps.core.permissions import ALL_PERMISSIONS
-
         handler.send_message(
             chat_id,
             "ℹ️ نحوه استفاده:\n/admin_perm_toggle «شناسه» «دسترسی»\n\n"
-            f"دسترسی‌های مجاز: {', '.join(ALL_PERMISSIONS)}",
+            f"دسترسی‌های مجاز: {', '.join(ALL_PERMISSIONS)}\n"
+            f"دسترسی‌های تفکیکی: {', '.join(ADMIN_PERMISSIONS)}",
         )
         return
     if not rbac.can(user_id, "manage_admins", platform=handler.platform_name):
         handler.send_message(chat_id, rbac.deny_message("manage_admins"))
         return
-    from apps.core.permissions import ALL_PERMISSIONS
 
     target, permission = parts[1], parts[2].strip().lower()
-    if permission not in ALL_PERMISSIONS:
+    if permission in OWNER_ONLY_ACTIONS:
+        handler.send_message(chat_id, f"❌ دسترسی «{permission}» فقط برای مالک است.")
+        return
+    if permission not in set(ALL_PERMISSIONS) | set(ADMIN_PERMISSIONS):
         handler.send_message(chat_id, f"❌ دسترسی نامعتبر است: {permission}")
         return
     record = AdminService.get(target, handler.platform_name)
@@ -753,16 +836,29 @@ def handle_admin_delete_user(handler: CommandHandler, chat_id: str, user_id: str
     from apps.wallet.models import Wallet
 
     counts = {
-        "wallet": Wallet.objects.filter(user_id=target).delete()[0],
-        "payments": Payment.objects.filter(user_id=target).delete()[0],
-        "subscription": Subscription.objects.filter(user_id=target).delete()[0],
+        "wallet": Wallet.objects.filter(user_id=target, platform=handler.platform_name).delete()[0],
+        "payments": Payment.objects.filter(user_id=target, platform=handler.platform_name).delete()[
+            0
+        ],
+        "subscription": Subscription.objects.filter(
+            user_id=target, platform=handler.platform_name
+        ).delete()[0],
     }
+    restrictions.audit(
+        admin_id=user_id,
+        platform=handler.platform_name,
+        action="user_deleted",
+        target_id=target,
+        reason="حذف داده‌های کاربر",
+        detail=counts,
+        notify=True,
+    )
     handler.send_message(chat_id, f"✅ اطلاعات {target} حذف شد: {counts}")
 
 
 def handle_admin_approvals(handler: CommandHandler, chat_id: str, user_id: str, _cmd: str) -> None:
     """``/admin_approvals`` — list pending approval requests (main admin)."""
-    if not is_main_admin(user_id):
+    if not is_main_admin(user_id, handler.platform_name):
         _deny(handler, chat_id)
         return
     pending = AdminService.pending_approvals()
@@ -790,7 +886,7 @@ def handle_admin_grant(handler: CommandHandler, chat_id: str, user_id: str, cmd:
     plan_code = parts[2] if len(parts) > 2 else ""
     if not _require(handler, chat_id, user_id, "subscription"):
         return
-    if is_main_admin(user_id):
+    if is_main_admin(user_id, handler.platform_name):
         try:
             if plan_code:
                 plan = SubscriptionService.get_plan(plan_code)
@@ -798,13 +894,32 @@ def handle_admin_grant(handler: CommandHandler, chat_id: str, user_id: str, cmd:
                     handler.send_message(chat_id, "❌ پلن پیدا نشد.")
                     return
                 subscription = SubscriptionService.activate(
-                    user_id=target, plan=plan, source="admin"
+                    user_id=target,
+                    plan=plan,
+                    platform=handler.platform_name,
+                    source="admin",
                 )
             else:
-                subscription = SubscriptionService.grant_free(user_id=target)
+                subscription = SubscriptionService.grant_free(
+                    user_id=target, platform=handler.platform_name
+                )
         except SubscriptionError as exc:
             handler.send_message(chat_id, f"❌ {exc}")
             return
+        restrictions.audit(
+            admin_id=user_id,
+            platform=handler.platform_name,
+            action="subscription_granted",
+            target_id=target,
+            reason="اعطای دستی اشتراک",
+            detail={
+                "plan": subscription.plan.code if subscription.plan else "",
+                "expires_at": (
+                    subscription.expires_at.isoformat() if subscription.expires_at else ""
+                ),
+            },
+            notify=True,
+        )
         handler.send_message(
             chat_id,
             f"✅ اشتراک {target} فعال شد "
@@ -817,7 +932,7 @@ def handle_admin_grant(handler: CommandHandler, chat_id: str, user_id: str, cmd:
         action=CriticalAction.TOGGLE_SUBSCRIPTION,
         requested_by=user_id,
         description=f"اعطای اشتراک به {target}",
-        payload={"user_id": target, "plan_code": plan_code},
+        payload={"user_id": target, "plan_code": plan_code, "grant": True},
     )
 
 

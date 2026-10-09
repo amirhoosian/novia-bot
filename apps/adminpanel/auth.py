@@ -223,32 +223,37 @@ class AdminAuth:
     def grant_admin(*, actor: Identity, user_id: str, permissions) -> None:
         """Create or re-activate an Admin row.
 
+        The row itself is written by
+        :meth:`apps.adminpanel.services.AdminService.add_sub_admin` — the one
+        implementation the bot commands, the approval executors and this API
+        all share — so every surface accepts the same permission keys and
+        re-activates a removed admin the same way.
+
         Args:
             actor: The acting identity — must be the owner.
             user_id: The user to promote.
             permissions: Legacy or granular permission keys.
 
         Raises:
-            AuthorizationError: When the actor is not the owner, or the
-                target is the owner.
+            AuthorizationError: When the actor is not the owner, the target
+                is the owner, or the target already is an active admin.
         """
         _require_owner(actor, "admins.manage")
         target = str(user_id)
         if is_main_admin(target, actor.platform):
             raise AuthorizationError("مدیر اصلی قابل تغییر نیست.")
         _validate_permissions(permissions)
-        from apps.adminpanel.models import AdminRole, AdminUser
+        from .services import AdminError, AdminService
 
-        AdminUser.objects.update_or_create(
-            user_id=target,
-            platform=actor.platform,
-            defaults={
-                "role": AdminRole.SUB,
-                "permissions": sorted(_normalize(permissions)),
-                "added_by": actor.user_id,
-                "is_active": True,
-            },
-        )
+        try:
+            AdminService.add_sub_admin(
+                user_id=target,
+                added_by=actor.user_id,
+                permissions=permissions,
+                platform=actor.platform,
+            )
+        except AdminError as exc:
+            raise AuthorizationError(str(exc)) from exc
 
     @staticmethod
     def revoke_admin(*, actor: Identity, user_id: str) -> None:
@@ -266,11 +271,12 @@ class AdminAuth:
         target = str(user_id)
         if is_main_admin(target, actor.platform):
             raise AuthorizationError("مدیر اصلی قابل حذف نیست.")
-        from apps.adminpanel.models import AdminRole, AdminUser
+        from .services import AdminError, AdminService
 
-        AdminUser.objects.filter(
-            user_id=target, platform=actor.platform, role=AdminRole.SUB
-        ).update(is_active=False)
+        try:
+            AdminService.remove_admin(user_id=target, platform=actor.platform)
+        except AdminError as exc:
+            raise AuthorizationError(str(exc)) from exc
 
     @staticmethod
     def set_permissions(*, actor: Identity, user_id: str, permissions) -> None:
@@ -283,18 +289,22 @@ class AdminAuth:
 
         Raises:
             AuthorizationError: When the actor is not the owner, the target
-                is the owner, or the payload contains an owner-only key.
+                is the owner, the payload contains an owner-only key, or no
+                active Admin record exists for the target.
         """
         _require_owner(actor, "admins.manage")
         target = str(user_id)
         if is_main_admin(target, actor.platform):
             raise AuthorizationError("دسترسی مدیر اصلی قابل تغییر نیست.")
         _validate_permissions(permissions)
-        from apps.adminpanel.models import AdminUser
+        from .services import AdminError, AdminService
 
-        AdminUser.objects.filter(user_id=target, platform=actor.platform).update(
-            permissions=sorted(_normalize(permissions))
-        )
+        try:
+            AdminService.set_permissions(
+                user_id=target, permissions=permissions, platform=actor.platform
+            )
+        except AdminError as exc:
+            raise AuthorizationError(str(exc)) from exc
 
 
 # --- helpers ---------------------------------------------------------------

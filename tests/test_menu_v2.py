@@ -66,7 +66,7 @@ def bare_handler() -> BaleCommandHandler:
 
 
 class TestKeyboardRows:
-    """The five spec keys plus the admin-only trigger row."""
+    """The five spec keys plus the two admin-only rows."""
 
     def test_regular_user_gets_exactly_the_five_spec_keys(self, main_admin) -> None:
         assert kb.menu_keyboard_for(USER_ID, "telegram") == USER_ROWS
@@ -74,11 +74,13 @@ class TestKeyboardRows:
     def test_the_admin_row_never_leaks_to_regular_users(self, main_admin) -> None:
         flat = [label for row in kb.menu_keyboard_for(USER_ID, "telegram") for label in row]
         assert kb.ADMIN_TRIGGER_LABEL not in flat
+        assert kb.ADMIN_PANEL_LABEL not in flat
 
     def test_the_owner_gets_the_panel_trigger_row_first(self, main_admin) -> None:
         rows = kb.menu_keyboard_for(ADMIN_ID, "telegram")
         assert rows[0] == [kb.ADMIN_TRIGGER_LABEL]
-        assert rows[1:] == USER_ROWS
+        assert rows[1] == [kb.ADMIN_PANEL_LABEL]
+        assert rows[2:] == USER_ROWS
 
     def test_a_sub_admin_gets_the_trigger_row_too(self, main_admin) -> None:
         from apps.adminpanel.models import AdminUser
@@ -86,7 +88,8 @@ class TestKeyboardRows:
         AdminUser.objects.create(user_id=SUB_ADMIN_ID, platform="telegram")
         rows = kb.menu_keyboard_for(SUB_ADMIN_ID, "telegram")
         assert rows[0] == [kb.ADMIN_TRIGGER_LABEL]
-        assert rows[1:] == USER_ROWS
+        assert rows[1] == [kb.ADMIN_PANEL_LABEL]
+        assert rows[2:] == USER_ROWS
 
     def test_menu_v2_off_restores_the_legacy_keyboard(self, main_admin, monkeypatch) -> None:
         monkeypatch.setitem(kb.FEATURE_FLAGS, "MENU_V2", False)

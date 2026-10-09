@@ -113,6 +113,47 @@ class TestAdminHierarchy:
         admin.save()
         assert not AdminService.has_permission(SUB, "wallet")
 
+    def test_normalize_permissions_keeps_granular_keys(self) -> None:
+        """The granular vocabulary the system checks is not dropped."""
+        assert normalize_permissions(["users.view", "stats"]) == ["stats", "users.view"]
+        assert normalize_permissions("users.view,wallet.adjust") == [
+            "users.view",
+            "wallet.adjust",
+        ]
+        # Owner-only keys are never stored on a sub-admin row.
+        assert normalize_permissions(["admins.manage", "users.view"]) == ["users.view"]
+        assert normalize_permissions("stats,bogus, wallet") == ["stats", "wallet"]
+
+    def test_granting_a_granular_permission_reaches_the_identity(self) -> None:
+        """A key the rest of the system checks survives the whole path."""
+        from apps.adminpanel.auth import AdminAuth
+
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="users.view")
+
+        identity = AdminAuth.resolve(user_id=SUB, platform="bale")
+        assert identity.can("users.view") is True
+        assert identity.can("wallet.view") is False
+
+    def test_a_removed_admin_can_be_added_back(self) -> None:
+        """Removal is a soft delete and must not block a later re-add."""
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        assert AdminService.remove_admin(user_id=SUB) is True
+        assert not AdminService.is_admin(SUB)
+
+        admin = AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="users.view")
+
+        assert admin.is_active is True
+        assert admin.permissions == ["users.view"]
+        assert AdminService.is_admin(SUB) is True
+
+    def test_changing_permissions_keeps_the_other_vocabulary(self) -> None:
+        """A new grant never wipes the keys already stored on the row."""
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="users.view")
+
+        new = AdminService.set_permissions(user_id=SUB, permissions=["stats", "users.view"])
+
+        assert new == ["stats", "users.view"]
+
 
 class TestApprovalFlow:
     """Critical actions need the main admin's [✅ تایید]."""
@@ -254,6 +295,77 @@ class TestApprovalFlow:
         )
         assert WalletService.history(user_id="8") == []
 
+    def test_grant_approval_activates_the_requested_plan(self) -> None:
+        """``/admin_grant`` queues a *grant*, not a toggle — see the payload."""
+        from apps.subscriptions.models import Plan
+        from apps.subscriptions.services import SubscriptionService
+
+        Plan.objects.create(code="pro", title="حرفه‌ای", price=50000, duration_days=30)
+        approval = AdminService.request_approval(
+            action=CriticalAction.TOGGLE_SUBSCRIPTION,
+            requested_by=SUB,
+            description="اعطای اشتراک به 42",
+            payload={"user_id": "42", "plan_code": "pro", "grant": True},
+        )
+
+        message = AdminService.decide(
+            approval_id=approval.pk,
+            approved=True,
+            decided_by=MAIN,
+            executor=get_executor(CriticalAction.TOGGLE_SUBSCRIPTION.value),
+        )
+
+        assert "✅" in message
+        subscription = SubscriptionService.get(user_id="42")
+        assert subscription is not None
+        assert subscription.is_active is True
+        assert subscription.plan is not None and subscription.plan.code == "pro"
+
+    def test_grant_approval_without_a_plan_grants_the_free_one(self) -> None:
+        from apps.subscriptions.models import Plan
+        from apps.subscriptions.services import SubscriptionService
+
+        Plan.objects.create(code="free", title="رایگان", price=0, is_default=True)
+        approval = AdminService.request_approval(
+            action=CriticalAction.TOGGLE_SUBSCRIPTION,
+            requested_by=SUB,
+            description="اعطای اشتراک رایگان",
+            payload={"user_id": "43", "plan_code": "", "grant": True},
+        )
+
+        message = AdminService.decide(
+            approval_id=approval.pk,
+            approved=True,
+            decided_by=MAIN,
+            executor=get_executor(CriticalAction.TOGGLE_SUBSCRIPTION.value),
+        )
+
+        assert "✅" in message
+        assert SubscriptionService.get(user_id="43") is not None
+
+    def test_toggle_approval_still_toggles(self) -> None:
+        from apps.subscriptions.models import Plan
+        from apps.subscriptions.services import SubscriptionService
+
+        plan = Plan.objects.create(code="pro", title="حرفه‌ای", price=50000, duration_days=30)
+        SubscriptionService.activate(user_id="44", plan=plan)
+        approval = AdminService.request_approval(
+            action=CriticalAction.TOGGLE_SUBSCRIPTION,
+            requested_by=SUB,
+            description="تغییر وضعیت",
+            payload={"user_id": "44"},
+        )
+
+        message = AdminService.decide(
+            approval_id=approval.pk,
+            approved=True,
+            decided_by=MAIN,
+            executor=get_executor(CriticalAction.TOGGLE_SUBSCRIPTION.value),
+        )
+
+        assert "غیرفعال" in message
+        assert SubscriptionService.get(user_id="44").is_active is False
+
     def test_approval_buttons(self) -> None:
         buttons = approval_buttons(42)
         assert buttons[0][1] == "appr:ok:42"
@@ -364,6 +476,41 @@ class TestAdminCommands:
         handler, sent = make_handler()
         handler.handle_command("1", MAIN, f"/admin_add {SUB} stats")
         assert "از قبل مدیر" in sent[0]
+
+    def test_admin_add_accepts_granular_permissions(self) -> None:
+        """``/admin_add`` stores the key the WebApp and the panel actually check."""
+        handler, sent = make_handler()
+        handler.handle_command("1", MAIN, "/admin_add 999 users.view")
+        assert "users.view" in sent[0]
+        assert AdminUser.objects.get(user_id="999").permissions == ["users.view"]
+
+    def test_admin_add_after_remove_reactivates_the_admin(self) -> None:
+        """A removed admin comes back instead of staying blocked forever."""
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        handler, sent = make_handler()
+        handler.handle_command("1", MAIN, f"/admin_remove {SUB}")
+        handler.handle_command("1", MAIN, f"/admin_add {SUB} users.view")
+
+        assert "حذف شد" in sent[0]
+        assert "اضافه شد" in sent[1]
+        record = AdminUser.objects.get(user_id=SUB)
+        assert record.is_active is True
+        assert record.permissions == ["users.view"]
+
+    def test_admin_perm_toggle_accepts_a_granular_key(self) -> None:
+        """The toggle speaks the same vocabulary as ``/admin_perms``."""
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="users.view")
+        handler, sent = make_handler()
+        handler.handle_command("1", MAIN, f"/admin_perm_toggle {SUB} wallet.adjust")
+
+        assert "فعال شد" in sent[0]
+        assert AdminUser.objects.get(user_id=SUB).permissions == ["users.view", "wallet.adjust"]
+
+    def test_admin_perm_toggle_never_stores_an_owner_only_key(self) -> None:
+        handler, sent = make_handler()
+        handler.handle_command("1", MAIN, f"/admin_perm_toggle {SUB} admins.manage")
+
+        assert "فقط برای مالک" in sent[-1]
 
     def test_admin_add_by_sub_admin_is_denied(self) -> None:
         """A sub-admin can never create admins — not even by asking."""
@@ -584,3 +731,47 @@ class TestAdminCommands:
 
     def test_stats_overview_is_persian(self) -> None:
         assert "آمار کلی" in AdminService.overview()
+
+
+class TestSubscriptionApprovalsAndPlatform:
+    """The grant path a sub-admin starts, and the per-platform owner rule."""
+
+    def test_sub_admin_grant_queues_a_grant_payload(self) -> None:
+        from apps.subscriptions.models import Plan
+
+        Plan.objects.create(code="pro", title="حرفه‌ای", price=50000, duration_days=30)
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="subscription")
+        handler, sent = make_handler()
+
+        with patch("apps.platforms.registry.get_connector"):
+            handler.handle_command("1", SUB, "/admin_grant 42 pro")
+
+        approval = PendingApproval.objects.filter(action=CriticalAction.TOGGLE_SUBSCRIPTION).first()
+        assert approval is not None
+        assert approval.payload.get("grant") is True
+        assert approval.payload.get("plan_code") == "pro"
+        assert "انتظار" in sent[-1]
+
+    def test_owner_check_is_scoped_to_the_command_platform(self, monkeypatch) -> None:
+        """The Bale owner is the owner on Bale — even when Telegram is active."""
+        monkeypatch.setenv("ACTIVE_PLATFORM", "telegram")
+        monkeypatch.setenv("TELEGRAM_ADMIN_USER_ID", "1008962574")
+        monkeypatch.setenv("BALE_ADMIN_USER_ID", "999")
+        handler, sent = make_handler()  # platform_name == "bale"
+
+        handler.handle_command("1", "999", "/admin_add 555 stats")
+
+        assert AdminService.get("555", "bale") is not None
+        assert all(not text.startswith("⛔️") for text in sent)
+
+    def test_owner_of_another_platform_has_no_power_here(self, monkeypatch) -> None:
+        """The Telegram id must never gain owner powers on Bale."""
+        monkeypatch.setenv("ACTIVE_PLATFORM", "telegram")
+        monkeypatch.setenv("TELEGRAM_ADMIN_USER_ID", "1008962574")
+        monkeypatch.setenv("BALE_ADMIN_USER_ID", "999")
+        handler, sent = make_handler()
+
+        handler.handle_command("1", "1008962574", "/admin_add 556 stats")
+
+        assert AdminService.get("556", "bale") is None
+        assert "مدیر اصلی" in sent[-1]

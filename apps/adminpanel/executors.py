@@ -24,6 +24,7 @@ def _wallet_edit(approval: PendingApproval) -> str:
         amount=data["amount"],
         description=data.get("description", "اصلاح توسط مدیر اصلی"),
         performed_by=approval.decided_by or "main",
+        platform=approval.platform,
     )
     return f"موجودی {data['user_id']} به {txn.balance_after:,} رسید."
 
@@ -35,20 +36,47 @@ def _delete_user(approval: PendingApproval) -> str:
     from apps.wallet.models import Wallet
 
     user_id = str(approval.payload["user_id"])
+    # Scoped to the approval's platform: deleting on one platform must never
+    # wipe the same id's rows on another.
+    platform = approval.platform
     counts = {
-        "wallet": Wallet.objects.filter(user_id=user_id).delete()[0],
-        "payments": Payment.objects.filter(user_id=user_id).delete()[0],
-        "subscription": Subscription.objects.filter(user_id=user_id).delete()[0],
+        "wallet": Wallet.objects.filter(user_id=user_id, platform=platform).delete()[0],
+        "payments": Payment.objects.filter(user_id=user_id, platform=platform).delete()[0],
+        "subscription": Subscription.objects.filter(user_id=user_id, platform=platform).delete()[0],
     }
     return f"اطلاعات کاربر {user_id} حذف شد: {counts}"
 
 
 def _toggle_subscription(approval: PendingApproval) -> str:
-    """Flip a user's subscription state."""
-    from apps.subscriptions.services import SubscriptionService
+    """Toggle a user's subscription, or grant one when the request says so.
 
-    user_id = str(approval.payload["user_id"])
-    state = SubscriptionService.toggle(user_id=user_id)
+    ``/admin_grant`` queues the same critical action as
+    ``/admin_toggle_subscription``; the ``grant`` flag in the payload is what
+    tells the executor apart, so an approved grant really activates a plan
+    instead of flipping (and failing on) a subscription the user has none of.
+    """
+    from apps.subscriptions.services import SubscriptionError, SubscriptionService
+
+    data = approval.payload
+    user_id = str(data["user_id"])
+    platform = approval.platform
+    try:
+        if data.get("grant"):
+            plan_code = str(data.get("plan_code") or "")
+            if plan_code:
+                plan = SubscriptionService.get_plan(plan_code)
+                if plan is None:
+                    return f"❌ پلن «{plan_code}» پیدا نشد."
+                subscription = SubscriptionService.activate(
+                    user_id=user_id, plan=plan, platform=platform, source="admin"
+                )
+            else:
+                subscription = SubscriptionService.grant_free(user_id=user_id, platform=platform)
+            title = subscription.plan.title if subscription.plan else "—"
+            return f"✅ اشتراک {user_id} فعال شد ({title})."
+        state = SubscriptionService.toggle(user_id=user_id, platform=platform)
+    except SubscriptionError as exc:
+        return f"❌ {exc}"
     if state is None:
         return f"کاربر {user_id} اشتراکی ندارد."
     return f"اشتراک {user_id} {'فعال' if state else 'غیرفعال'} شد."
@@ -109,6 +137,7 @@ def _admin_add(approval: PendingApproval) -> str:
             user_id=str(data["user_id"]),
             added_by=approval.decided_by or "main",
             permissions=data.get("permissions", ""),
+            platform=approval.platform,
         )
     except AdminError as exc:
         return str(exc)
@@ -120,7 +149,9 @@ def _admin_remove(approval: PendingApproval) -> str:
     from .services import AdminError, AdminService
 
     try:
-        AdminService.remove_admin(user_id=str(approval.payload["user_id"]))
+        AdminService.remove_admin(
+            user_id=str(approval.payload["user_id"]), platform=approval.platform
+        )
     except AdminError as exc:
         return str(exc)
     return f"مدیر {approval.payload['user_id']} حذف شد."
@@ -133,7 +164,9 @@ def _admin_perms(approval: PendingApproval) -> str:
     data = approval.payload
     try:
         perms = AdminService.set_permissions(
-            user_id=str(data["user_id"]), permissions=data.get("permissions", "")
+            user_id=str(data["user_id"]),
+            permissions=data.get("permissions", ""),
+            platform=approval.platform,
         )
     except AdminError as exc:
         return str(exc)

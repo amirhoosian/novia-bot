@@ -81,6 +81,41 @@ class StatsSnapshot:
     files_total: int
 
 
+def _normalize_query(query: str) -> str:
+    """Normalize a user lookup query: trim it and drop the leading ``@``.
+
+    Every admin surface (bot panel, WebApp tabs, CRM card) funnels its query
+    through this helper so ``" @ali "``, ``"@ali"`` and ``"ali"`` always mean
+    the same thing.
+
+    Args:
+        query: Raw text as typed.
+
+    Returns:
+        The normalized text (``""`` when nothing is left).
+    """
+    return str(query or "").strip().lstrip("@")
+
+
+def _user_row(profile, platform: str) -> dict:
+    """Serialize a profile into the row shape every user listing returns.
+
+    Args:
+        profile: A :class:`apps.users.models.UserProfile`.
+        platform: Platform the row is resolved for (roles are per platform).
+
+    Returns:
+        ``{user_id, name, username, role, is_banned}``.
+    """
+    return {
+        "user_id": profile.user_id,
+        "name": profile.display_name,
+        "username": profile.username or "",
+        "role": AdminAuth.resolve(user_id=profile.user_id, platform=platform).role,
+        "is_banned": bool(profile.is_banned),
+    }
+
+
 class AdminService:
     """Shared administrative operations for Bot and WebApp."""
 
@@ -89,6 +124,12 @@ class AdminService:
     @staticmethod
     def search_users(*, query: str, platform: str, limit: int = 15) -> list[dict]:
         """Find users by numeric id, username or name.
+
+        The fuzzy tier of the shared lookup rules (:meth:`resolve_profile` is
+        the precise one): an all-digit query is an identifier, so it matches an
+        exact id or username instead of any row containing those digits; any
+        other text matches username or names case-insensitively. Everything is
+        scoped to ``platform``.
 
         Args:
             query: Raw search text — a Telegram id, ``@username``, a bare
@@ -102,17 +143,20 @@ class AdminService:
         """
         from apps.users.models import UserProfile
 
-        q = (query or "").strip().lstrip("@")
+        q = _normalize_query(query)
         if not q:
             return []
-        rows = list(
-            UserProfile.objects.filter(
+        profiles = UserProfile.objects.filter(platform=platform)
+        if q.isdigit():
+            match = Q(user_id=q) | Q(username__iexact=q)
+        else:
+            match = (
                 Q(user_id__icontains=q)
                 | Q(username__icontains=q)
                 | Q(first_name__icontains=q)
                 | Q(last_name__icontains=q)
-            ).order_by("-last_seen_at")[:limit]
-        )
+            )
+        rows = list(profiles.filter(match).order_by("-last_seen_at")[:limit])
         if not rows and q.isdigit():
             # The user exists in the wallet/payment ledger but never sent a
             # message — worth surfacing rather than returning nothing.
@@ -128,16 +172,60 @@ class AdminService:
                         "is_banned": False,
                     }
                 ]
-        return [
-            {
-                "user_id": r.user_id,
-                "name": r.display_name,
-                "username": r.username or "",
-                "role": AdminAuth.resolve(user_id=r.user_id, platform=platform).role,
-                "is_banned": bool(r.is_banned),
-            }
-            for r in rows
-        ]
+        return [_user_row(r, platform) for r in rows]
+
+    @staticmethod
+    def resolve_profile(*, query: str, platform: str):
+        """Find exactly one profile by precise id or username.
+
+        The lookup behind "open this customer": an all-digit query is a user
+        id (falling back to a username of the same digits), anything else is a
+        case-insensitive username. Used by the CRM card and by the panel — one
+        rule, one place, scoped to ``platform``.
+
+        Args:
+            query: Raw search text — a Telegram id or ``@username``.
+            platform: Platform name.
+
+        Returns:
+            The :class:`~apps.users.models.UserProfile`, or ``None`` when
+            nothing matches (including an empty query).
+        """
+        from apps.users.models import UserProfile
+
+        text = _normalize_query(query)
+        if not text:
+            return None
+        if text.isdigit():
+            profile = UserProfile.objects.filter(platform=platform, user_id=text).first()
+            if profile is not None:
+                return profile
+        return (
+            UserProfile.objects.filter(platform=platform, username__iexact=text)
+            .order_by("-last_seen_at")
+            .first()
+        )
+
+    @staticmethod
+    def recent_users(*, platform: str, limit: int = 20) -> list[dict]:
+        """List the most recently seen users of ``platform``.
+
+        This is the answer to "show me users" — an empty search is *not* the
+        same as "nothing found", so listings that start without a query fall
+        back to this instead of :meth:`search_users`.
+
+        Args:
+            platform: Platform name.
+            limit: Maximum rows returned.
+
+        Returns:
+            A list of ``{user_id, name, username, role, is_banned}`` dicts,
+            newest first. Empty when the platform has no users yet.
+        """
+        from apps.users.models import UserProfile
+
+        rows = UserProfile.objects.filter(platform=platform).order_by("-last_seen_at")[:limit]
+        return [_user_row(r, platform) for r in rows]
 
     @staticmethod
     def snapshot(*, user_id: str, platform: str) -> UserSnapshot:
@@ -317,6 +405,45 @@ class AdminService:
             notify=True,
         )
 
+    @staticmethod
+    def set_sales(*, actor: Identity, open_: bool, reason: str = "") -> bool:
+        """Open or close the global sales window.
+
+        This is the one place that flips the switch: the Telegram
+        ``/admin_sales`` command and the WebApp sales control both call it, so
+        neither interface can diverge in permission, audit or notification.
+
+        Args:
+            actor: The acting identity — needs ``sales.manage``.
+            open_: ``True`` to allow purchases again.
+            reason: Audit reason; a plain description is used when empty.
+
+        Returns:
+            The resulting window state.
+
+        Raises:
+            AuthorizationError: When the actor lacks ``sales.manage``.
+            AdminError: When the switch cannot be written.
+        """
+        AdminAuth.authorize(actor, "sales.manage")
+
+        from apps.core import bot_settings
+
+        previous = bot_settings.sales_open()
+        try:
+            bot_settings.set_sales(open_=bool(open_), updated_by=actor.user_id)
+        except Exception as exc:  # pragma: no cover - the store is local JSON
+            raise AdminError(f"تغییر وضعیت فروش ممکن نشد: {exc}") from exc
+        _audit(
+            actor=actor,
+            action="sales_opened" if open_ else "sales_closed",
+            target_id="sales",
+            reason=(str(reason or "").strip() or ("باز کردن فروش" if open_ else "بستن فروش")),
+            detail={"open": bool(open_), "previous": previous},
+            notify=True,
+        )
+        return bot_settings.sales_open()
+
     # --- reports ---
 
     @staticmethod
@@ -405,15 +532,23 @@ def _file_count_total(platform: str) -> int:
 
 
 def _active_subscription_count(platform: str) -> int:
-    """Number of users with a valid subscription (active, unexpired)."""
+    """Number of users with a valid subscription (active, never expired).
+
+    Rows without an ``expires_at`` never expire (``Subscription.is_valid``
+    counts them), so they are included here too — otherwise the dashboard
+    premium count and the subscription service disagree.
+    """
+    from django.db.models import Q
     from django.utils import timezone
 
     from apps.subscriptions.models import Subscription
 
     now = timezone.now()
-    return Subscription.objects.filter(
-        platform=platform, is_active=True, expires_at__gt=now
-    ).count()
+    return (
+        Subscription.objects.filter(platform=platform, is_active=True)
+        .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+        .count()
+    )
 
 
 def _plan_title(user_id: str, platform: str) -> str:
@@ -448,31 +583,17 @@ def _audit(
         detail: Extra metadata.
         notify: Whether to alert the owner.
     """
-    from apps.adminpanel.restrictions import audit, notify_owner
+    from apps.adminpanel.restrictions import record_action
 
-    try:
-        audit(
-            admin_id=actor.user_id,
-            platform=actor.platform,
-            action=action,
-            target_id=str(target_id),
-            reason=reason,
-            detail=detail or {},
-        )
-    except Exception:  # pragma: no cover - audit must not lose the mutation
-        logger.exception("Audit write failed for %s on %s", action, target_id)
-
-    if notify:
-        try:
-            notify_owner(
-                actor.platform,
-                admin_name=str(actor.user_id),
-                kind=action,
-                target=str(target_id),
-                reason=reason,
-            )
-        except Exception:  # pragma: no cover - an alert failure is cosmetic
-            logger.exception("Owner notification failed for %s", action)
+    record_action(
+        admin_id=actor.user_id,
+        platform=actor.platform,
+        action=action,
+        target_id=str(target_id),
+        reason=reason,
+        detail=detail or {},
+        notify=notify,
+    )
 
 
 # Imported late to keep the module import graph shallow.

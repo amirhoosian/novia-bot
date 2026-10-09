@@ -38,12 +38,49 @@ class RestrictionKind:
     ALL = (BAN, RESTRICT, FINE, UNBAN)
 
     #: Restriction id → Persian label (used in confirmations and alerts).
+    #: ``manual_adjust`` is not a :data:`ALL` restriction — it is the audit id
+    #: a direct ``/admin_wallet`` top-up uses — but it is reported the same way.
     LABELS = {
         BAN: "مسدودسازی",
         RESTRICT: "محدودسازی",
         FINE: "جریمه مالی",
         UNBAN: "رفع مسدودی",
+        "manual_adjust": "تغییر دستی موجودی کیف پول",
     }
+
+
+#: Admin action id → Persian label used in owner alerts.
+#: Unknown ids fall back to the raw id so nothing is ever hidden from the owner.
+ACTION_LABELS: dict[str, str] = {
+    "wallet_adjusted": "تغییر موجودی کیف پول",
+    "balance_adj": "تغییر موجودی کیف پول",
+    "user_banned": "مسدودسازی کاربر",
+    "user_unbanned": "رفع مسدودی کاربر",
+    "special_granted": "اعطای وضعیت ویژه",
+    "special_revoked": "لغو وضعیت ویژه",
+    "gift_plan": "هدیه اشتراک",
+    "subscription_toggle": "تغییر وضعیت اشتراک",
+    "subscription_granted": "اعطای اشتراک",
+    "sales_closed": "بستن فروش",
+    "sales_opened": "باز کردن فروش",
+    "maintenance_on": "فعال‌سازی حالت تعمیر",
+    "maintenance_off": "خروج از حالت تعمیر",
+    "plan_create": "ایجاد پلن",
+    "plan_update": "ویرایش پلن",
+    "plan_state": "تغییر وضعیت پلن",
+    "plan_delete": "حذف پلن",
+    "coupon_create": "ایجاد کد تخفیف",
+    "coupon_state": "تغییر وضعیت کد تخفیف",
+    "discount_create": "ایجاد تخفیف",
+    "admin_added": "افزودن ادمین",
+    "admin_removed": "حذف ادمین",
+    "admin_perms": "تغییر دسترسی ادمین",
+    "user_deleted": "حذف کاربر",
+    "gateway_cfg": "تغییر درگاه پرداخت",
+    "card_update": "تغییر کارت مقصد پرداخت",
+    "limits_cfg": "تغییر محدودیت‌های پرداخت",
+    "settings_changed": "تغییر پیکربندی ربات",
+}
 
 
 def require_reason(reason: str) -> str:
@@ -112,6 +149,7 @@ def audit(
     target_id: str,
     reason: str,
     detail: dict | None = None,
+    notify: bool = False,
 ):
     """Record one restriction in the audit log.
 
@@ -122,13 +160,14 @@ def audit(
         target_id: Target user id.
         reason: Mandatory reason.
         detail: Extra context (amount, previous state …).
+        notify: Alert the owner once the row is written (never raises).
 
     Returns:
         The created :class:`~apps.adminpanel.models.AdminAuditLog` row.
     """
     from .models import AdminAuditLog
 
-    return AdminAuditLog.objects.create(
+    row = AdminAuditLog.objects.create(
         admin_id=str(admin_id),
         platform=platform,
         action=action,
@@ -136,6 +175,19 @@ def audit(
         reason=reason[:255],
         detail=detail or {},
     )
+    if notify:
+        notify_owner_text(
+            platform,
+            action_alert(
+                admin_name=admin_display_name(str(admin_id), platform),
+                admin_id=str(admin_id),
+                action=action,
+                target_id=str(target_id),
+                reason=reason,
+                detail=detail,
+            ),
+        )
+    return row
 
 
 def notify_owner(platform: str, *, admin_name: str, kind: str, target: str, reason: str) -> bool:
@@ -152,14 +204,109 @@ def notify_owner(platform: str, *, admin_name: str, kind: str, target: str, reas
         ``True`` when the message left the process.
     """
     try:
+        text = alert_text(admin_name=admin_name, kind=kind, target=target, reason=reason)
+    except Exception:  # pragma: no cover - never raises by contract
+        logger.exception("Restriction alert could not be built (%s)", kind)
+        return False
+    return notify_owner_text(platform, text)
+
+
+def notify_owner_text(platform: str, text: str) -> bool:
+    """Send one pre-built alert to the SuperAdmin (never raises).
+
+    Args:
+        platform: Platform to send on.
+        text: Ready-to-send message.
+
+    Returns:
+        ``True`` when the message left the process.
+    """
+    try:
         from apps.platforms.registry import get_connector
 
-        text = alert_text(admin_name=admin_name, kind=kind, target=target, reason=reason)
         get_connector(platform).send_message(str(main_admin_id(platform)), text)
         return True
-    except Exception:  # an alert failure must not lose the restriction itself
-        logger.exception("Restriction alert could not be sent (%s)", kind)
+    except Exception:  # an alert failure must never break the mutation
+        logger.exception("Owner alert could not be sent on %s", platform)
         return False
+
+
+def action_alert(
+    *,
+    admin_name: str,
+    admin_id: str,
+    action: str,
+    target_id: str,
+    reason: str,
+    detail: dict | None = None,
+) -> str:
+    """Build the owner alert for a completed administrative action.
+
+    Args:
+        admin_name: Human label for the acting admin.
+        admin_id: Acting admin id.
+        action: Action id (see :data:`ACTION_LABELS`).
+        target_id: Affected user/row id.
+        reason: The reason the admin gave.
+        detail: Optional before/after metadata.
+
+    Returns:
+        A ready-to-send multi-line message.
+    """
+    import json
+
+    lines = [
+        "🔔 اقدام مدیر ثبت شد",
+        f"ادمین: {admin_name} ({admin_id})",
+        f"عملیات: {ACTION_LABELS.get(action, action)}",
+        f"هدف: {target_id}",
+        f"دلیل: {reason or '—'}",
+    ]
+    if detail:
+        payload = json.dumps(detail, ensure_ascii=False, default=str)
+        lines.append(f"جزئیات: {payload[:200]}")
+    stamp = timezone.localtime(timezone.now()).strftime("%Y-%m-%d %H:%M")
+    lines.append(f"زمان: {stamp}")
+    return "\n".join(lines)
+
+
+def record_action(
+    *,
+    admin_id: str,
+    platform: str,
+    action: str,
+    target_id: str,
+    reason: str = "",
+    detail: dict | None = None,
+    notify: bool = True,
+) -> None:
+    """Record one completed admin action and alert the owner.
+
+    This is the single choke point every administrative mutation uses: one
+    :class:`~apps.adminpanel.models.AdminAuditLog` writer and one owner
+    notification path, neither of which may break the mutation it describes.
+
+    Args:
+        admin_id: Acting admin id.
+        platform: Platform name.
+        action: Action id.
+        target_id: Affected user/row id.
+        reason: Reason given by the admin.
+        detail: Optional before/after metadata.
+        notify: Whether the owner must be alerted.
+    """
+    try:
+        audit(
+            admin_id=admin_id,
+            platform=platform,
+            action=action,
+            target_id=str(target_id),
+            reason=reason,
+            detail=detail or {},
+            notify=notify,
+        )
+    except Exception:  # pragma: no cover - audit must not lose the mutation
+        logger.exception("Audit write failed for %s on %s", action, target_id)
 
 
 def _set_banned(platform: str, target: str, banned: bool, reason: str) -> dict:
@@ -311,14 +458,18 @@ def audit_lines(limit: int = 10) -> str:
 
 
 __all__ = [
+    "ACTION_LABELS",
     "RestrictionError",
     "RestrictionKind",
+    "action_alert",
     "admin_display_name",
     "alert_text",
     "apply_restriction",
     "audit",
     "audit_lines",
     "notify_owner",
+    "notify_owner_text",
     "recent",
+    "record_action",
     "require_reason",
 ]

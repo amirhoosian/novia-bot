@@ -86,21 +86,21 @@ def _require_reason(reason: str, *, actor: str = "") -> str:
     raise BillingError("دلیل عملیات الزامی است.")
 
 
-def _audit(*, admin_id: str, action: str, target_id: str, reason: str, detail: dict) -> None:
-    """Append one immutable audit row (never raises into the caller)."""
-    from apps.adminpanel.restrictions import audit
+def _audit(
+    *, admin_id: str, action: str, target_id: str, reason: str, detail: dict, notify: bool = True
+) -> None:
+    """Record one immutable audit row and alert the owner (never raises)."""
+    from apps.adminpanel.restrictions import record_action
 
-    try:
-        audit(
-            admin_id=str(admin_id),
-            platform=default_platform(),
-            action=action,
-            target_id=str(target_id)[:191],
-            reason=reason,
-            detail=detail,
-        )
-    except Exception:  # pragma: no cover - audit must not break the operation
-        logger.exception("Audit row %s for %s failed", action, target_id)
+    record_action(
+        admin_id=str(admin_id),
+        platform=default_platform(),
+        action=action,
+        target_id=str(target_id)[:191],
+        reason=reason,
+        detail=detail,
+        notify=notify,
+    )
 
 
 def _active_plan_payload(field: str, *, user_id: str, platform: str | None = None) -> dict:

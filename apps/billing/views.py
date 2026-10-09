@@ -357,6 +357,7 @@ def admin_config_gateway(request, caller):
     from apps.adminpanel.restrictions import audit
 
     audit(
+        notify=True,
         admin_id=caller,
         platform=PLATFORM,
         action="gateway_cfg",
@@ -394,6 +395,7 @@ def admin_config_limits(request, caller):
     except ConfigError as exc:
         return _bad(str(exc))
     audit(
+        notify=True,
         admin_id=caller,
         platform=PLATFORM,
         action="limits_cfg",
@@ -446,6 +448,7 @@ def admin_cards(request, caller):
     except card_module.CardPaymentError as exc:
         return _bad(str(exc))
     audit(
+        notify=True,
         admin_id=caller,
         platform=PLATFORM,
         action="card_update",
@@ -484,6 +487,7 @@ def admin_card_update(request, caller):
     except card_module.CardPaymentError as exc:
         return _bad(str(exc))
     audit(
+        notify=True,
         admin_id=caller,
         platform=PLATFORM,
         action="card_update",

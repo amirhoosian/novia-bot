@@ -44,6 +44,7 @@
     adminBan: "/api/v1/webapp/admin/ban/",
     adminSpecial: "/api/v1/webapp/admin/special/",
     adminStats: "/api/v1/webapp/admin/stats/",
+    adminSales: "/api/v1/webapp/admin/sales/",
     // Super-admin commercial panel (owner-only: everyone else gets a 403).
     plans: "/api/v1/admin/plans/",
     planUpdate: "/api/v1/admin/plans/update/",
@@ -83,7 +84,7 @@
     chat: [],
     // Admin panel: active tab + the payloads each tab renders from.
     adminTab: "overview",
-    admin: { plans: [], coupons: [], config: null, analytics: null, profile: null, aiKeys: null },
+    admin: { plans: [], coupons: [], config: null, analytics: null, profile: null, aiKeys: null, sales: null },
     // Authoritative role/permission snapshot from the shared Admin API.
     adminPerms: { role: "free", is_owner: false, permissions: [], loaded: false },
     adminUser: null,
@@ -714,12 +715,52 @@
     if (S.adminTab === "overview") {
       return '<div id="admin-kpis" class="grid grid-cols-2 gap-2">' +
         '<div class="skeleton h-20"></div><div class="skeleton h-20"></div></div>' +
+        '<div id="admin-sales"></div>' +
         '<div id="admin-toptools"></div>';
     }
     if (S.adminTab === "users") {
       return adminUsersShell();
     }
     return skel;
+  }
+
+  function salesCard() {
+    /* Sales window control — shown only to callers holding ``sales.manage``;
+       the server re-checks the same permission on every call. */
+    var open = typeof S.admin.sales === "boolean" ? S.admin.sales : null;
+    var state = open === null
+      ? '<span class="text-[12px] text-muted">…</span>'
+      : (open
+        ? '<span class="text-[12px] text-ok font-bold">● باز است</span>'
+        : '<span class="text-[12px] text-warn font-bold">● بسته است</span>');
+    return '<div class="glass p-4 flex items-center justify-between gap-3">' +
+        '<div>' +
+          '<p class="font-bold text-sm">🛒 کنترل فروش</p>' +
+          '<p class="text-[11px] text-muted">خرید پلن و شارژ کیف پول — ' + state + "</p>" +
+        "</div>" +
+        (open === null ? "" :
+          '<button data-act="sales-toggle" data-open="' + (open ? "0" : "1") +
+          '" class="btn-ghost px-3 py-2 text-[12px] font-bold shrink-0">' +
+          (open ? "⏸ بستن فروش" : "▶️ باز کردن فروش") + "</button>") +
+      "</div>";
+  }
+
+  function renderSalesCard() {
+    var box = el("admin-sales");
+    if (!box) { return; }
+    box.innerHTML = canDo("sales.manage") ? salesCard() : "";
+  }
+
+  function loadSalesState() {
+    /* Fire-and-forget: the sales card is filled as soon as the state lands. */
+    if (!canDo("sales.manage")) { renderSalesCard(); return; }
+    if (typeof S.admin.sales === "boolean") { renderSalesCard(); }
+    call(API.adminSales, { method: "GET" }).then(function (res) {
+      if (res.ok && res.data && res.data.ok) {
+        S.admin.sales = !!res.data.open;
+        renderSalesCard();
+      }
+    });
   }
 
   function adminUsersShell() {
@@ -1217,6 +1258,7 @@
       return;
     }
     if (tab === "overview") {
+      loadSalesState();
       if (!canDo("statistics.view")) {
         call(API.adminOverview, { method: "POST" }).then(function (res) {
           if (res.ok && res.data.ok) { renderAdminData(res.data); }
@@ -1336,6 +1378,20 @@
       return;
     }
     if (act === "export") { exportCsv(arg); return; }
+
+    if (act === "sales-toggle") {
+      var wantOpen = target.getAttribute("data-open") === "1";
+      adminPost(API.adminSales, { open: wantOpen }).then(function (res) {
+        if (res.ok && res.data.ok) {
+          S.admin.sales = !!res.data.open;
+          renderSalesCard();
+          toast(wantOpen ? "فروش باز شد" : "فروش بسته شد", "ok");
+        } else {
+          toast((res.data && res.data.error) || "تغییر وضعیت فروش ممکن نشد", "err");
+        }
+      });
+      return;
+    }
 
     if (act === "plan-save") {
       var reason = requireReason("plans-reason");

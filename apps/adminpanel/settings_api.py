@@ -150,6 +150,7 @@ def _audit(caller: str, action: str, reason: str) -> None:
         from apps.adminpanel.restrictions import audit
 
         audit(
+            notify=True,
             admin_id=str(caller or "-"),
             platform=PLATFORM,
             action=action[:20],

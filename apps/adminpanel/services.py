@@ -22,6 +22,7 @@ from apps.core.permissions import (
     main_admin_id,
 )
 
+from .auth import ADMIN_PERMISSIONS, OWNER_ONLY_ACTIONS
 from .models import AdminRole, AdminUser, ApprovalStatus, CriticalAction, PendingApproval
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,13 @@ class AdminError(Exception):
 
 def normalize_permissions(raw: Any) -> list[str]:
     """Normalise a permission input into a clean list of keys.
+
+    Both vocabularies of the permission model are accepted: the legacy flat
+    keys (``stats``, ``wallet`` …) and the granular keys the rest of the
+    system checks (``users.view``, ``wallet.adjust`` …), so granting a
+    granular key no longer silently stores nothing. Unknown keys are dropped
+    and an owner-only key is never stored on a sub-admin — the owner holds
+    every permission through their identity, not through a row.
 
     Args:
         raw: List, comma/space separated string or ``None``.
@@ -52,7 +60,8 @@ def normalize_permissions(raw: Any) -> list[str]:
         items = [str(p).strip() for p in raw]
     else:
         items = [str(raw).strip()]
-    return sorted({p for p in items if p in ALL_PERMISSIONS})
+    known = set(ALL_PERMISSIONS) | set(ADMIN_PERMISSIONS)
+    return sorted({p for p in items if p in known and p not in OWNER_ONLY_ACTIONS})
 
 
 class AdminService:
@@ -146,15 +155,30 @@ class AdminService:
             The created/updated :class:`AdminUser`.
 
         Raises:
-            AdminError: If the id is the main admin or already an admin.
+            AdminError: If the id is the main admin or already an *active*
+                admin. A previously removed (deactivated) admin is
+                re-activated with the new permissions instead.
         """
         platform = platform or default_platform()
-        if is_main_admin(user_id):
+        if is_main_admin(user_id, platform):
             raise AdminError("این شناسه مدیر اصلی است.")
-        if AdminUser.objects.filter(user_id=str(user_id), platform=platform).exists():
-            raise AdminError("این کاربر از قبل مدیر است.")
+        key = str(user_id)
+        existing = AdminUser.objects.filter(user_id=key, platform=platform).first()
+        if existing is not None:
+            if existing.is_active:
+                raise AdminError("این کاربر از قبل مدیر است.")
+            # Removal is a soft delete: the tombstone must not block a later
+            # re-add, otherwise a removed admin could never come back.
+            existing.role = AdminRole.SUB
+            existing.permissions = normalize_permissions(permissions)
+            existing.added_by = str(added_by)
+            existing.is_active = True
+            existing.save(
+                update_fields=["role", "permissions", "added_by", "is_active", "updated_at"]
+            )
+            return existing
         return AdminUser.objects.create(
-            user_id=str(user_id),
+            user_id=key,
             platform=platform,
             role=AdminRole.SUB,
             permissions=normalize_permissions(permissions),
@@ -169,7 +193,7 @@ class AdminService:
             ``True`` when a record was deactivated.
         """
         platform = platform or default_platform()
-        if is_main_admin(user_id):
+        if is_main_admin(user_id, platform):
             raise AdminError("مدیر اصلی حذف نمی‌شود.")
         updated = AdminUser.objects.filter(
             user_id=str(user_id), platform=platform, role=AdminRole.SUB
@@ -266,6 +290,7 @@ class AdminService:
         approved: bool,
         decided_by: str,
         executor: Callable[[PendingApproval], str] | None = None,
+        platform: str | None = None,
     ) -> str:
         """Approve or reject a request and run the action on approval.
 
@@ -274,11 +299,13 @@ class AdminService:
             approved: ``True`` to approve, ``False`` to reject.
             decided_by: Id of the deciding admin (must be the main admin).
             executor: Callable that performs the queued action.
+            platform: Platform the decision is taken on (defaults to the
+                active one) — each platform has its own owner id.
 
         Returns:
             A Persian result message to send back to the main admin.
         """
-        if not is_main_admin(decided_by):
+        if not is_main_admin(decided_by, platform):
             return "⛔️ فقط مدیر اصلی می‌تواند درخواست‌ها را تایید یا رد کند."
 
         approval = PendingApproval.objects.filter(pk=approval_id).first()
@@ -306,8 +333,12 @@ class AdminService:
     # --- statistics ---
 
     @staticmethod
-    def stats() -> dict[str, int]:
+    def stats(platform: str | None = None) -> dict[str, int]:
         """Return the numbers shown in the admin "آمار" section.
+
+        Args:
+            platform: Platform to count admins and approvals for; defaults to
+                the active platform (an admin row belongs to one platform).
 
         Returns:
             Mapping of Persian-friendly counters.
@@ -316,6 +347,7 @@ class AdminService:
         from apps.subscriptions.services import SubscriptionService
         from apps.wallet.services import WalletService
 
+        name = platform or default_platform()
         payments = BalePaymentService.stats()
         subs = SubscriptionService.stats()
         wallets = WalletService.stats()
@@ -327,20 +359,23 @@ class AdminService:
             "revenue": payments["revenue"],
             "subscriptions": subs["total"],
             "active_subscriptions": subs["active"],
-            "admins": AdminUser.objects.filter(is_active=True).count(),
+            "admins": AdminUser.objects.filter(platform=name, is_active=True).count(),
             "pending_approvals": PendingApproval.objects.filter(
-                status=ApprovalStatus.PENDING
+                status=ApprovalStatus.PENDING, platform=name
             ).count(),
         }
 
     @staticmethod
-    def overview() -> str:
+    def overview(platform: str | None = None) -> str:
         """Build the Persian "آمار" report.
+
+        Args:
+            platform: Platform to count admins and approvals for.
 
         Returns:
             A ready-to-send multi-line report.
         """
-        data = AdminService.stats()
+        data = AdminService.stats(platform)
         return (
             "📊 آمار کلی ربات\n\n"
             f"👛 کیف پول‌ها: {data['wallets']} کیف پول / "

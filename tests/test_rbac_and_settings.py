@@ -236,6 +236,41 @@ class TestGlobalToggles:
         assert bot_settings.sales_open() is True
         assert all("مدیر اصلی" in text for text in sent)
 
+    def test_sub_admin_with_sales_permission_may_flip_the_window(self) -> None:
+        """``sales.manage`` is a routine permission, not an owner-only one."""
+        from apps.core import bot_settings
+
+        add_sub("sales.manage")
+        handler, sent = make_handler()
+
+        handler.handle_command("1", SUB, "/admin_sales off")
+        assert bot_settings.sales_open() is False
+        handler.handle_command("1", SUB, "/admin_sales on")
+        assert bot_settings.sales_open() is True
+        assert AdminAuditLog.objects.filter(action="sales_closed", admin_id=SUB).exists()
+        assert AdminAuditLog.objects.filter(action="sales_opened", admin_id=SUB).exists()
+        assert sent[0].startswith("⏸")
+
+    def test_sub_admin_without_sales_permission_is_refused(self) -> None:
+        from apps.core import bot_settings
+
+        add_sub("stats")
+        handler, sent = make_handler()
+
+        handler.handle_command("1", SUB, "/admin_sales off")
+
+        assert bot_settings.sales_open() is True
+        assert not AdminAuditLog.objects.filter(action="sales_closed").exists()
+        assert "sales.manage" in sent[-1]
+
+    def test_sales_change_alerts_the_owner(self) -> None:
+        handler, _sent = make_handler()
+        with patch("apps.platforms.registry.get_connector") as conn:
+            handler.handle_command("1", MAIN, "/admin_sales off")
+        text = conn.return_value.send_message.call_args[0][1]
+        assert str(MAIN) in conn.return_value.send_message.call_args[0][0]
+        assert "بستن فروش" in text
+
     def test_maintenance_gate_answers_the_webhook(self) -> None:
         from apps.bridge.views import BasePlatformWebhookAPIView, TelegramWebhookAPIView
         from apps.core import bot_settings
@@ -316,3 +351,53 @@ class TestGlobalToggles:
         handler, sent = make_handler()
         handler.handle_command("1", MAIN, f"/admin_perm_toggle {SUB} root")
         assert "نامعتبر" in sent[-1]
+
+
+class TestOwnerNotifications:
+    """Every material admin change is audited *and* reported to the owner."""
+
+    def test_maintenance_flip_is_audited_and_alerts(self) -> None:
+        handler, _sent = make_handler()
+        with patch("apps.platforms.registry.get_connector") as conn:
+            handler.handle_command("1", MAIN, "/admin_maintenance on")
+        assert AdminAuditLog.objects.filter(action="maintenance_on", admin_id=MAIN).exists()
+        assert "فعال‌سازی حالت تعمیر" in conn.return_value.send_message.call_args[0][1]
+
+    def test_plan_creation_is_audited_and_alerts(self) -> None:
+        handler, sent = make_handler()
+        with patch("apps.platforms.registry.get_connector") as conn:
+            handler.handle_command("1", MAIN, "/admin_plan_create sem نیم‌سال 200000 180")
+        assert "ساخته شد" in sent[-1]
+        row = AdminAuditLog.objects.get(action="plan_create", target_id="sem")
+        assert row.admin_id == MAIN
+        assert "ایجاد پلن" in conn.return_value.send_message.call_args[0][1]
+
+    def test_subscription_grant_is_audited_and_alerts(self) -> None:
+        from apps.subscriptions.models import Plan
+
+        Plan.objects.create(code="pro", title="حرفه‌ای", price=50000, duration_days=30)
+        handler, sent = make_handler()
+        with patch("apps.platforms.registry.get_connector") as conn:
+            handler.handle_command("1", MAIN, "/admin_grant 424242 pro")
+        assert "فعال شد" in sent[-1]
+        assert AdminAuditLog.objects.filter(
+            action="subscription_granted", target_id="424242"
+        ).exists()
+        assert "اعطای اشتراک" in conn.return_value.send_message.call_args[0][1]
+
+    def test_user_deletion_is_audited_and_alerts(self) -> None:
+        handler, sent = make_handler()
+        with patch("apps.platforms.registry.get_connector") as conn:
+            handler.handle_command("1", MAIN, f"/admin_delete_user {TARGET}")
+        assert "حذف شد" in sent[-1]
+        assert AdminAuditLog.objects.filter(action="user_deleted", target_id=TARGET).exists()
+        assert "حذف کاربر" in conn.return_value.send_message.call_args[0][1]
+
+    def test_a_failed_action_never_notifies(self) -> None:
+        """No change means no "completed" alert — the guard runs first."""
+        handler, sent = make_handler()
+        with patch("apps.platforms.registry.get_connector") as conn:
+            handler.handle_command("1", SUB, "/admin_sales off")
+        assert "sales.manage" in sent[-1]
+        assert not AdminAuditLog.objects.filter(action="sales_closed").exists()
+        conn.return_value.send_message.assert_not_called()

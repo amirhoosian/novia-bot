@@ -106,6 +106,45 @@ def test_search_finds_wallet_only_user() -> None:
     assert [r["user_id"] for r in rows] == ["314159"]
 
 
+def test_search_stays_on_the_requested_platform(target_user) -> None:
+    """A profile of another platform with the same username never leaks in."""
+    UserProfile.objects.create(platform="bale", user_id="777000", username="ali", first_name="Ali")
+
+    rows = AdminService.search_users(query="ali", platform=PLATFORM)
+
+    assert [r["user_id"] for r in rows] == [TARGET]
+
+
+def test_a_digit_query_matches_an_exact_identifier(target_user) -> None:
+    """Ids are identifiers, not substrings — ``4242`` never returns ``142424``."""
+    UserProfile.objects.create(platform=PLATFORM, user_id="142424", username="shadow")
+
+    rows = AdminService.search_users(query=TARGET, platform=PLATFORM)
+
+    assert [r["user_id"] for r in rows] == [TARGET]
+
+
+def test_the_listing_and_the_precise_lookup_agree(target_user) -> None:
+    """Both tiers of the shared rules point at the same user for one query."""
+    from apps.adminpanel.crm import resolve as crm_resolve
+
+    for query in (TARGET, "@ali", "ali"):
+        rows = AdminService.search_users(query=query, platform=PLATFORM)
+        profile = crm_resolve(query, platform=PLATFORM)
+        assert profile is not None, query
+        assert rows[0]["user_id"] == profile.user_id, query
+
+
+def test_resolve_profile_is_precise_and_platform_scoped(target_user) -> None:
+    """The CRM lookup is id/username only, on one platform, never on blank."""
+    UserProfile.objects.create(platform="bale", user_id="888000", username="ali")
+
+    assert AdminService.resolve_profile(query="@ali", platform=PLATFORM).user_id == TARGET
+    assert AdminService.resolve_profile(query="ali", platform=PLATFORM).user_id == TARGET
+    assert AdminService.resolve_profile(query="888000", platform=PLATFORM) is None
+    assert AdminService.resolve_profile(query="   ", platform=PLATFORM) is None
+
+
 # --- profile ----------------------------------------------------------------
 
 
@@ -231,3 +270,17 @@ def test_stats_report_real_counts(target_user) -> None:
     assert stats.premium >= 0
     assert stats.revenue >= 0
     assert stats.balance_total >= 0
+
+
+def test_stats_count_perpetual_subscriptions_as_premium() -> None:
+    """``expires_at = NULL`` never expires — the dashboard must count it."""
+    from apps.subscriptions.models import Plan, Subscription
+    from apps.subscriptions.services import SubscriptionService
+
+    plan = Plan.objects.create(code="pro", title="حرفه‌ای", price=50000, duration_days=30)
+    SubscriptionService.activate(user_id="31", plan=plan, platform=PLATFORM)  # expires
+    Subscription.objects.create(
+        platform=PLATFORM, user_id="32", plan=plan, is_active=True, expires_at=None
+    )
+
+    assert AdminService.stats(platform=PLATFORM).premium == 2

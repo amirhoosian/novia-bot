@@ -559,6 +559,7 @@ class BasePlatformWebhookAPIView(APIView):
             self._notify(self.source_platform, chat_id, "❌ شناسه کانال قابل ثبت نیست.")
             return True
         audit(
+            notify=True,
             admin_id=user_id,
             platform=self.source_platform,
             action="logs_cfg",

@@ -16,7 +16,11 @@ from __future__ import annotations
 
 import logging
 
+from django.db.models import Q
+from django.utils import timezone
+
 from apps.bridge.callbacks import register_callback
+from apps.bridge.menu import is_reply_key_label
 
 from .auth import AdminAuth, AuthorizationError, Identity
 from .domain import AdminError, AdminService
@@ -24,6 +28,9 @@ from .domain import AdminError, AdminService
 logger = logging.getLogger(__name__)
 
 PANEL_PREFIX = "apan:"
+
+#: Prompt token armed while the user section expects a search query.
+SEARCH_PROMPT = "search"
 
 #: Screens per row: (label, token).
 MENU_ITEMS: tuple[tuple[str, str], ...] = (
@@ -60,7 +67,11 @@ def _rows(*items: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
 
 def _home_screen(identity: Identity) -> dict:
     """The admin home screen: the sections this Admin may open."""
-    rows = [_row for _row, _label in MENU_ITEMS if _allowed(identity, _row)]
+    rows = [
+        [(label, f"{PANEL_PREFIX}{token}")]
+        for label, token in MENU_ITEMS
+        if _allowed(identity, token)
+    ]
     rows.append([(_CLOSE_LABEL, f"{PANEL_PREFIX}close")])
     return {
         "text": (
@@ -160,12 +171,12 @@ def _user_list_screen(identity: Identity, title: str, users: list[dict]) -> dict
     if not users:
         return {
             "text": f"<b>{title}</b>\n\nنتیجه‌ای پیدا نشد.",
-            "markup": _markup(_rows([(_BACK_LABEL, _BACK)])),
+            "markup": _markup(_rows()),
         }
     rows = [[(f"👤 {u['name'] or u['user_id']}", f"{PANEL_PREFIX}u:{u['user_id']}")] for u in users]
     return {
         "text": f"<b>{title}</b> — {len(users)} کاربر",
-        "markup": _markup(_rows(rows)),
+        "markup": _markup(_rows(*rows)),
     }
 
 
@@ -202,7 +213,7 @@ def _user_screen(identity: Identity, user_id: str) -> dict:
             f"🛒 خریدها: {snap.purchase_count:,}\n"
             f"🧰 فایل‌ها: {snap.file_count:,}"
         ),
-        "markup": _markup(_rows(rows)),
+        "markup": _markup(_rows(*rows)),
     }
 
 
@@ -315,6 +326,12 @@ def handle_callback(
 
     token = callback_data[len(PANEL_PREFIX) :] if callback_data.startswith(PANEL_PREFIX) else ""
 
+    if not token.startswith("users"):
+        # The search prompt belongs to the user section: leaving it ends the
+        # search, otherwise the next typed message would be taken as a query.
+        # Sections that need a prompt of their own arm it below.
+        _PROMPTS.pop(f"{platform}:{user_id}", None)
+
     if token == "close":
         from apps.bridge.uistate import close_panel
 
@@ -335,14 +352,19 @@ def handle_callback(
             return
         _show(platform, chat_id, message_id, _users_screen(identity))
         _SEARCH.pop(f"{platform}:{user_id}", None)
+        _arm_prompt(platform, user_id, SEARCH_PROMPT)
         return
     if token.startswith("users:"):
         if not identity.can("users.view"):
             _answer(platform, callback_query_id, "⛔️ دسترسی کاربران ندارید.", alert=True)
             return
         _show_users_slice(platform, chat_id, message_id, identity, token.split(":", 1)[1])
+        _arm_prompt(platform, user_id, SEARCH_PROMPT)
         return
     if token == "money":
+        if not identity.can("wallet.view"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی مالی ندارید.", alert=True)
+            return
         _show(platform, chat_id, message_id, _money_screen(identity))
         return
     if token == "broadcast":
@@ -368,10 +390,17 @@ def handle_text(handler, chat_id: str, user_id: str, text: str) -> bool:
         text: The message text.
 
     Returns:
-        ``True`` when the message consumed an armed prompt.
+        ``True`` when the message consumed an armed prompt. ``False`` when no
+        prompt was armed, or when a search prompt received a reply-keyboard
+        label — navigation then stays with the menu handlers.
     """
     token = _take_prompt(handler.platform_name, user_id)
     if token is None:
+        return False
+    if token.startswith(SEARCH_PROMPT) and is_reply_key_label(text):
+        # A reply-keyboard press is navigation, never a query: hand it back to
+        # the menu handlers and keep the search prompt armed.
+        _arm_prompt(handler.platform_name, user_id, token)
         return False
     identity = _identity(handler.platform_name, user_id)
     if identity is None:
@@ -381,13 +410,20 @@ def handle_text(handler, chat_id: str, user_id: str, text: str) -> bool:
     body = (text or "").strip()
     if not body:
         handler.send_message(chat_id, "❌ متن خالی است.")
+        if token.startswith(SEARCH_PROMPT):
+            # A typo is not a cancel — the Admin keeps the search prompt.
+            _arm_prompt(handler.platform_name, user_id, token)
         return True
 
     if token == "broadcast":
         _run_broadcast(handler, identity, chat_id, body)
         return True
-    if token.startswith("search"):
+    if token.startswith(SEARCH_PROMPT):
+        if not identity.can("users.view"):
+            handler.send_message(chat_id, "⛔️ دسترسی کاربران ندارید.")
+            return True
         _show_users_slice(handler.platform_name, chat_id, "", identity, body, as_message=True)
+        _arm_prompt(handler.platform_name, user_id, token)
         return True
     if token.startswith("bal:"):
         _apply_balance(handler, identity, chat_id, token[4:], body)
@@ -436,10 +472,14 @@ def _canned_users(identity: Identity, kind: str) -> list[dict]:
     if kind == "premium":
         from apps.subscriptions.models import Subscription
 
+        # Mirrors ``Subscription.is_valid``: active, and either perpetual
+        # (``expires_at`` is NULL) or still inside its window. A NULL expiry
+        # never matched ``expires_at__gt`` and silently hid those users.
+        now = timezone.now()
         now_ids = list(
-            Subscription.objects.filter(
-                platform=identity.platform, is_active=True, expires_at__gt=identity.now()
-            ).values_list("user_id", flat=True)[:20]
+            Subscription.objects.filter(platform=identity.platform, is_active=True)
+            .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+            .values_list("user_id", flat=True)[:20]
         )
         qs = qs.filter(user_id__in=now_ids)
     elif kind == "banned":

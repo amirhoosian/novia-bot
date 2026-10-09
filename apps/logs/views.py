@@ -58,6 +58,7 @@ def admin_config_logs(request, caller):
     from apps.adminpanel.restrictions import audit
 
     audit(
+        notify=True,
         admin_id=caller,
         platform=PLATFORM,
         action="logs_cfg",
