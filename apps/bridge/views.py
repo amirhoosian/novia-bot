@@ -163,6 +163,18 @@ class BasePlatformWebhookAPIView(APIView):
                 platform=self.source_platform, chat_id=chat_id, user_id=user_id, text=text
             ):
                 return True
+
+        # A pending prompt armed by the regular admin panel (for regular admins).
+        if FEATURE_FLAGS["ADMIN_PANEL"] and text:
+            from apps.adminpanel.admin_panel import handle_text
+            from apps.bridge.commands import get_command_handler
+
+            handler = get_command_handler(self.source_platform)
+            if handler is not None:
+                if handle_text(
+                    handler, chat_id=chat_id, user_id=user_id, text=text
+                ):
+                    return True
         # Support is a pending state: the *next* message is the ticket or the
         # admin's answer, so it must be matched before any menu label.
         if FEATURE_FLAGS["SUPPORT"] and text:

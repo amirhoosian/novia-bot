@@ -283,6 +283,7 @@ def _handle_admin_action(
     if target == "add":
         _arm_prompt(platform, identity.user_id, "admin_add")
         _answer(platform, callback_query_id, "شناسه عددی کاربر را بفرستید")
+        _connector(platform).send_message(chat_id, "لطفاً شناسهٔ عددی کاربر را ارسال کنید.")
         return
 
     try:
@@ -479,6 +480,7 @@ def handle_callback(
         _SEARCH.pop(f"{platform}:{user_id}", None)
         _arm_prompt(platform, user_id, SEARCH_PROMPT)
         _answer(platform, callback_query_id, "")
+        _connector(platform).send_message(chat_id, "لطفاً عبارت جستجو را وارد کنید.")
         return
     if token.startswith("users:"):
         if not identity.can("users.view"):
@@ -487,6 +489,7 @@ def handle_callback(
         _show_users_slice(platform, chat_id, message_id, identity, token.split(":", 1)[1])
         _arm_prompt(platform, user_id, SEARCH_PROMPT)
         _answer(platform, callback_query_id, "")
+        _connector(platform).send_message(chat_id, "لطفاً عبارت جستجو را وارد کنید.")
         return
     if token == "money":
         if not identity.can("wallet.view"):
@@ -502,6 +505,7 @@ def handle_callback(
         _show(platform, chat_id, message_id, _broadcast_screen(identity))
         _arm_prompt(platform, user_id, "broadcast")
         _answer(platform, callback_query_id, "")
+        _connector(platform).send_message(chat_id, "لطفاً متن پیام همگانی را ارسال کنید.")
         return
     if token == "admins" or token.startswith("admins:"):
         if not identity.can("admins.manage"):
@@ -666,6 +670,7 @@ def _handle_user_action(
             return
         _arm_prompt(platform, identity.user_id, f"msg:{uid}")
         _answer(platform, callback_query_id, "متن پیام را بفرستید")
+        _connector(platform).send_message(chat_id, "لطفاً متن پیام را ارسال کنید.")
         return
     if action == "bal":
         if not identity.can("wallet.adjust"):
@@ -673,6 +678,7 @@ def _handle_user_action(
             return
         _arm_prompt(platform, identity.user_id, f"bal:{uid}")
         _answer(platform, callback_query_id, "مبلغ را بفرستید (مثلاً 50000 یا -50000)")
+        _connector(platform).send_message(chat_id, "لطفاً مبلغ تغییر موجودی را وارد کنید (مثلاً 50000 یا -50000):")
         return
     if action == "ban":
         if not identity.can("users.manage"):
@@ -680,6 +686,7 @@ def _handle_user_action(
             return
         _arm_prompt(platform, identity.user_id, f"reason:ban:{uid}")
         _answer(platform, callback_query_id, "دلیل مسدودسازی را بفرستید")
+        _connector(platform).send_message(chat_id, "لطفاً دلیل مسدودسازی را ارسال کنید.")
         return
     if action == "spec":
         if not identity.can("users.manage"):
@@ -687,6 +694,7 @@ def _handle_user_action(
             return
         _arm_prompt(platform, identity.user_id, f"reason:spec:{uid}")
         _answer(platform, callback_query_id, "دلیل تغییر وضعیت ویژه را بفرستید")
+        _connector(platform).send_message(chat_id, "لطفاً دلیل تغییر وضعیت ویژه را ارسال کنید.")
         return
     _answer(platform, callback_query_id, "عملیات نامعتبر است.", alert=True)
 
