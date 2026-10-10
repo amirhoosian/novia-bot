@@ -453,8 +453,13 @@ def handle_callback(
     if not token.startswith("users"):
         # The search prompt belongs to the user section: leaving it ends the
         # search, otherwise the next typed message would be taken as a query.
-        # Sections that need a prompt of their own arm it below.
-        _PROMPTS.pop(f"{platform}:{user_id}", None)
+        # Also send a cancellation notice if a search prompt was active, so the
+        # stale "enter search query" message doesn't mislead the user.
+        prompt_key = f"{platform}:{user_id}"
+        had_prompt = prompt_key in _PROMPTS
+        _PROMPTS.pop(prompt_key, None)
+        if had_prompt:
+            _connector(platform).send_message(chat_id, "❌ جستجو لغو شد.")
 
     if token == "close":
         from apps.bridge.uistate import close_panel
@@ -489,7 +494,7 @@ def handle_callback(
         _show_users_slice(platform, chat_id, message_id, identity, token.split(":", 1)[1])
         _arm_prompt(platform, user_id, SEARCH_PROMPT)
         _answer(platform, callback_query_id, "")
-        _connector(platform).send_message(chat_id, "لطفاً عبارت جستجو را وارد کنید.")
+        # Don't re-send the search prompt message for pagination - user is already in search mode
         return
     if token == "money":
         if not identity.can("wallet.view"):
