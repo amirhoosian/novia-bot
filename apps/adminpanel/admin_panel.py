@@ -15,7 +15,10 @@ the owner; a sub-admin is refused by the router even with a crafted press.
 from __future__ import annotations
 
 import logging
+import os
+from pathlib import Path
 
+from django.core.cache.backends.filebased import FileBasedCache
 from django.db.models import Q
 from django.utils import timezone
 
@@ -46,14 +49,172 @@ _CLOSE_LABEL = "❌ بستن"
 _HOME = f"{PANEL_PREFIX}home"
 _BACK = f"{PANEL_PREFIX}home"
 
-#: Pending text prompts: ``platform:user`` → action token.
-_PROMPTS: dict[str, str] = {}
-
 #: How many users one search page shows.
 USERS_PER_PAGE = 8
 
 #: Pagination cursors: ``platform:user`` → the query it is paging through.
 _SEARCH: dict[str, str] = {}
+
+# --- Prompt store (file-backed, shared across workers) -----------------------
+
+_PROMPT_CACHE_DIR = Path(os.getenv("PROMPT_CACHE_DIR", "/tmp/novia_admin_prompts"))
+_PROMPT_CACHE = FileBasedCache(str(_PROMPT_CACHE_DIR), {"timeout": 3600})  # 1 hour TTL
+
+# File-based lock for atomic take operations (works across workers on POSIX).
+# Note: This provides best-effort atomicity on local filesystems. On NFS or
+# other network filesystems, flock may not be reliable. For production
+# deployments requiring strict atomicity across workers, consider using a
+# Redis or database-backed store instead.
+_PROMPT_LOCK_DIR = _PROMPT_CACHE_DIR / ".locks"
+
+def _prompt_key(platform: str, user_id: str) -> str:
+    """Build cache key for a prompt."""
+    return f"admin_prompt:{platform}:{user_id}"
+
+def _lock_path(key: str) -> Path:
+    """Return the lock file path for a cache key."""
+    # Use a hash of the key to avoid filesystem issues with long/special chars
+    import hashlib
+    h = hashlib.sha256(key.encode()).hexdigest()[:16]
+    return _PROMPT_LOCK_DIR / f"{h}.lock"
+
+def _ensure_dirs() -> None:
+    """Ensure cache and lock directories exist with secure permissions."""
+    _PROMPT_CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _PROMPT_LOCK_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+# Initialize directories on module load
+_ensure_dirs()
+
+
+def _acquire_lock(key: str, timeout: float = 5.0) -> tuple[object | None, bool]:
+    """Acquire a file-based lock for the given cache key.
+
+    Returns:
+        Tuple of (lock_file_handle, acquired). If not acquired, handle is None.
+    """
+    import fcntl
+    import time
+
+    lock_path = _lock_path(key)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    # Open in append mode to create if not exists, then truncate
+    fh = open(lock_path, "w")
+    start = time.monotonic()
+    while True:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh, True
+        except BlockingIOError:
+            if time.monotonic() - start >= timeout:
+                fh.close()
+                logger.warning(
+                    "Prompt lock timeout for key %s after %.1fs",
+                    key, timeout
+                )
+                return None, False
+            time.sleep(0.01)
+        except OSError as e:
+            logger.warning("Prompt lock error for key %s: %s", key, e)
+            fh.close()
+            return None, False
+
+
+def _release_lock(fh: object) -> None:
+    """Release a previously acquired lock."""
+    if fh is not None:
+        try:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            fh.close()
+        except OSError:
+            pass
+
+
+def _prompt_key(platform: str, user_id: str) -> str:
+    """Build cache key for a prompt."""
+    return f"admin_prompt:{platform}:{user_id}"
+
+
+def _arm_prompt(platform: str, user_id: str, token: str) -> None:
+    """Remember that the next message from this Admin is a target."""
+    _ensure_dirs()
+    key = _prompt_key(platform, user_id)
+    try:
+        _PROMPT_CACHE.set(key, token, timeout=3600)
+        logger.debug("Prompt armed for %s:%s (token=%s)", platform, user_id, token[:20] if token else "empty")
+    except OSError as e:
+        logger.exception("Failed to arm prompt for %s:%s: %s", platform, user_id, e)
+        raise
+
+
+def _take_prompt(platform: str, user_id: str) -> str | None:
+    """Return and forget the armed prompt token atomically.
+
+    Uses a file-based lock to prevent concurrent consumers from reading
+    the same prompt. On lock failure or cache error, returns None and logs.
+    """
+    _ensure_dirs()
+    key = _prompt_key(platform, user_id)
+    fh, acquired = _acquire_lock(key)
+    if not acquired:
+        logger.warning("Failed to acquire lock for take_prompt(%s)", key)
+        return None
+    try:
+        token = _PROMPT_CACHE.get(key)
+        if token is not None:
+            try:
+                _PROMPT_CACHE.delete(key)
+                logger.debug("Prompt consumed for %s (token=%s)", key, token[:20] if token else "empty")
+            except OSError as e:
+                logger.exception("Failed to delete prompt after consume: %s", e)
+                # Do not return token if delete failed — treat as failure
+                return None
+        return token
+    except OSError as e:
+        logger.exception("Cache error during take_prompt for %s: %s", key, e)
+        return None
+    finally:
+        _release_lock(fh)
+
+
+def has_prompt(platform: str, user_id: str) -> bool:
+    """Whether this Admin has an armed text prompt.
+
+    Returns False on cache errors (treats unavailable cache as no prompt).
+    """
+    try:
+        return _PROMPT_CACHE.has_key(_prompt_key(platform, user_id))
+    except OSError as e:
+        logger.warning("Prompt cache read failed for %s:%s: %s", platform, user_id, e)
+        return False
+
+
+def clear_all() -> None:
+    """Forget every armed prompt (used by tests)."""
+    import shutil
+    try:
+        if _PROMPT_CACHE_DIR.exists():
+            shutil.rmtree(_PROMPT_CACHE_DIR, ignore_errors=True)
+    except OSError as e:
+        logger.warning("Failed to clear prompt cache directory: %s", e)
+    global _PROMPT_CACHE
+    _PROMPT_CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    global _PROMPT_CACHE
+    _PROMPT_CACHE = FileBasedCache(str(_PROMPT_CACHE_DIR), {"timeout": 3600})
+
+
+# Test helper to inspect prompt state
+def _get_prompt_token(platform: str, user_id: str) -> str | None:
+    """Get the current prompt token for testing (does not consume it)."""
+    try:
+        return _PROMPT_CACHE.get(_prompt_key(platform, user_id))
+    except OSError as e:
+        logger.warning("Prompt cache peek failed for %s:%s: %s", platform, user_id, e)
+        return None
 
 
 # --- rendering --------------------------------------------------------------
@@ -406,26 +567,8 @@ def _broadcast_screen(identity: Identity) -> dict:
 
 # --- prompts ----------------------------------------------------------------
 
-
-def _arm_prompt(platform: str, user_id: str, token: str) -> None:
-    """Remember that the next message from this Admin is a target."""
-    _PROMPTS[f"{platform}:{user_id}"] = token
-
-
-def _take_prompt(platform: str, user_id: str) -> str | None:
-    """Return and forget the armed prompt token."""
-    return _PROMPTS.pop(f"{platform}:{user_id}", None)
-
-
-def has_prompt(platform: str, user_id: str) -> bool:
-    """Whether this Admin has an armed text prompt."""
-    return f"{platform}:{user_id}" in _PROMPTS
-
-
-def clear_all() -> None:
-    """Forget every armed prompt (used by tests)."""
-    _PROMPTS.clear()
-    _SEARCH.clear()
+# Prompt functions are now defined above using file-backed cache (_PROMPT_CACHE).
+# See _arm_prompt, _take_prompt, has_prompt, clear_all above.
 
 
 # --- entry point ------------------------------------------------------------
@@ -473,16 +616,16 @@ def handle_callback(
 
     token = callback_data[len(PANEL_PREFIX) :] if callback_data.startswith(PANEL_PREFIX) else ""
 
-    if not token.startswith("users"):
+    if not token.startswith("users") and not token.startswith("u:"):
         # The search prompt belongs to the user section: leaving it ends the
         # search, otherwise the next typed message would be taken as a query.
         # Also send a cancellation notice if a search prompt was active, so the
         # stale "enter search query" message doesn't mislead the user.
-        prompt_key = f"{platform}:{user_id}"
-        prompt_token = _PROMPTS.get(prompt_key, "")
+        prompt_key = _prompt_key(platform, user_id)
+        prompt_token = _PROMPT_CACHE.get(prompt_key) or ""
         is_search_prompt = prompt_token.startswith(SEARCH_PROMPT)
-        had_prompt = prompt_key in _PROMPTS
-        _PROMPTS.pop(prompt_key, None)
+        had_prompt = _PROMPT_CACHE.has_key(prompt_key)
+        _PROMPT_CACHE.delete(prompt_key)
         if had_prompt:
             if is_search_prompt:
                 _connector(platform).send_message(chat_id, "❌ جستجو لغو شد.")

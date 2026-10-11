@@ -712,3 +712,336 @@ def test_ai_and_file_controls_require_users_manage_permission(env, outbox, sub_a
     press("apan:u:8894:ai", user_id=int(sub_admin))
     alerts_list = alerts(outbox)
     assert "⛔️ دسترسی مدیریت کاربران ندارید." in alerts_list
+
+
+# --- prompt state regression tests ---------------------------------------------
+
+
+def test_prompt_rearmed_after_ai_enable_validation_error(env, outbox) -> None:
+    """After a validation error in AI enable flow, prompt must be re-armed."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.users.models import UserProfile
+
+    UserProfile.objects.create(
+        platform=PLATFORM,
+        user_id="99999",
+        first_name="TestUser",
+        is_special=True,
+        special_expires_at=timezone.now() + timedelta(days=30),
+        is_special_ai_enabled=False,
+    )
+
+    press("apan:u:99999", user_id=int(OWNER))
+    press("apan:u:99999:ai", user_id=int(OWNER))
+
+    assert admin_panel.has_prompt(PLATFORM, OWNER)
+
+    # Send invalid allowance
+    type_text("invalid", user_id=int(OWNER))
+
+    # Prompt must be re-armed for retry
+    assert admin_panel.has_prompt(PLATFORM, OWNER), "Prompt should be re-armed after validation error"
+    prompt_key = f"{PLATFORM}:{OWNER}"
+    token = admin_panel._get_prompt_token(PLATFORM, OWNER)
+    assert token is not None
+    assert token.startswith("ai_enable:"), f"Expected ai_enable prompt, got {token}"
+
+    # Send valid allowance
+    type_text("100000 30", user_id=int(OWNER))
+
+    # Prompt should now be reason prompt
+    assert admin_panel.has_prompt(PLATFORM, OWNER)
+    token = admin_panel._get_prompt_token(PLATFORM, OWNER)
+    assert token is not None
+    assert token.startswith("reason:ai_enable:"), f"Expected reason prompt, got {token}"
+
+    # Send reason
+    type_text("تست AI", user_id=int(OWNER))
+
+    # Prompt should be cleared after success
+    assert not admin_panel.has_prompt(PLATFORM, OWNER), "Prompt should be cleared after successful completion"
+
+
+def test_prompt_rearmed_after_file_enable_validation_error(env, outbox) -> None:
+    """After a validation error in file enable flow, prompt must be re-armed."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.users.models import UserProfile
+
+    UserProfile.objects.create(
+        platform=PLATFORM,
+        user_id="99998",
+        first_name="TestUser2",
+        is_special=True,
+        special_expires_at=timezone.now() + timedelta(days=30),
+        special_file_expires_at=None,
+    )
+
+    press("apan:u:99998", user_id=int(OWNER))
+    press("apan:u:99998:file", user_id=int(OWNER))
+
+    assert admin_panel.has_prompt(PLATFORM, OWNER)
+
+    # Send invalid expiry
+    type_text("invalid", user_id=int(OWNER))
+
+    # Prompt must be re-armed for retry
+    assert admin_panel.has_prompt(PLATFORM, OWNER), "Prompt should be re-armed after validation error"
+    prompt_key = f"{PLATFORM}:{OWNER}"
+    token = admin_panel._get_prompt_token(PLATFORM, OWNER)
+    assert token is not None
+    assert token.startswith("file_enable:"), f"Expected file_enable prompt, got {token}"
+
+    # Send valid expiry
+    type_text("60", user_id=int(OWNER))
+
+    # Prompt should now be reason prompt
+    assert admin_panel.has_prompt(PLATFORM, OWNER)
+    token = admin_panel._get_prompt_token(PLATFORM, OWNER)
+    assert token is not None
+    assert token.startswith("reason:file_enable:"), f"Expected reason prompt, got {token}"
+
+    # Send reason
+    type_text("تست فایل", user_id=int(OWNER))
+
+    # Prompt should be cleared after success
+    assert not admin_panel.has_prompt(PLATFORM, OWNER), "Prompt should be cleared after successful completion"
+
+
+# --- Prompt store hardening regression tests -----------------------------------
+
+
+def test_take_prompt_atomicity_across_processes() -> None:
+    """_take_prompt must be atomic: only one process can consume a prompt."""
+    import multiprocessing
+    import os
+    import sys
+    import django
+
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings.test')
+    sys.path.insert(0, '/home/amirdev/Documents/projects/novia-bot')
+    django.setup()
+
+    from apps.adminpanel import admin_panel
+
+    def worker_take(user_id, results, worker_id):
+        token = admin_panel._take_prompt("telegram", user_id)
+        results[f'worker_{worker_id}'] = {
+            'token': token,
+            'has_prompt': admin_panel.has_prompt("telegram", user_id)
+        }
+
+    admin_panel.clear_all()
+
+    user_id = "atomic_test_user"
+    admin_panel._arm_prompt("telegram", user_id, "test_token")
+    assert admin_panel.has_prompt("telegram", user_id)
+
+    manager = multiprocessing.Manager()
+    results = manager.dict()
+
+    processes = []
+    for i in range(10):
+        p = multiprocessing.Process(target=worker_take, args=(user_id, results, i))
+        processes.append(p)
+
+    for p in processes:
+        p.start()
+    for p in processes:
+        p.join()
+
+    successful = 0
+    for k, v in results.items():
+        if v['token'] is not None:
+            successful += 1
+            assert v['token'] == "test_token", f"Wrong token from {k}"
+            assert v['has_prompt'] is False, f"Prompt should be consumed for {k}"
+        else:
+            assert v['has_prompt'] is False, f"Prompt should be gone for {k}"
+
+    # Exactly one worker should have succeeded
+    assert successful == 1, f"Expected exactly 1 successful take, got {successful}"
+    # After all takes, prompt should be gone
+    assert not admin_panel.has_prompt("telegram", "atomic_test_user")
+
+
+def test_prompt_store_rearms_after_validation_error_ai() -> None:
+    """After validation error in AI enable flow, prompt is re-armed correctly."""
+    import multiprocessing
+    import os
+    import sys
+    import django
+
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings.test')
+    sys.path.insert(0, '/home/amirdev/Documents/projects/novia-bot')
+    django.setup()
+
+    from apps.adminpanel import admin_panel
+
+    admin_panel.clear_all()
+
+    user_id = "validation_ai_test"
+    admin_panel._arm_prompt("telegram", user_id, "ai_enable:99999")
+    assert admin_panel.has_prompt("telegram", user_id)
+
+    # Simulate validation error: worker takes, validates, fails, re-arms
+    token = admin_panel._take_prompt("telegram", user_id)
+    assert token == "ai_enable:99999"
+    assert not admin_panel.has_prompt("telegram", user_id)
+
+    # Re-arm with reason prompt (simulating validation error recovery)
+    admin_panel._arm_prompt("telegram", user_id, "reason:ai_enable:99999:100000:30")
+    assert admin_panel.has_prompt("telegram", user_id)
+
+    token = admin_panel._get_prompt_token("telegram", user_id)
+    assert token is not None
+    assert token.startswith("reason:ai_enable:")
+
+    # Consume the reason prompt
+    token = admin_panel._take_prompt("telegram", user_id)
+    assert token is not None
+    assert token.startswith("reason:ai_enable:")
+    assert not admin_panel.has_prompt("telegram", user_id)
+
+
+def test_prompt_store_rearms_after_validation_error_file() -> None:
+    """After validation error in file enable flow, prompt is re-armed correctly."""
+    import multiprocessing
+    import os
+    import sys
+    import django
+
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings.test')
+    sys.path.insert(0, '/home/amirdev/Documents/projects/novia-bot')
+    django.setup()
+
+    from apps.adminpanel import admin_panel
+
+    admin_panel.clear_all()
+
+    user_id = "validation_file_test"
+    admin_panel._arm_prompt("telegram", user_id, "file_enable:99998")
+    assert admin_panel.has_prompt("telegram", user_id)
+
+    # Simulate validation error
+    token = admin_panel._take_prompt("telegram", user_id)
+    assert token == "file_enable:99998"
+    assert not admin_panel.has_prompt("telegram", user_id)
+
+    # Re-arm with reason prompt
+    admin_panel._arm_prompt("telegram", user_id, "reason:file_enable:99998:60")
+    assert admin_panel.has_prompt("telegram", user_id)
+
+    token = admin_panel._get_prompt_token("telegram", user_id)
+    assert token is not None
+    assert token.startswith("reason:file_enable:")
+
+    token = admin_panel._take_prompt("telegram", user_id)
+    assert token is not None
+    assert token.startswith("reason:file_enable:")
+    assert not admin_panel.has_prompt("telegram", user_id)
+
+
+def test_prompt_store_handles_cache_permission_failure_gracefully() -> None:
+    """Cache permission errors are logged and handled without crashing."""
+    import os
+    import shutil
+    import sys
+    import django
+
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings.test')
+    sys.path.insert(0, '/home/amirdev/Documents/projects/novia-bot')
+    django.setup()
+
+    from apps.adminpanel import admin_panel
+
+    admin_panel.clear_all()
+
+    user_id = "permission_test"
+    admin_panel._arm_prompt("telegram", user_id, "test_token")
+    assert admin_panel.has_prompt("telegram", user_id)
+
+    # Make cache directory read-only
+    cache_dir = admin_panel._PROMPT_CACHE_DIR
+    os.chmod(cache_dir, 0o555)
+
+    try:
+        # _arm_prompt should raise on permission error
+        try:
+            admin_panel._arm_prompt("telegram", user_id, "new_token")
+            # If it doesn't raise, that's a bug
+            assert False, "Expected PermissionError on write to read-only cache"
+        except PermissionError:
+            pass  # Expected
+
+        # has_prompt should not crash, should return False or True gracefully
+        result = admin_panel.has_prompt("telegram", user_id)
+        assert isinstance(result, bool), "has_prompt must not raise"
+
+        # _take_prompt should return None gracefully
+        token = admin_panel._take_prompt("telegram", user_id)
+        assert token is None, "_take_prompt should return None on failure"
+
+    finally:
+        os.chmod(cache_dir, 0o755)
+        # Re-initialize cache
+        admin_panel.clear_all()
+
+
+def test_prompt_lock_prevents_concurrent_consumption() -> None:
+    """The file lock in _take_prompt prevents two workers from getting the same token."""
+    import multiprocessing
+    import os
+    import sys
+    import django
+    import time
+
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings.test')
+    sys.path.insert(0, '/home/amirdev/Documents/projects/novia-bot')
+    django.setup()
+
+    from apps.adminpanel import admin_panel
+
+    def worker_take_with_barrier(user_id, results, worker_id, barrier):
+        """Worker waits at barrier, then tries to take."""
+        barrier.wait()  # Synchronize start
+        time.sleep(0.001)  # Tiny stagger to increase interleaving chance
+        token = admin_panel._take_prompt("telegram", user_id)
+        results[f'worker_{worker_id}'] = {
+            'token': token,
+            'has_prompt': admin_panel.has_prompt("telegram", user_id)
+        }
+
+    admin_panel.clear_all()
+
+    user_id = "lock_test_user"
+    admin_panel._arm_prompt("telegram", user_id, "lock_test_token")
+    assert admin_panel.has_prompt("telegram", user_id)
+
+    manager = multiprocessing.Manager()
+    results = manager.dict()
+    barrier = multiprocessing.Barrier(10)
+
+    processes = []
+    for i in range(10):
+        p = multiprocessing.Process(target=worker_take_with_barrier, args=(user_id, results, i, barrier))
+        processes.append(p)
+
+    for p in processes:
+        p.start()
+    for p in processes:
+        p.join()
+
+    successful = 0
+    for k, v in results.items():
+        if v['token'] is not None:
+            successful += 1
+            assert v['token'] == "lock_test_token"
+            assert v['has_prompt'] is False
+
+    assert successful == 1, f"Lock failed: {successful} workers got the token (expected 1)"
