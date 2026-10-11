@@ -475,11 +475,12 @@ class AdminService:
 
         Raises:
             AuthorizationError: When the actor lacks ``users.manage``.
-            AdminError: When the reason is empty or allowance is negative.
+            AdminError: When the reason is empty, allowance is negative, or user
+                lacks Special User designation (required for Special AI).
         """
         AdminAuth.authorize(actor, "users.manage")
         if not str(reason or "").strip():
-            raise AdminError("دلیل операции الزامی است.")
+            raise AdminError("دلیل العمليات الزامی است.")
         if allowance < 0:
             raise AdminError("معاونت هوش مصنوعی نمی‌تواند منفی باشد.")
         
@@ -493,6 +494,9 @@ class AdminService:
         
         if not profile:
             raise AdminError("کاربر یافت نشد.")
+        
+        if enabled and not profile.is_special:
+            raise AdminError("برای فعال‌سازی هوش مصنوعی ویژه، کاربر باید یکی از کاربران ویژه باشد.")
         
         if enabled:
             # Enable Special User AI access
@@ -591,7 +595,8 @@ class AdminService:
 
         Raises:
             AuthorizationError: When the actor lacks ``users.manage``.
-            AdminError: When the reason is empty.
+            AdminError: When the reason is empty or user lacks Special User
+                designation (required for elevated file access).
         """
         AdminAuth.authorize(actor, "users.manage")
         if not str(reason or "").strip():
@@ -608,6 +613,9 @@ class AdminService:
         if not profile:
             raise AdminError("کاربر یافت نشد.")
         
+        if enabled and not profile.is_special:
+            raise AdminError("برای فعال‌سازی دسترسی فایل ارتقایی، کاربر باید یکی از کاربران ویژه باشد.")
+
         if enabled:
             # Enable Special User file access. None always means revoked, so
             # "no expiry" uses a far-future sentinel (see apps.files.limits).

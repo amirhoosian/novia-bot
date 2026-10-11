@@ -201,7 +201,14 @@ def _user_screen(identity: Identity, user_id: str) -> dict:
 
     # Special File Access status
     file_label = "⚙️ غیرفعال‌سازی فایل" if ai_identity.special_file_expires_at else "📁 فعال‌سازی فایل"
-    file_status = f"فعال تا {ai_identity.special_file_expires_at.strftime('%Y-%m-%d')}" if ai_identity.special_file_expires_at else "غیرفعال"
+    if ai_identity.special_file_expires_at:
+        from apps.files.limits import no_expiry_sentinel
+        if ai_identity.special_file_expires_at >= no_expiry_sentinel():
+            file_status = "فعال (بدون انقضا)"
+        else:
+            file_status = f"فعال تا {ai_identity.special_file_expires_at.strftime('%Y-%m-%d')}"
+    else:
+        file_status = "غیرفعال"
 
     rows: list[list[tuple[str, str]]] = [
         [("✉️ ارسال پیام", f"{PANEL_PREFIX}u:{snap.user_id}:msg")],
@@ -472,10 +479,15 @@ def handle_callback(
         # Also send a cancellation notice if a search prompt was active, so the
         # stale "enter search query" message doesn't mislead the user.
         prompt_key = f"{platform}:{user_id}"
+        prompt_token = _PROMPTS.get(prompt_key, "")
+        is_search_prompt = prompt_token.startswith(SEARCH_PROMPT)
         had_prompt = prompt_key in _PROMPTS
         _PROMPTS.pop(prompt_key, None)
         if had_prompt:
-            _connector(platform).send_message(chat_id, "❌ جستجو لغو شد.")
+            if is_search_prompt:
+                _connector(platform).send_message(chat_id, "❌ جستجو لغو شد.")
+            else:
+                _connector(platform).send_message(chat_id, "❌ عملیات لغو شد.")
 
     if token == "close":
         from apps.bridge.uistate import close_panel
