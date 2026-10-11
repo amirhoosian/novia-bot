@@ -1079,11 +1079,14 @@ def handle_document(
     declared = int(document.get("file_size") or 0)
     if not file_ref:
         return False
-    if declared and declared > MAX_FILE_SIZE:
+    from .limits import effective_max_file_bytes
+
+    size_limit = effective_max_file_bytes(user_id=user_id, platform=handler.platform_name)
+    if declared and declared > size_limit:
         handler.send_message(
             chat_id,
             f"❌ حجم فایل بیش از حد مجاز است "
-            f"({human_size(declared)} > {human_size(MAX_FILE_SIZE)}).\n"
+            f"({human_size(declared)} > {human_size(size_limit)}).\n"
             "لطفاً فایل کوچک‌تری بفرستید یا آن را چند بخش کنید.",
         )
         return True
@@ -1537,7 +1540,7 @@ def _process(
         return True
 
     try:
-        check_size(data)
+        check_size(data, user_id=user_id, platform=handler.platform_name)
         # Plan quota: counted per actual execution (a cache hit above costs
         # nothing), after the size gate so rejected uploads keep their budget.
         QuotaService.consume(

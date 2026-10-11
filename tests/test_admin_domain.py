@@ -251,6 +251,9 @@ def test_admin_can_grant_special(admin_identity, target_user, free_plan) -> None
     AdminService.set_special(actor=admin_identity, user_id=TARGET, special=True, reason="ویژه")
     identity = AdminAuth.resolve(user_id=TARGET, platform=PLATFORM)
     assert identity.role == "premium"
+    # Granting the free subscription must NOT set the admin-managed
+    # Special User designation flag (they are independent entitlements).
+    assert identity.is_special is False
 
 
 def test_special_does_not_grant_admin_powers(admin_identity, target_user, free_plan) -> None:
@@ -259,6 +262,33 @@ def test_special_does_not_grant_admin_powers(admin_identity, target_user, free_p
     identity = AdminAuth.resolve(user_id=TARGET, platform=PLATFORM)
     assert identity.is_staff is False
     assert not identity.can("users.view")
+
+
+def test_special_designation_is_independent_grant_and_revoke(
+    admin_identity, target_user
+) -> None:
+    """The admin-managed designation resolves without any subscription."""
+    AdminService.set_special_designation(
+        actor=admin_identity, user_id=TARGET, special=True, reason="ویژه"
+    )
+    identity = AdminAuth.resolve(user_id=TARGET, platform=PLATFORM)
+    assert identity.is_special is True
+    assert identity.role == "premium"
+    # Designation alone grants no admin powers, no AI access and no plan.
+    assert identity.is_staff is False
+    assert not identity.can("users.view")
+    assert identity.is_special_ai_enabled is False
+
+    from apps.subscriptions.services import SubscriptionService
+
+    assert SubscriptionService.current(user_id=TARGET, platform=PLATFORM) is None
+
+    AdminService.set_special_designation(
+        actor=admin_identity, user_id=TARGET, special=False, reason="لغو"
+    )
+    revoked = AdminAuth.resolve(user_id=TARGET, platform=PLATFORM)
+    assert revoked.is_special is False
+    assert revoked.role == "free"
 
 
 # --- statistics -------------------------------------------------------------
@@ -284,3 +314,168 @@ def test_stats_count_perpetual_subscriptions_as_premium() -> None:
     )
 
     assert AdminService.stats(platform=PLATFORM).premium == 2
+
+
+# --- Special AI and File Access Controls -------------------------------------
+
+
+def test_set_special_ai_grants_and_revokes_independently(
+    admin_identity, target_user
+) -> None:
+    """Special AI access is independent of designation and file access."""
+    AdminService.set_special_designation(
+        actor=admin_identity, user_id=TARGET, special=True, reason="ویژه"
+    )
+    AdminService.set_special_ai(
+        actor=admin_identity,
+        user_id=TARGET,
+        enabled=True,
+        allowance=100000,
+        expires_in_days=30,
+        reason="AI access",
+    )
+    identity = AdminAuth.resolve(user_id=TARGET, platform=PLATFORM)
+    assert identity.is_special is True
+    assert identity.is_special_ai_enabled is True
+    assert identity.special_ai_allowance == 100000
+    assert identity.special_ai_expires_at is not None
+
+    # Revoking AI does not affect designation
+    AdminService.set_special_ai(
+        actor=admin_identity,
+        user_id=TARGET,
+        enabled=False,
+        allowance=0,
+        expires_in_days=None,
+        reason="Revoke AI",
+    )
+    identity = AdminAuth.resolve(user_id=TARGET, platform=PLATFORM)
+    assert identity.is_special is True
+    assert identity.is_special_ai_enabled is False
+    assert identity.special_ai_allowance == 0
+
+
+def test_set_special_file_access_grants_and_revokes_independently(
+    admin_identity, target_user
+) -> None:
+    """Elevated file access is independent of designation and AI access."""
+    AdminService.set_special_designation(
+        actor=admin_identity, user_id=TARGET, special=True, reason="ویژه"
+    )
+    AdminService.set_special_file_access(
+        actor=admin_identity,
+        user_id=TARGET,
+        enabled=True,
+        expires_in_days=30,
+        reason="File access",
+    )
+    identity = AdminAuth.resolve(user_id=TARGET, platform=PLATFORM)
+    assert identity.is_special is True
+    assert identity.special_file_expires_at is not None
+
+    # Revoking file access does not affect designation
+    AdminService.set_special_file_access(
+        actor=admin_identity,
+        user_id=TARGET,
+        enabled=False,
+        expires_in_days=None,
+        reason="Revoke file",
+    )
+    identity = AdminAuth.resolve(user_id=TARGET, platform=PLATFORM)
+    assert identity.is_special is True
+    assert identity.special_file_expires_at is None
+
+
+def test_set_special_ai_requires_authorization(target_user) -> None:
+    """Unauthorized users cannot grant Special AI access."""
+    from apps.adminpanel.auth import Identity
+
+    unauthorized = Identity(
+        user_id="999999",
+        platform=PLATFORM,
+        role="free",
+        is_special=False,
+        is_special_ai_enabled=False,
+        special_ai_allowance=0,
+        special_ai_expires_at=None,
+        special_file_expires_at=None,
+        special_expires_at=None,
+        permissions=frozenset(),
+        is_owner=False,
+        is_admin=False,
+    )
+    with pytest.raises(AuthorizationError):
+        AdminService.set_special_ai(
+            actor=unauthorized,
+            user_id=TARGET,
+            enabled=True,
+            allowance=100000,
+            expires_in_days=30,
+            reason="Unauthorized",
+        )
+
+
+def test_set_special_file_access_requires_authorization(target_user) -> None:
+    """Unauthorized users cannot grant elevated file access."""
+    from apps.adminpanel.auth import Identity
+
+    unauthorized = Identity(
+        user_id="999999",
+        platform=PLATFORM,
+        role="free",
+        is_special=False,
+        is_special_ai_enabled=False,
+        special_ai_allowance=0,
+        special_ai_expires_at=None,
+        special_file_expires_at=None,
+        special_expires_at=None,
+        permissions=frozenset(),
+        is_owner=False,
+        is_admin=False,
+    )
+    with pytest.raises(AuthorizationError):
+        AdminService.set_special_file_access(
+            actor=unauthorized,
+            user_id=TARGET,
+            enabled=True,
+            expires_in_days=30,
+            reason="Unauthorized",
+        )
+
+
+def test_set_special_ai_validates_allowance(admin_identity, target_user) -> None:
+    """Negative allowance is rejected."""
+    with pytest.raises(AdminError, match="معاونت هوش مصنوعی نمی‌تواند منفی باشد"):
+        AdminService.set_special_ai(
+            actor=admin_identity,
+            user_id=TARGET,
+            enabled=True,
+            allowance=-1,
+            expires_in_days=30,
+            reason="Invalid",
+        )
+
+
+def test_set_special_ai_validates_reason(admin_identity, target_user) -> None:
+    """Empty reason is rejected."""
+    with pytest.raises(AdminError):
+        AdminService.set_special_ai(
+            actor=admin_identity,
+            user_id=TARGET,
+            enabled=True,
+            allowance=100000,
+            expires_in_days=30,
+            reason="",
+        )
+
+
+def test_set_special_file_access_validates_reason(admin_identity, target_user) -> None:
+    """Empty reason is rejected."""
+    with pytest.raises(AdminError):
+        AdminService.set_special_file_access(
+            actor=admin_identity,
+            user_id=TARGET,
+            enabled=True,
+            expires_in_days=30,
+            reason="",
+        )

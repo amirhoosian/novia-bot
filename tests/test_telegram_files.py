@@ -251,12 +251,12 @@ class TestProgressOnTelegram:
 
 
 class TestSizeLimit:
-    """Telegram's own 20MB download limit is enforced by the app too."""
+    """Standard upload ceiling (100 MiB) is enforced before download."""
 
-    def test_limit_is_20mb(self) -> None:
+    def test_limit_is_100_mib(self) -> None:
         from apps.files.services import MAX_FILE_SIZE
 
-        assert MAX_FILE_SIZE == 20 * 1024 * 1024
+        assert MAX_FILE_SIZE == 100 * 1024 * 1024
 
     def test_oversized_declared_size_refused(self, box) -> None:
         from apps.files.commands import handle_document
@@ -264,7 +264,7 @@ class TestSizeLimit:
         h = handler(box)
         with patch("apps.files.commands._download") as dl:
             assert (
-                handle_document(h, "1", "2", {"file_id": "x", "file_size": 50 * 1024 * 1024})
+                handle_document(h, "1", "2", {"file_id": "x", "file_size": 200 * 1024 * 1024})
                 is True
             )
         assert not dl.called, "an oversized file was downloaded"

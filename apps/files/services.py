@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .limits import SPECIAL_FILE_MAX_BYTES, STANDARD_FILE_MAX_BYTES, effective_max_file_bytes
 from .vision import is_configured, should_try, transcribe_image
 
 logger = logging.getLogger(__name__)
@@ -26,10 +27,8 @@ class FileToolError(Exception):
     """Raised when a file operation fails (bad input or missing dependency)."""
 
 
-#: Largest file we accept, in bytes. Bale's own webhook limit is 50 MB, but
-#: processing anything near that in-process is a memory hazard, so we refuse
-#: early with a friendly message instead of dying mid-request.
-MAX_FILE_SIZE = 20 * 1024 * 1024
+#: Standard upload ceiling (100 MiB). Elevated Special Users may reach 1 GiB.
+MAX_FILE_SIZE = STANDARD_FILE_MAX_BYTES
 
 
 def uploads_dir() -> Path:
@@ -72,28 +71,43 @@ def human_size(num_bytes: int) -> str:
         value /= 1024
     return f"{num_bytes} بایت"  # pragma: no cover - unreachable
 
-
-def check_size(data: bytes, max_size: int = MAX_FILE_SIZE) -> int:
+def check_size(
+    data: bytes,
+    max_size: int | None = None,
+    user_id: str | None = None,
+    platform: str | None = None,
+) -> int:
     """Validate a file's size before any processing happens.
 
     Args:
         data: Raw file bytes.
-        max_size: Maximum accepted size in bytes.
+        max_size: Optional explicit ceiling. When omitted (or when ``user_id``
+            is supplied), the effective ceiling is resolved from elevated
+            Special User file access vs the standard 100 MiB limit.
+        user_id: Platform user id (optional; enables elevated-limit lookup).
+        platform: Platform name (optional).
 
     Returns:
         The file size in bytes.
 
     Raises:
-        FileToolError: When the file is empty or larger than ``max_size``.
+        FileToolError: When the file is empty or larger than the effective max.
     """
+    if user_id:
+        effective_max_size = effective_max_file_bytes(user_id=user_id, platform=platform)
+    elif max_size is not None:
+        effective_max_size = max_size
+    else:
+        effective_max_size = MAX_FILE_SIZE
     size = len(data)
     if size == 0:
         raise FileToolError("فایل خالی است.")
-    if size > max_size:
+    if size > effective_max_size:
         raise FileToolError(
             f"حجم فایل بیش از حد مجاز است "
-            f"({human_size(size)} > {human_size(max_size)}).\n"
-            "لطفاً فایل کوچک‌تری بفرستید یا آن را چند بخش کنید."
+            f"({human_size(size)} > {human_size(effective_max_size)}).\n"
+            f"حداکثر اندازه استاندارد: {human_size(STANDARD_FILE_MAX_BYTES)}\n"
+            f"حداکثر اندازه ویژه: {human_size(SPECIAL_FILE_MAX_BYTES)}"
         )
     return size
 

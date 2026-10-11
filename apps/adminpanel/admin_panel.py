@@ -146,7 +146,7 @@ def _stats_screen(identity: Identity) -> dict:
 
 
 def _users_screen(identity: Identity, page: int = 0) -> dict:
-    """The user-management section: search prompt plus recent users."""
+    """The user-management section: canned slices plus search button."""
     from apps.users.models import UserProfile
 
     rows_count = UserProfile.objects.filter(platform=identity.platform).count()
@@ -155,14 +155,14 @@ def _users_screen(identity: Identity, page: int = 0) -> dict:
             "👥 <b>مدیریت کاربران</b>\n"
             "━━━━━━━━━━━━━━━━━\n"
             f"کل کاربران ثبت‌شده: {rows_count:,}\n\n"
-            "برای جستجو، شناسه عددی، @یوزرنیم یا نام کاربر را بفرستید.\n"
-            "یا از دکمه‌های زیر استفاده کنید:"
+            "از دکمه‌های زیر استفاده کنید یا برای جستجوی آزاد دکمه «🔍 جستجو» را بزنید:"
         ),
         "markup": _markup(
             _rows(
                 [("🆕 آخرین کاربران", f"{PANEL_PREFIX}users:recent")],
                 [("⭐ اشتراک‌داران", f"{PANEL_PREFIX}users:premium")],
                 [("🚫 مسدودان", f"{PANEL_PREFIX}users:banned")],
+                [("🔍 جستجو", f"{PANEL_PREFIX}users:search")],
             )
         ),
     }
@@ -191,11 +191,25 @@ def _user_screen(identity: Identity, user_id: str) -> dict:
 
     ban_label = "✅ آزادسازی" if snap.is_banned else "🚫 مسدودسازی"
     special_label = "➖ حذف ویژه" if snap.role == "premium" else "⭐ اعطای ویژه"
+
+    # Special AI status
+    ai_identity = AdminAuth.resolve(user_id=snap.user_id, platform=identity.platform)
+    ai_label = "⚙️ غیرفعال‌سازی AI" if ai_identity.is_special_ai_enabled else "🤖 فعال‌سازی AI"
+    ai_status = f"فعال ({ai_identity.special_ai_allowance:,} توکن)" if ai_identity.is_special_ai_enabled else "غیرفعال"
+    if ai_identity.special_ai_expires_at:
+        ai_status += f" — انقضا: {ai_identity.special_ai_expires_at.strftime('%Y-%m-%d')}"
+
+    # Special File Access status
+    file_label = "⚙️ غیرفعال‌سازی فایل" if ai_identity.special_file_expires_at else "📁 فعال‌سازی فایل"
+    file_status = f"فعال تا {ai_identity.special_file_expires_at.strftime('%Y-%m-%d')}" if ai_identity.special_file_expires_at else "غیرفعال"
+
     rows: list[list[tuple[str, str]]] = [
         [("✉️ ارسال پیام", f"{PANEL_PREFIX}u:{snap.user_id}:msg")],
         [("💰 تغییر موجودی", f"{PANEL_PREFIX}u:{snap.user_id}:bal")],
         [(ban_label, f"{PANEL_PREFIX}u:{snap.user_id}:ban")],
         [(special_label, f"{PANEL_PREFIX}u:{snap.user_id}:spec")],
+        [(ai_label, f"{PANEL_PREFIX}u:{snap.user_id}:ai")],
+        [(file_label, f"{PANEL_PREFIX}u:{snap.user_id}:file")],
     ]
     return {
         "text": (
@@ -209,6 +223,8 @@ def _user_screen(identity: Identity, user_id: str) -> dict:
             f"📅 عضویت: {(snap.first_seen_at or '—')[:10]}\n"
             f"🕐 آخرین فعالیت: {(snap.last_seen_at or '—')[:10]}\n"
             f"💎 اشتراک: {snap.subscription or 'ندارد'}\n\n"
+            f"🤖 AI ویژه: {ai_status}\n"
+            f"📁 فایل ارتقایی: {file_status}\n\n"
             f"💰 موجودی: {snap.balance:,} ریال\n"
             f"💵 مجموع پرداخت: {snap.total_paid:,} ریال\n"
             f"🧾 تراکنش‌ها: {snap.tx_count:,}\n"
@@ -483,6 +499,12 @@ def handle_callback(
             return
         _show(platform, chat_id, message_id, _users_screen(identity))
         _SEARCH.pop(f"{platform}:{user_id}", None)
+        _answer(platform, callback_query_id, "")
+        return
+    if token == "users:search":
+        if not identity.can("users.view"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی کاربران ندارید.", alert=True)
+            return
         _arm_prompt(platform, user_id, SEARCH_PROMPT)
         _answer(platform, callback_query_id, "")
         _connector(platform).send_message(chat_id, "لطفاً عبارت جستجو را وارد کنید.")
@@ -491,7 +513,11 @@ def handle_callback(
         if not identity.can("users.view"):
             _answer(platform, callback_query_id, "⛔️ دسترسی کاربران ندارید.", alert=True)
             return
-        _show_users_slice(platform, chat_id, message_id, identity, token.split(":", 1)[1])
+        sub = token.split(":", 1)[1]
+        if sub == "search":
+            # Already handled above
+            return
+        _show_users_slice(platform, chat_id, message_id, identity, sub)
         _arm_prompt(platform, user_id, SEARCH_PROMPT)
         _answer(platform, callback_query_id, "")
         # Don't re-send the search prompt message for pagination - user is already in search mode
@@ -590,6 +616,12 @@ def handle_text(handler, chat_id: str, user_id: str, text: str) -> bool:
         return True
     if token.startswith("reason:"):
         _finish_reasoned_action(handler, identity, chat_id, token[7:], body)
+        return True
+    if token.startswith("ai_enable:"):
+        _handle_ai_enable(handler, identity, chat_id, token[10:], body)
+        return True
+    if token.startswith("file_enable:"):
+        _handle_file_enable(handler, identity, chat_id, token[12:], body)
         return True
     handler.send_message(chat_id, "❌ عملیات نامعتبر است.")
     return True
@@ -701,6 +733,48 @@ def _handle_user_action(
         _answer(platform, callback_query_id, "دلیل تغییر وضعیت ویژه را بفرستید")
         _connector(platform).send_message(chat_id, "لطفاً دلیل تغییر وضعیت ویژه را ارسال کنید.")
         return
+    if action == "ai":
+        if not identity.can("users.manage"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی مدیریت کاربران ندارید.", alert=True)
+            return
+        ai_identity = AdminAuth.resolve(user_id=uid, platform=identity.platform)
+        if ai_identity.is_special_ai_enabled:
+            # Disable AI
+            _arm_prompt(platform, identity.user_id, f"reason:ai_disable:{uid}")
+            _answer(platform, callback_query_id, "دلیل غیرفعال‌سازی AI را بفرستید")
+            _connector(platform).send_message(chat_id, "لطفاً دلیل غیرفعال‌سازی هوش مصنوعی ویژه را ارسال کنید.")
+        else:
+            # Enable AI - ask for allowance and expiry
+            _arm_prompt(platform, identity.user_id, f"ai_enable:{uid}")
+            _answer(platform, callback_query_id, "مجوز AI را تنظیم کنید")
+            _connector(platform).send_message(
+                chat_id,
+                "لطفاً معاونت هوش مصنوعی و روزهای انقضا را وارد کنید:\n"
+                "فرمت: <code>معاونت روزها</code> (مثال: <code>100000 30</code>)\n"
+                "برای بدون انقضا، روزها را خالی بگذارید یا 0 بنویسید."
+            )
+        return
+    if action == "file":
+        if not identity.can("users.manage"):
+            _answer(platform, callback_query_id, "⛔️ دسترسی مدیریت کاربران ندارید.", alert=True)
+            return
+        ai_identity = AdminAuth.resolve(user_id=uid, platform=identity.platform)
+        if ai_identity.special_file_expires_at:
+            # Disable file access
+            _arm_prompt(platform, identity.user_id, f"reason:file_disable:{uid}")
+            _answer(platform, callback_query_id, "دلیل غیرفعال‌سازی فایل را بفرستید")
+            _connector(platform).send_message(chat_id, "لطفاً دلیل غیرفعال‌سازی دسترسی فایل ارتقایی را ارسال کنید.")
+        else:
+            # Enable file access - ask for expiry
+            _arm_prompt(platform, identity.user_id, f"file_enable:{uid}")
+            _answer(platform, callback_query_id, "دسترسی فایل را تنظیم کنید")
+            _connector(platform).send_message(
+                chat_id,
+                "لطفاً روزهای انقضای دسترسی فایل ارتقایی را وارد کنید:\n"
+                "مثال: <code>30</code> (برای ۳۰ روز)\n"
+                "برای بدون انقضا، خالی بگذارید یا 0 بنویسید."
+            )
+        return
     _answer(platform, callback_query_id, "عملیات نامعتبر است.", alert=True)
 
 
@@ -708,30 +782,129 @@ def _finish_reasoned_action(
     handler, identity: Identity, chat_id: str, target: str, reason: str
 ) -> None:
     """Run a ban/special mutation after the reason prompt."""
-    action, _, uid = target.partition(":")
+    action, _, rest = target.partition(":")
     try:
         if action == "ban":
             from apps.users.models import UserProfile
 
             banned = (
-                UserProfile.objects.filter(platform=identity.platform, user_id=uid)
+                UserProfile.objects.filter(platform=identity.platform, user_id=rest)
                 .values_list("is_banned", flat=True)
                 .first()
             )
             AdminService.set_ban(
-                actor=identity, user_id=uid, banned=not bool(banned), reason=reason
+                actor=identity, user_id=rest, banned=not bool(banned), reason=reason
             )
             handler.send_message(chat_id, "✅ وضعیت کاربر به‌روزرسانی شد.")
         elif action == "spec":
-            role = AdminAuth.resolve(user_id=uid, platform=identity.platform).role
-            AdminService.set_special(
-                actor=identity, user_id=uid, special=(role != "premium"), reason=reason
+            role = AdminAuth.resolve(user_id=rest, platform=identity.platform).role
+            AdminService.set_special_designation(
+                actor=identity, user_id=rest, special=(role != "premium"), reason=reason
             )
             handler.send_message(chat_id, "✅ وضعیت ویژه کاربر به‌روزرسانی شد.")
+        elif action == "ai_disable":
+            AdminService.set_special_ai(
+                actor=identity,
+                user_id=rest,
+                enabled=False,
+                allowance=0,
+                expires_in_days=None,
+                reason=reason,
+            )
+            handler.send_message(chat_id, "✅ هوش مصنوعی ویژه غیرفعال شد.")
+        elif action == "file_disable":
+            AdminService.set_special_file_access(
+                actor=identity,
+                user_id=rest,
+                enabled=False,
+                expires_in_days=None,
+                reason=reason,
+            )
+            handler.send_message(chat_id, "✅ دسترسی فایل ارتقایی غیرفعال شد.")
+        elif action == "ai_enable":
+            # rest is "uid:allowance:expires_in_days"
+            parts = rest.split(":")
+            if len(parts) >= 3:
+                uid = parts[0]
+                allowance = int(parts[1])
+                expires_in_days = int(parts[2]) if parts[2] != "0" else None
+                AdminService.set_special_ai(
+                    actor=identity,
+                    user_id=uid,
+                    enabled=True,
+                    allowance=allowance,
+                    expires_in_days=expires_in_days,
+                    reason=reason,
+                )
+                handler.send_message(chat_id, "✅ هوش مصنوعی ویژه فعال شد.")
+            else:
+                handler.send_message(chat_id, "❌ پارامترهای نامعتبر.")
+        elif action == "file_enable":
+            # rest is "uid:expires_in_days"
+            parts = rest.split(":")
+            if len(parts) >= 2:
+                uid = parts[0]
+                expires_in_days = int(parts[1]) if parts[1] != "0" else None
+                AdminService.set_special_file_access(
+                    actor=identity,
+                    user_id=uid,
+                    enabled=True,
+                    expires_in_days=expires_in_days,
+                    reason=reason,
+                )
+                handler.send_message(chat_id, "✅ دسترسی فایل ارتقایی فعال شد.")
+            else:
+                handler.send_message(chat_id, "❌ پارامترهای نامعتبر.")
         else:
             handler.send_message(chat_id, "❌ عملیات نامعتبر است.")
     except (AdminError, AuthorizationError) as exc:
         handler.send_message(chat_id, f"❌ {exc}")
+
+
+def _handle_ai_enable(handler, identity: Identity, chat_id: str, uid: str, body: str) -> None:
+    """Parse allowance and expiry for AI enable, then ask for reason."""
+    parts = body.split()
+    if not parts:
+        handler.send_message(chat_id, "❌ معاونت الزامی است. فرمت: <code>معاونت روزها</code>")
+        _arm_prompt(handler.platform_name, identity.user_id, f"ai_enable:{uid}")
+        return
+    try:
+        allowance = int(parts[0])
+        if allowance < 0:
+            raise ValueError
+    except ValueError:
+        handler.send_message(chat_id, "❌ معاونت باید عددی غیرمنفی باشد.")
+        _arm_prompt(handler.platform_name, identity.user_id, f"ai_enable:{uid}")
+        return
+    expires_in_days = None
+    if len(parts) > 1:
+        try:
+            days = int(parts[1])
+            if days > 0:
+                expires_in_days = days
+        except ValueError:
+            handler.send_message(chat_id, "❌ روزها باید عدد باشد.")
+            _arm_prompt(handler.platform_name, identity.user_id, f"ai_enable:{uid}")
+            return
+    _arm_prompt(handler.platform_name, identity.user_id, f"reason:ai_enable:{uid}:{allowance}:{expires_in_days or 0}")
+    handler.send_message(chat_id, "دلیل فعال‌سازی AI را بفرستید (اجباری):")
+
+
+def _handle_file_enable(handler, identity: Identity, chat_id: str, uid: str, body: str) -> None:
+    """Parse expiry for file enable, then ask for reason."""
+    body = body.strip()
+    expires_in_days = None
+    if body:
+        try:
+            days = int(body)
+            if days > 0:
+                expires_in_days = days
+        except ValueError:
+            handler.send_message(chat_id, "❌ روزها باید عدد باشد.")
+            _arm_prompt(handler.platform_name, identity.user_id, f"file_enable:{uid}")
+            return
+    _arm_prompt(handler.platform_name, identity.user_id, f"reason:file_enable:{uid}:{expires_in_days or 0}")
+    handler.send_message(chat_id, "دلیل فعال‌سازی دسترسی فایل را بفرستید (اجباری):")
 
 
 def _apply_balance(handler, identity: Identity, chat_id: str, uid: str, body: str) -> None:

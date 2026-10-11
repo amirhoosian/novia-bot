@@ -92,7 +92,7 @@ def test_legacy_permissions_expand_to_granular(sub_admin) -> None:
     assert not identity.can("broadcast.send")
 
 
-def test_premium_subscription_resolves_to_special() -> None:
+def test_premium_subscription_does_not_give_special_designation() -> None:
     from apps.subscriptions.services import SubscriptionService
 
     UserProfile.objects.create(platform=PLATFORM, user_id=NORMAL, role="free")
@@ -100,8 +100,9 @@ def test_premium_subscription_resolves_to_special() -> None:
     SubscriptionService.activate(user_id=NORMAL, plan=plan, platform=PLATFORM)
 
     identity = _identity(NORMAL)
+    # A subscription does NOT give admin-managed Special User designation
+    assert identity.is_special is False
     assert identity.role == "premium"
-    assert identity.is_special is True
     # Premium is NOT admin.
     assert identity.is_admin is False
     assert identity.is_staff is False

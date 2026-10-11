@@ -53,6 +53,12 @@ class UserProfile(models.Model):
         max_length=10, choices=UserRole.choices, default=UserRole.FREE, db_index=True
     )
     is_premium = models.BooleanField(default=False)
+    is_special = models.BooleanField(default=False, help_text="Special user designation (admin-managed)")
+    special_expires_at = models.DateTimeField(null=True, blank=True, db_index=True, help_text="Special user designation expiration")
+    is_special_ai_enabled = models.BooleanField(default=False, help_text="AI access for special user")
+    special_ai_expires_at = models.DateTimeField(null=True, blank=True, db_index=True, help_text="Special user AI access expiration")
+    special_ai_allowance = models.BigIntegerField(default=0, help_text="Special user AI allowance (credits/requests)")
+    special_file_expires_at = models.DateTimeField(null=True, blank=True, db_index=True, help_text="Special user elevated file access expiration")
     is_banned = models.BooleanField(default=False)
     ban_reason = models.CharField(max_length=255, blank=True)
     first_seen_at = models.DateTimeField(default=timezone.now)

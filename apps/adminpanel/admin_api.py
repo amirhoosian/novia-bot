@@ -221,7 +221,7 @@ def webapp_admin_ban(request):
 @api_view(["POST"])
 @permission_classes([permissions.AllowAny])
 def webapp_admin_special(request):
-    """Grant or revoke special (premium) status.
+    """Grant or revoke Special User designation (admin-managed, independent of subscriptions).
 
     Body: ``{"user_id": "123", "special": true, "reason": "..."}``.
 
@@ -237,8 +237,75 @@ def webapp_admin_special(request):
     if not target:
         return _bad("شناسه کاربر الزامی است.")
     try:
-        AdminService.set_special(
+        AdminService.set_special_designation(
             actor=identity, user_id=target, special=bool(body.get("special")), reason=reason
+        )
+    except AuthorizationError as exc:
+        return _forbidden(str(exc))
+    except AdminError as exc:
+        return _bad(str(exc))
+    return Response({"ok": True})
+
+
+@api_view(["POST"])
+@permission_classes([permissions.AllowAny])
+def webapp_admin_special_ai(request):
+    """Enable or disable Special User AI access with allowance and expiry.
+
+    Body: ``{"user_id": "123", "enabled": true, "allowance": 100000, "expires_in_days": 30, "reason": "..."}``.
+
+    Returns:
+        ``200`` on success, ``400``/``403`` on rejection.
+    """
+    identity, error = _identity(request)
+    if error is not None:
+        return error
+    body = request.data or {}
+    target = str(body.get("user_id") or "").strip()
+    reason = str(body.get("reason") or "").strip()
+    if not target:
+        return _bad("شناسه کاربر الزامی است.")
+    try:
+        AdminService.set_special_ai(
+            actor=identity,
+            user_id=target,
+            enabled=bool(body.get("enabled")),
+            allowance=int(body.get("allowance", 0)),
+            expires_in_days=body.get("expires_in_days"),
+            reason=reason,
+        )
+    except AuthorizationError as exc:
+        return _forbidden(str(exc))
+    except AdminError as exc:
+        return _bad(str(exc))
+    return Response({"ok": True})
+
+
+@api_view(["POST"])
+@permission_classes([permissions.AllowAny])
+def webapp_admin_special_file(request):
+    """Enable or disable Special User elevated file access with expiry.
+
+    Body: ``{"user_id": "123", "enabled": true, "expires_in_days": 30, "reason": "..."}``.
+
+    Returns:
+        ``200`` on success, ``400``/``403`` on rejection.
+    """
+    identity, error = _identity(request)
+    if error is not None:
+        return error
+    body = request.data or {}
+    target = str(body.get("user_id") or "").strip()
+    reason = str(body.get("reason") or "").strip()
+    if not target:
+        return _bad("شناسه کاربر الزامی است.")
+    try:
+        AdminService.set_special_file_access(
+            actor=identity,
+            user_id=target,
+            enabled=bool(body.get("enabled")),
+            expires_in_days=body.get("expires_in_days"),
+            reason=reason,
         )
     except AuthorizationError as exc:
         return _forbidden(str(exc))

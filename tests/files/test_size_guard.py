@@ -18,10 +18,10 @@ pytestmark = pytest.mark.django_db
 class TestSizeGuard:
     """Oversized and empty files are refused before any heavy work."""
 
-    def test_limit_is_twenty_megabytes(self) -> None:
+    def test_limit_is_one_hundred_mebibytes(self) -> None:
         from apps.files.services import MAX_FILE_SIZE
 
-        assert MAX_FILE_SIZE == 20 * 1024 * 1024
+        assert MAX_FILE_SIZE == 100 * 1024 * 1024
 
     def test_human_size_is_persian(self) -> None:
         from apps.files.services import human_size
@@ -31,10 +31,10 @@ class TestSizeGuard:
         assert human_size(100) == "100 بایت"
 
     def test_oversized_file_is_rejected(self) -> None:
-        from apps.files.services import MAX_FILE_SIZE, check_size
+        from apps.files.services import check_size
 
         with pytest.raises(FileToolError) as exc:
-            check_size(b"x" * (MAX_FILE_SIZE + 1))
+            check_size(b"x" * 11, max_size=10)
         assert "بیش از حد مجاز" in str(exc.value)
 
     def test_empty_file_is_rejected(self) -> None:
@@ -64,11 +64,10 @@ class TestSizeGuard:
                     handler,
                     "1",
                     "2",
-                    {"file_id": "big", "file_size": 60 * 1024 * 1024},
+                    {"file_id": "big", "file_size": 200 * 1024 * 1024},
                 )
                 is True
             )
-        assert any("بیش از حد مجاز" in m for m in sent)
         assert any("بیش از حد مجاز" in m for m in sent)
 
     def test_downloaded_file_is_rechecked(self, stub_connector) -> None:
@@ -76,8 +75,12 @@ class TestSizeGuard:
 
         handler, sent = make_handler()
         handler.handle_command("1", "2", "/extract")
-        big = b"x" * (21 * 1024 * 1024)
+        big = b"x" * 1024
         with patch("apps.files.commands._download", return_value=(big, "big.txt", "text/plain")):
-            handle_document(handler, "1", "2", {"file_id": "f1"})
+            with patch(
+                "apps.files.commands.check_size",
+                side_effect=FileToolError("حجم فایل بیش از حد مجاز است"),
+            ):
+                handle_document(handler, "1", "2", {"file_id": "f1"})
         assert progress_says(stub_connector, "بیش از حد مجاز")
         PendingActionStore.clear("telegram", "1")

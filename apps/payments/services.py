@@ -38,6 +38,7 @@ from .models import (
     PaymentStatus,
     PurchasePayment,
 )
+from .topup import TopUpError
 
 __all__ = [
     "BalePaymentService",
@@ -720,3 +721,116 @@ class PurchasePaymentService:
             platform=payment.platform,
             source="purchase",
         )
+
+
+class TopUpService:
+    """Business logic for manual card-to-card top-ups with admin approval."""
+
+    MAX_TOPUP_AMOUNT = 1_000_000_000
+    MIN_TOPUP_AMOUNT = 10_000
+    CURRENCY = "IRR"
+
+    @staticmethod
+    def create_request(*, user_id: str, platform: str, amount: int, currency: str, card_id: int, receipt_image=None) -> 'TopUp':
+        from apps.payments.models import TopUp, CardInfo
+        if amount < TopUpService.MIN_TOPUP_AMOUNT or amount > TopUpService.MAX_TOPUP_AMOUNT:
+            raise TopUpError(f"مبلغ مجاز بین {TopUpService.MIN_TOPUP_AMOUNT:,} و {TopUpService.MAX_TOPUP_AMOUNT:,} ریال است.")
+        if currency != TopUpService.CURRENCY:
+            raise TopUpError(f"دستور واحد رضایت مەنسوب است: {TopUpService.CURRENCY}.")
+        card = CardService.get(card_id)
+        if card is None or card.status != CardInfo.Status.ACTIVE:
+            raise TopUpError("کارت انتخاب‌شده فعال نیست.")
+        return TopUp.objects.create(
+            user_id=str(user_id), platform=platform, username="", amount=amount,
+            currency=currency, method="card", status="pending", card_id=card_id,
+            receipt_image=receipt_image,
+        )
+
+    @staticmethod
+    def approve_request(*, topup_id: int, admin_id: str, admin_note: str = "") -> bool:
+        from apps.payments.models import TopUp
+        topup = TopUp.objects.filter(pk=topup_id, status="pending").first()
+        if topup is None:
+            raise TopUpError("درخواست معتبر نیست یا قبلاً پردازش شده است.")
+        from apps.wallet.services import WalletService
+        from django.db import transaction
+        with transaction.atomic():
+            topup = TopUp.objects.select_for_update().get(pk=topup_id)
+            if topup.status != "pending":
+                raise TopUpError("درخواست معتبر نیست یا قبلاً پردازش شده است.")
+            try:
+                txn = WalletService.deposit(user_id=topup.user_id, amount=topup.amount, platform=topup.platform,
+                                            description=f"شارژ دستی کارت به کارت: {admin_note}",
+                                            performed_by=admin_id)
+            except WalletError as exc:
+                raise TopUpError(str(exc)) from exc
+            from apps.adminpanel.restrictions import record_action
+            record_action(admin_id=admin_id, platform=topup.platform, action="topup_approved",
+                          target_id=str(topup.id), reason=admin_note,
+                          detail={"amount": topup.amount, "wallet_transaction": txn.id})
+            topup.status = "paid"
+            topup.reviewed_by = admin_id
+            topup.reviewed_at = timezone.now()
+            topup.paid_at = timezone.now()
+            topup.admin_note = admin_note
+            topup.save(update_fields=["status", "reviewed_by", "reviewed_at", "paid_at", "admin_note"])
+        try:
+            from apps.core.bot_settings import get_user_chat_id
+            from apps.platforms.registry import get_connector
+
+            text = f"✅ شارژ کیف پول تایید شد\n💰 مبلغ: {topup.amount:,} ریال"
+            chat_id = get_user_chat_id(str(topup.user_id), topup.platform)
+            if chat_id:
+                get_connector(topup.platform).send_message(chat_id, text)
+        except Exception:
+            logger.warning("Could not send top-up approval notification for %s", topup_id, exc_info=True)
+        return True
+
+    @staticmethod
+    def reject_request(*, topup_id: int, admin_id: str, reason: str) -> bool:
+        from apps.payments.models import TopUp
+        if len(reason) < 3:
+            raise TopUpError("دلیل رد باید حداقل ۳ کاراکتر باشد.")
+        topup = TopUp.objects.filter(pk=topup_id, status="pending").first()
+        if topup is None:
+            raise TopUpError("درخواست معتبر نیست یا قبلاً پردازش شده است.")
+        from django.db import transaction
+        from apps.adminpanel.restrictions import record_action
+        with transaction.atomic():
+            topup = TopUp.objects.select_for_update().get(pk=topup_id)
+            if topup.status != "pending":
+                raise TopUpError("درخواست معتبر نیست یا قبلاً پردازش شده است.")
+            record_action(admin_id=admin_id, platform=topup.platform, action="topup_rejected",
+                          target_id=str(topup.id), reason=reason,
+                          detail={"amount": topup.amount})
+            topup.status = "rejected"
+            topup.reviewed_by = admin_id
+            topup.reviewed_at = timezone.now()
+            topup.admin_note = reason
+            topup.save(update_fields=["status", "reviewed_by", "reviewed_at", "admin_note"])
+        try:
+            from apps.core.bot_settings import get_user_chat_id
+            from apps.platforms.registry import get_connector
+
+            text = f"❌ شارژ کیف پول رد شد\n📋 دلیل: {reason}"
+            chat_id = get_user_chat_id(str(topup.user_id), topup.platform)
+            if chat_id:
+                get_connector(topup.platform).send_message(chat_id, text)
+        except Exception:
+            logger.warning("Could not send top-up rejection notification for %s", topup_id, exc_info=True)
+        return True
+
+    @staticmethod
+    def get_request(*, topup_id: int) -> 'TopUp | None':
+        from apps.payments.models import TopUp
+        return TopUp.objects.filter(pk=topup_id).first()
+
+    @staticmethod
+    def get_user_requests(*, user_id: str, platform: str, limit: int = 20) -> list['TopUp']:
+        from apps.payments.models import TopUp
+        return list(TopUp.objects.filter(user_id=str(user_id), platform=platform).order_by("-created_at")[:limit])
+
+    @staticmethod
+    def get_approved_by_admin(*, admin_id: str, platform: str, limit: int = 20) -> list['TopUp']:
+        from apps.payments.models import TopUp
+        return list(TopUp.objects.filter(reviewed_by=str(admin_id), platform=platform, status="paid").order_by("-created_at")[:limit])

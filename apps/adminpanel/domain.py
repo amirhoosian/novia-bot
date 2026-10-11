@@ -406,6 +406,287 @@ class AdminService:
         )
 
     @staticmethod
+    def set_special_designation(*, actor: Identity, user_id: str, special: bool, reason: str) -> None:
+        """Grant or revoke Special User designation (admin-managed).
+
+        Args:
+            actor: The acting identity — needs ``users.manage``.
+            user_id: Target user id.
+            special: ``True`` to grant, ``False`` to revoke.
+            reason: Mandatory audit reason.
+
+        Raises:
+            AuthorizationError: When the actor lacks ``users.manage``.
+            AdminError: When the reason is empty.
+        """
+        AdminAuth.authorize(actor, "users.manage")
+        if not str(reason or "").strip():
+            raise AdminError("دلیل операции الزامی است.")
+        
+        from apps.users.models import UserProfile
+        from django.utils import timezone
+        
+        profile, _ = UserProfile.objects.get_or_create(
+            platform=actor.platform, 
+            user_id=str(user_id)
+        )
+        
+        if special:
+            # Grant Special User designation
+            profile.is_special = True
+            # If no expiration is set, set it to 1 year from now
+            if not profile.special_expires_at:
+                profile.special_expires_at = timezone.now() + timezone.timedelta(days=365)
+        else:
+            # Revoke Special User designation
+            profile.is_special = False
+            profile.special_expires_at = None
+            # Also revoke Special AI and file access when designation is revoked
+            profile.is_special_ai_enabled = False
+            profile.special_ai_allowance = 0
+            profile.special_ai_expires_at = None
+            profile.special_file_expires_at = None
+            
+        profile.save(update_fields=[
+            "is_special", "special_expires_at", 
+            "is_special_ai_enabled", "special_ai_allowance",
+            "special_ai_expires_at", "special_file_expires_at"
+        ])
+        
+        _audit(
+            actor=actor,
+            action="special_designation_granted" if special else "special_designation_revoked",
+            target_id=user_id,
+            reason=reason,
+            notify=True,
+        )
+
+    @staticmethod
+    def set_special_ai(*, actor: Identity, user_id: str, enabled: bool, allowance: int, expires_in_days: int | None = None, reason: str) -> None:
+        """Enable or disable Special User AI access and configure allowance.
+
+        Args:
+            actor: The acting identity — needs ``users.manage``.
+            user_id: Target user id.
+            enabled: ``True`` to enable, ``False`` to disable.
+            allowance: AI allowance in tokens (must be >= 0).
+            expires_in_days: Number of days until AI access expires (None for no expiration).
+            reason: Mandatory audit reason.
+
+        Raises:
+            AuthorizationError: When the actor lacks ``users.manage``.
+            AdminError: When the reason is empty or allowance is negative.
+        """
+        AdminAuth.authorize(actor, "users.manage")
+        if not str(reason or "").strip():
+            raise AdminError("دلیل операции الزامی است.")
+        if allowance < 0:
+            raise AdminError("معاونت هوش مصنوعی نمی‌تواند منفی باشد.")
+        
+        from apps.users.models import UserProfile
+        from django.utils import timezone
+        
+        profile = UserProfile.objects.filter(
+            platform=actor.platform, 
+            user_id=str(user_id)
+        ).first()
+        
+        if not profile:
+            raise AdminError("کاربر یافت نشد.")
+        
+        if enabled:
+            # Enable Special User AI access
+            profile.is_special_ai_enabled = True
+            profile.special_ai_allowance = allowance
+            if expires_in_days is not None:
+                profile.special_ai_expires_at = timezone.now() + timezone.timedelta(days=expires_in_days)
+            else:
+                profile.special_ai_expires_at = None
+        else:
+            # Disable Special User AI access
+            profile.is_special_ai_enabled = False
+            profile.special_ai_allowance = 0
+            profile.special_ai_expires_at = None
+            
+        profile.save(update_fields=[
+            "is_special_ai_enabled", "special_ai_allowance", "special_ai_expires_at"
+        ])
+        
+        action = "special_ai_granted" if enabled else "special_ai_revoked"
+        _audit(
+            actor=actor,
+            action=action,
+            target_id=user_id,
+            reason=reason,
+            notify=True,
+        )
+
+    @staticmethod
+    def extend_special_ai(*, actor: Identity, user_id: str, allowance: int, expires_in_days: int | None = None, reason: str) -> None:
+        """Extend Special User AI access allowance and/or expiration.
+
+        Args:
+            actor: The acting identity — needs ``users.manage``.
+            user_id: Target user id.
+            allowance: Additional AI allowance in tokens (must be >= 0).
+            expires_in_days: Additional days of validity (None to keep current expiration).
+            reason: Mandatory audit reason.
+
+        Raises:
+            AuthorizationError: When the actor lacks ``users.manage``.
+            AdminError: When the reason is empty or allowance is negative.
+        """
+        AdminAuth.authorize(actor, "users.manage")
+        if not str(reason or "").strip():
+            raise AdminError("دلیل операции الزامی است.")
+        if allowance < 0:
+            raise AdminError("افزایش معاونت هوش مصنوعی نمی‌تواند منفی باشد.")
+        
+        from apps.users.models import UserProfile
+        from django.utils import timezone
+        
+        profile = UserProfile.objects.filter(
+            platform=actor.platform, 
+            user_id=str(user_id)
+        ).first()
+        
+        if not profile:
+            raise AdminError("کاربر یافت نشد.")
+        
+        if not profile.is_special_ai_enabled:
+            raise AdminError("دسترسی هوش مصنوعی کاربر ویژه فعال نیست.")
+        
+        # Extend allowance
+        profile.special_ai_allowance += allowance
+        
+        # Extend expiration if specified
+        if expires_in_days is not None:
+            if profile.special_ai_expires_at is None:
+                # If no current expiration, set from now
+                profile.special_ai_expires_at = timezone.now() + timezone.timedelta(days=expires_in_days)
+            else:
+                # Extend from current expiration
+                profile.special_ai_expires_at += timezone.timedelta(days=expires_in_days)
+        
+        profile.save(update_fields=["special_ai_allowance", "special_ai_expires_at"])
+        
+        _audit(
+            actor=actor,
+            action="special_ai_extended",
+            target_id=user_id,
+            reason=reason,
+            notify=True,
+        )
+
+    @staticmethod
+    def set_special_file_access(*, actor: Identity, user_id: str, enabled: bool, expires_in_days: int | None = None, reason: str) -> None:
+        """Enable or disable Special User elevated file access.
+
+        Args:
+            actor: The acting identity — needs ``users.manage``.
+            user_id: Target user id.
+            enabled: ``True`` to enable, ``False`` to disable.
+            expires_in_days: Number of days until file access expires (None for no expiration).
+            reason: Mandatory audit reason.
+
+        Raises:
+            AuthorizationError: When the actor lacks ``users.manage``.
+            AdminError: When the reason is empty.
+        """
+        AdminAuth.authorize(actor, "users.manage")
+        if not str(reason or "").strip():
+            raise AdminError("دلیل операции الزامی است.")
+        
+        from apps.users.models import UserProfile
+        from django.utils import timezone
+        
+        profile = UserProfile.objects.filter(
+            platform=actor.platform, 
+            user_id=str(user_id)
+        ).first()
+        
+        if not profile:
+            raise AdminError("کاربر یافت نشد.")
+        
+        if enabled:
+            # Enable Special User file access. None always means revoked, so
+            # "no expiry" uses a far-future sentinel (see apps.files.limits).
+            from apps.files.limits import no_expiry_sentinel
+
+            if expires_in_days is not None:
+                profile.special_file_expires_at = timezone.now() + timezone.timedelta(
+                    days=expires_in_days
+                )
+            else:
+                profile.special_file_expires_at = no_expiry_sentinel()
+        else:
+            # Disable Special User file access
+            profile.special_file_expires_at = None
+
+        profile.save(update_fields=["special_file_expires_at"])
+        
+        action = "special_file_granted" if enabled else "special_file_revoked"
+        _audit(
+            actor=actor,
+            action=action,
+            target_id=user_id,
+            reason=reason,
+            notify=True,
+        )
+
+    @staticmethod
+    def extend_special_designation(*, actor: Identity, user_id: str, extends_in_days: int, reason: str) -> None:
+        """Extend Special User designation expiration.
+
+        Args:
+            actor: The acting identity — needs ``users.manage``.
+            user_id: Target user id.
+            extends_in_days: Number of days to extend (must be > 0).
+            reason: Mandatory audit reason.
+
+        Raises:
+            AuthorizationError: When the actor lacks ``users.manage``.
+            AdminError: When the reason is empty or extension is not positive.
+        """
+        AdminAuth.authorize(actor, "users.manage")
+        if not str(reason or "").strip():
+            raise AdminError("دلیل операции الزامی است.")
+        if extends_in_days <= 0:
+            raise AdminError("משך التمديد يجب أن يكون عدداً موجباً.")
+        
+        from apps.users.models import UserProfile
+        from django.utils import timezone
+        
+        profile = UserProfile.objects.filter(
+            platform=actor.platform, 
+            user_id=str(user_id)
+        ).first()
+        
+        if not profile:
+            raise AdminError("کاربر یافت نشد.")
+        
+        if not profile.is_special:
+            raise AdminError("کاربر désigner spéciale نیست.")
+        
+        # Extend expiration
+        if profile.special_expires_at is None:
+            # If no current expiration, set from now
+            profile.special_expires_at = timezone.now() + timezone.timedelta(days=extends_in_days)
+        else:
+            # Extend from current expiration
+            profile.special_expires_at += timezone.timedelta(days=extends_in_days)
+        
+        profile.save(update_fields=["special_expires_at"])
+        
+        _audit(
+            actor=actor,
+            action="special_designation_extended",
+            target_id=user_id,
+            reason=reason,
+            notify=True,
+        )
+
+    @staticmethod
     def set_sales(*, actor: Identity, open_: bool, reason: str = "") -> bool:
         """Open or close the global sales window.
 

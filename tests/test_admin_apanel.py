@@ -262,16 +262,25 @@ def test_every_rendered_button_is_routable(env, outbox) -> None:
 # --- user search --------------------------------------------------------------
 
 
-def test_opening_the_user_section_arms_the_search_prompt(env, outbox) -> None:
-    """The user screen invites a typed query, so it must arm the prompt."""
+def test_opening_the_user_section_shows_management_keyboard(env, outbox) -> None:
+    """The user screen shows canned slices and a search button, no prompt armed yet."""
     press("apan:users", user_id=int(OWNER))
 
-    assert admin_panel.has_prompt(PLATFORM, OWNER)
+    assert not admin_panel.has_prompt(PLATFORM, OWNER)
+    assert edits(outbox), "the user screen did not render"
+    _chat, _mid, text, markup = outbox.edits[-1]
+    assert "👥 <b>مدیریت کاربران</b>" in text
+    pairs = markup_pairs(markup)
+    assert ("🆕 آخرین کاربران", "apan:users:recent") in pairs
+    assert ("⭐ اشتراک‌داران", "apan:users:premium") in pairs
+    assert ("🚫 مسدودان", "apan:users:banned") in pairs
+    assert ("🔍 جستجو", "apan:users:search") in pairs
 
 
 def test_a_typed_query_is_answered_with_the_matching_users(env, outbox, sara) -> None:
     """A query returns the matching user buttons and keeps the box open."""
     press("apan:users", user_id=int(OWNER))
+    press("apan:users:search", user_id=int(OWNER))
     type_text("sara", user_id=int(OWNER))
 
     assert outbox.inline, "a query must be answered with a result list"
@@ -295,6 +304,7 @@ def test_a_search_result_opens_the_user_screen(env, outbox, sara) -> None:
 def test_a_query_without_a_match_says_so(env, outbox) -> None:
     """An unmatched query is answered with the empty result screen."""
     press("apan:users", user_id=int(OWNER))
+    press("apan:users:search", user_id=int(OWNER))
     type_text("zzz-no-such-user", user_id=int(OWNER))
 
     _chat, text, buttons = outbox.inline[-1]
@@ -306,6 +316,7 @@ def test_a_query_without_a_match_says_so(env, outbox) -> None:
 def test_an_empty_answer_is_rejected_and_keeps_the_search_prompt(env, outbox) -> None:
     """A whitespace answer must not cancel the search."""
     press("apan:users", user_id=int(OWNER))
+    press("apan:users:search", user_id=int(OWNER))
     type_text("   ", user_id=int(OWNER))
 
     assert "❌ متن خالی است." in [text for _chat, text in outbox.messages]
@@ -315,6 +326,7 @@ def test_an_empty_answer_is_rejected_and_keeps_the_search_prompt(env, outbox) ->
 def test_a_reply_keyboard_label_is_navigation_not_a_query(env, outbox) -> None:
     """Pressing a menu label must reach the menu, never the search box."""
     press("apan:users", user_id=int(OWNER))
+    press("apan:users:search", user_id=int(OWNER))
     inline_before = len(outbox.inline)
 
     type_text(kb.ADMIN_PANEL_LABEL, user_id=int(OWNER))
@@ -329,6 +341,7 @@ def test_a_search_after_the_permission_was_revoked_is_refused(env, outbox, sub_a
     from apps.adminpanel.models import AdminUser
 
     press("apan:users", user_id=int(sub_admin))
+    press("apan:users:search", user_id=int(sub_admin))
     assert admin_panel.has_prompt(PLATFORM, sub_admin)
 
     record = AdminUser.objects.get(user_id=sub_admin, platform=PLATFORM)
@@ -344,6 +357,7 @@ def test_a_search_after_the_permission_was_revoked_is_refused(env, outbox, sub_a
 def test_leaving_the_user_section_ends_the_search_prompt(env, outbox) -> None:
     """The prompt belongs to the user section only."""
     press("apan:users", user_id=int(OWNER))
+    press("apan:users:search", user_id=int(OWNER))
     assert admin_panel.has_prompt(PLATFORM, OWNER)
 
     press("apan:home", user_id=int(OWNER))
@@ -444,3 +458,257 @@ def test_the_premium_slice_is_scoped_to_this_platform(env, outbox, subscribers) 
     _chat, _mid, text, markup = outbox.edits[-1]
     assert "2 کاربر" in text
     assert ("👤 Bale", "apan:u:9105") not in markup_pairs(markup)
+
+
+# --- Special AI and File Access Controls ----------------------------------------
+
+
+def test_user_screen_shows_ai_and_file_status(env, outbox) -> None:
+    """The user screen displays Special AI and file access status."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.users.models import UserProfile
+
+    UserProfile.objects.create(
+        platform=PLATFORM,
+        user_id="8888",
+        first_name="TestUser",
+        is_special=True,
+        special_expires_at=timezone.now() + timedelta(days=30),
+        is_special_ai_enabled=True,
+        special_ai_allowance=50000,
+        special_ai_expires_at=timezone.now() + timedelta(days=7),
+        special_file_expires_at=timezone.now() + timedelta(days=14),
+    )
+
+    press("apan:u:8888", user_id=int(OWNER))
+
+    assert edits(outbox), "user screen did not render"
+    text = edits(outbox)[-1]
+    assert "🤖 AI ویژه: فعال (50,000 توکن)" in text
+    assert "انقضا:" in text
+    assert "📁 فایل ارتقایی: فعال تا" in text
+
+
+def test_user_screen_shows_disabled_ai_and_file(env, outbox) -> None:
+    """The user screen shows disabled status when entitlements are off."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.users.models import UserProfile
+
+    UserProfile.objects.create(
+        platform=PLATFORM,
+        user_id="8889",
+        first_name="TestUser2",
+        is_special=True,
+        special_expires_at=timezone.now() + timedelta(days=30),
+        is_special_ai_enabled=False,
+        special_ai_allowance=0,
+        special_file_expires_at=None,
+    )
+
+    press("apan:u:8889", user_id=int(OWNER))
+
+    assert edits(outbox), "user screen did not render"
+    text = edits(outbox)[-1]
+    assert "🤖 AI ویژه: غیرفعال" in text
+    assert "📁 فایل ارتقایی: غیرفعال" in text
+
+
+def test_ai_enable_flow_requires_allowance_and_reason(env, outbox) -> None:
+    """Enabling AI prompts for allowance/expiry then reason."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.users.models import UserProfile
+
+    UserProfile.objects.create(
+        platform=PLATFORM,
+        user_id="8890",
+        first_name="TestUser3",
+        is_special=True,
+        special_expires_at=timezone.now() + timedelta(days=30),
+        is_special_ai_enabled=False,
+    )
+
+    press("apan:u:8890", user_id=int(OWNER))
+    press("apan:u:8890:ai", user_id=int(OWNER))
+
+    # Should ask for allowance and expiry
+    msgs = [text for _chat, text in outbox.messages]
+    assert any("معاونت هوش مصنوعی" in m for m in msgs)
+
+    # Provide invalid allowance
+    type_text("invalid", user_id=int(OWNER))
+    msgs = [text for _chat, text in outbox.messages]
+    assert any("معاونت باید عددی" in m for m in msgs)
+
+    # Provide valid allowance and expiry
+    type_text("100000 30", user_id=int(OWNER))
+    msgs = [text for _chat, text in outbox.messages]
+    assert any("دلیل فعال‌سازی" in m for m in msgs)
+
+    # Provide reason
+    type_text("تست AI", user_id=int(OWNER))
+
+    # Should succeed
+    msgs = [text for _chat, text in outbox.messages]
+    assert any("هوش مصنوعی ویژه فعال شد" in m for m in msgs)
+
+    # Verify in database
+    from apps.adminpanel.auth import AdminAuth
+    identity = AdminAuth.resolve(user_id="8890", platform=PLATFORM)
+    assert identity.is_special_ai_enabled is True
+    assert identity.special_ai_allowance == 100000
+    assert identity.special_ai_expires_at is not None
+
+
+def test_ai_disable_flow_requires_reason(env, outbox) -> None:
+    """Disabling AI prompts for reason."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.users.models import UserProfile
+
+    UserProfile.objects.create(
+        platform=PLATFORM,
+        user_id="8891",
+        first_name="TestUser4",
+        is_special=True,
+        special_expires_at=timezone.now() + timedelta(days=30),
+        is_special_ai_enabled=True,
+        special_ai_allowance=50000,
+        special_ai_expires_at=timezone.now() + timedelta(days=7),
+    )
+
+    press("apan:u:8891", user_id=int(OWNER))
+    press("apan:u:8891:ai", user_id=int(OWNER))
+
+    # Should ask for reason
+    msgs = [text for _chat, text in outbox.messages]
+    assert any("دلیل غیرفعال‌سازی" in m for m in msgs)
+
+    # Provide reason
+    type_text("تست غیرفعال‌سازی", user_id=int(OWNER))
+
+    # Should succeed
+    msgs = [text for _chat, text in outbox.messages]
+    assert any("هوش مصنوعی ویژه غیرفعال شد" in m for m in msgs)
+
+    # Verify in database
+    from apps.adminpanel.auth import AdminAuth
+    identity = AdminAuth.resolve(user_id="8891", platform=PLATFORM)
+    assert identity.is_special_ai_enabled is False
+    assert identity.special_ai_allowance == 0
+
+
+def test_file_enable_flow_requires_expiry_and_reason(env, outbox) -> None:
+    """Enabling file access prompts for expiry then reason."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.users.models import UserProfile
+
+    UserProfile.objects.create(
+        platform=PLATFORM,
+        user_id="8892",
+        first_name="TestUser5",
+        is_special=True,
+        special_expires_at=timezone.now() + timedelta(days=30),
+        special_file_expires_at=None,
+    )
+
+    press("apan:u:8892", user_id=int(OWNER))
+    press("apan:u:8892:file", user_id=int(OWNER))
+
+    # Should ask for expiry
+    msgs = [text for _chat, text in outbox.messages]
+    assert any("روزهای انقضای دسترسی فایل" in m for m in msgs)
+
+    # Provide valid expiry
+    type_text("60", user_id=int(OWNER))
+    msgs = [text for _chat, text in outbox.messages]
+    assert any("دلیل فعال‌سازی" in m for m in msgs)
+
+    # Provide reason
+    type_text("تست فایل", user_id=int(OWNER))
+
+    # Should succeed
+    msgs = [text for _chat, text in outbox.messages]
+    assert any("دسترسی فایل ارتقایی فعال شد" in m for m in msgs)
+
+    # Verify in database
+    from apps.adminpanel.auth import AdminAuth
+    identity = AdminAuth.resolve(user_id="8892", platform=PLATFORM)
+    assert identity.special_file_expires_at is not None
+
+
+def test_file_disable_flow_requires_reason(env, outbox) -> None:
+    """Disabling file access prompts for reason."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.users.models import UserProfile
+
+    UserProfile.objects.create(
+        platform=PLATFORM,
+        user_id="8893",
+        first_name="TestUser6",
+        is_special=True,
+        special_expires_at=timezone.now() + timedelta(days=30),
+        special_file_expires_at=timezone.now() + timedelta(days=14),
+    )
+
+    press("apan:u:8893", user_id=int(OWNER))
+    press("apan:u:8893:file", user_id=int(OWNER))
+
+    # Should ask for reason
+    msgs = [text for _chat, text in outbox.messages]
+    assert any("دلیل غیرفعال‌سازی" in m for m in msgs)
+
+    # Provide reason
+    type_text("تست غیرفعال‌سازی فایل", user_id=int(OWNER))
+
+    # Should succeed
+    msgs = [text for _chat, text in outbox.messages]
+    assert any("دسترسی فایل ارتقایی غیرفعال شد" in m for m in msgs)
+
+    # Verify in database
+    from apps.adminpanel.auth import AdminAuth
+    identity = AdminAuth.resolve(user_id="8893", platform=PLATFORM)
+    assert identity.special_file_expires_at is None
+
+
+def test_ai_and_file_controls_require_users_manage_permission(env, outbox, sub_admin) -> None:
+    """Sub-admin without users.manage cannot access AI/file controls."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.users.models import UserProfile
+
+    UserProfile.objects.create(
+        platform=PLATFORM,
+        user_id="8894",
+        first_name="TestUser7",
+        is_special=True,
+        special_expires_at=timezone.now() + timedelta(days=30),
+    )
+
+    press("apan:u:8894", user_id=int(sub_admin))
+    # The sub_admin fixture has users permission, so this should work
+    # Let's test with an admin that has no permissions
+    from apps.adminpanel.models import AdminUser
+    AdminUser.objects.filter(user_id=sub_admin).update(permissions=["stats"])
+
+    press("apan:u:8894:ai", user_id=int(sub_admin))
+    alerts_list = alerts(outbox)
+    assert "⛔️ دسترسی مدیریت کاربران ندارید." in alerts_list

@@ -10,7 +10,8 @@ Role ladder (strongest first)::
     owner → admin → special → free
 
 ``owner`` is the configured main admin (``<PLATFORM>_ADMIN_USER_ID``).
-``admin`` is an active ``AdminUser`` row. ``special`` is a paid subscription.
+``admin`` is an active ``AdminUser`` row. ``special`` is an admin-managed
+designation (independent of paid subscription).
 ``free`` is everybody else.
 
 Admin management (create/remove/promote/grant permissions) is reserved for
@@ -21,6 +22,8 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Optional
 
 from apps.core.permissions import is_main_admin
 
@@ -77,19 +80,29 @@ class Identity:
         user_id: Platform user id.
         platform: Platform name.
         role: One of ``owner`` / ``admin`` / ``special`` / ``free``.
+        is_special: Whether the user has an active special user designation (admin-managed).
+        is_special_ai_enabled: Whether the user has AI access via special designation.
+        special_ai_allowance: Remaining AI allowance (credits/requests) for special user.
+        special_ai_expires_at: Expiration of AI access for special user.
+        special_file_expires_at: Expiration of elevated file access for special user.
+        special_expires_at: Expiration of special user designation.
         permissions: Frozenset of granted permission keys (owner → all).
         is_owner: Whether this is the configured main admin.
         is_admin: Whether this is an active ``AdminUser`` row.
-        is_special: Whether the user holds a valid paid subscription.
     """
 
     user_id: str
     platform: str
     role: str
+    is_special: bool
+    is_special_ai_enabled: bool
+    special_ai_allowance: int
+    special_ai_expires_at: Optional[datetime]
+    special_file_expires_at: Optional[datetime]
+    special_expires_at: Optional[datetime]
     permissions: frozenset[str]
     is_owner: bool
     is_admin: bool
-    is_special: bool
 
     def can(self, permission: str) -> bool:
         """Whether this identity holds ``permission``.
@@ -161,6 +174,9 @@ class AdminAuth:
         Returns:
             The resolved :class:`Identity`.
         """
+        from django.utils import timezone
+        from apps.users.models import UserProfile
+
         uid = str(user_id)
         owner = is_main_admin(uid, platform)
 
@@ -173,15 +189,57 @@ class AdminAuth:
                 perms |= expand_legacy(row.permissions)
                 perms |= {str(p).strip() for p in row.permissions or [] if "." in str(p)}
 
+        # Check for special user designation
         is_special = False
+        is_special_ai_enabled = False
+        special_ai_allowance = 0
+        special_ai_expires_at = None
+        special_file_expires_at = None
+        special_expires_at = None
+
         if not owner and not is_admin:
-            is_special = _has_valid_subscription(uid, platform)
+            # Check for special user designation (admin-managed)
+            profile = UserProfile.objects.filter(
+                platform=platform, user_id=uid
+            ).first()
+
+            if profile is not None:
+                now = timezone.now()
+                is_special = profile.is_special
+                special_expires_at = profile.special_expires_at
+
+                if is_special and special_expires_at is not None:
+                    if special_expires_at <= now:
+                        is_special = False
+                        special_expires_at = None
+
+                if is_special:
+                    is_special_ai_enabled = profile.is_special_ai_enabled
+                    special_ai_allowance = profile.special_ai_allowance
+                    special_ai_expires_at = profile.special_ai_expires_at
+                    special_file_expires_at = profile.special_file_expires_at
+
+                    # Check if AI access has expired
+                    if special_ai_expires_at is not None and special_ai_expires_at <= now:
+                        is_special_ai_enabled = False
+                        special_ai_allowance = 0
+                        special_ai_expires_at = None
+
+                    # Check if file access has expired
+                    if special_file_expires_at is not None and special_file_expires_at <= now:
+                        special_file_expires_at = None
+
+        # A valid paid subscription is tracked separately: it must never set
+        # ``is_special`` (admin-managed designation), only the role.
+        has_subscription = False
+        if not owner and not is_admin and not is_special:
+            has_subscription = _has_valid_subscription(uid, platform)
 
         if owner:
             role = "owner"
         elif is_admin:
             role = "admin"
-        elif is_special:
+        elif is_special or has_subscription:
             role = "premium"
         else:
             role = "free"
@@ -190,10 +248,15 @@ class AdminAuth:
             user_id=uid,
             platform=platform,
             role=role,
+            is_special=is_special,
+            is_special_ai_enabled=is_special_ai_enabled,
+            special_ai_allowance=special_ai_allowance,
+            special_ai_expires_at=special_ai_expires_at,
+            special_file_expires_at=special_file_expires_at,
+            special_expires_at=special_expires_at,
             permissions=frozenset(perms),
             is_owner=owner,
             is_admin=is_admin,
-            is_special=is_special,
         )
 
     # --- authorization ---

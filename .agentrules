@@ -79,3 +79,22 @@ Canonical coding rules for all AI agents and humans working on this repository.
 
 - Update the relevant `docs/*.md` file in the same commit as the code change.
 - The static docs site (`docs-site/`) must stay under 500 KB total and require no build step.
+
+## 12. Progress, recovery, and size limits
+
+- Read `AGENTS.md`, `CLAUDE.md`, and this file before editing.
+- Always inspect `git status` and diffs before edits. Preserve existing user/agent
+  changes; never overwrite incomplete work without explicit approval.
+- **Never** use destructive Git operations (`reset`, `checkout`, `restore`, `clean`)
+  to discard work. Prefer minimal targeted edits.
+- Prefer the smallest correct change; reuse existing services, models, wallet,
+  ledger, subscription, and authorization paths — never duplicate them.
+- **Every Python source file must be ≤ 200 total lines** (including blanks and
+  comments). Split oversized modules into cohesive files without breaking public
+  interfaces.
+- Add focused tests for new behavior; run them and report actual results. Never
+  weaken tests to manufacture success; never claim unverified success.
+- No migrations, production data changes, deploys, commits, or pushes without
+  explicit authorization.
+- Record progress in `AGENT_PROGRESS.md` after meaningful checkpoints. On
+  interruption, resume from the working tree and that file — not from memory.
