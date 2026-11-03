@@ -1,4 +1,4 @@
-"""Elevated Special User file access — server-side size enforcement."""
+"""Free file access and server-side size enforcement."""
 
 from __future__ import annotations
 
@@ -36,11 +36,28 @@ def _profile(**kwargs) -> UserProfile:
 
 
 class TestElevatedFileAccess:
-    """Standard 100 MiB vs elevated 1 GiB at the processing boundary."""
+    """Basic 10 MiB access remains free; elevation only changes the ceiling."""
 
-    def test_standard_limit_is_100_mib(self) -> None:
-        assert STANDARD_FILE_MAX_BYTES == 100 * 1024 * 1024
+    def test_standard_limit_is_10_mib(self) -> None:
+        assert STANDARD_FILE_MAX_BYTES == 10 * 1024 * 1024
         assert effective_max_file_bytes(user_id=USER, platform=PLATFORM) == STANDARD_FILE_MAX_BYTES
+
+    def test_ordinary_user_has_basic_file_access_without_profile(self) -> None:
+        assert effective_max_file_bytes(user_id="ordinary", platform=PLATFORM) == (10 * 1024 * 1024)
+
+    def test_owner_can_configure_the_basic_limit(self) -> None:
+        from apps.core import system_config
+
+        system_config.set_limits({"max_file_bytes_free": 12 * 1024 * 1024})
+        assert effective_max_file_bytes(user_id="ordinary", platform=PLATFORM) == 12 * 1024 * 1024
+
+    def test_configured_limit_accepts_exact_size_and_rejects_above(self) -> None:
+        from apps.core import system_config
+
+        system_config.set_limits({"max_file_bytes_free": 64 * 1024})
+        assert check_size(b"x" * (64 * 1024), user_id="ordinary", platform=PLATFORM) == 64 * 1024
+        with pytest.raises(FileToolError):
+            check_size(b"x" * (64 * 1024 + 1), user_id="ordinary", platform=PLATFORM)
 
     def test_elevated_limit_is_1_gib_when_active(self) -> None:
         _profile()
@@ -63,6 +80,7 @@ class TestElevatedFileAccess:
         with pytest.raises(FileToolError) as err:
             check_size(b"x" * 11, max_size=10)
         assert "حجم فایل بیش از حد مجاز است" in str(err.value)
+        assert "Maximum allowed file size" in str(err.value)
 
     def test_check_size_allows_payload_under_elevated_ceiling(self) -> None:
         _profile()

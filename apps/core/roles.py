@@ -22,13 +22,15 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from apps.core.system_config import LIMITS_DEFAULTS
 from apps.users.models import ROLE_ORDER, UserProfile, UserRole
 
 logger = logging.getLogger(__name__)
 
-#: Largest file a ``free`` user may convert (5 MB). Everyone above it is
-#: unlimited — up to the hard in-process guard in ``apps.files.services``.
-FREE_FILE_LIMIT_BYTES = 5 * 1024 * 1024
+#: Largest basic file a regular user may convert (10 MiB). This is a resource
+#: safety ceiling, not a premium entitlement; the owner may tune it through
+#: the existing service-limits configuration endpoint.
+FREE_FILE_LIMIT_BYTES = LIMITS_DEFAULTS["max_file_bytes_free"]
 
 #: The guard every conversion runs behind, regardless of role. It exists to
 #: keep a 20 MB+ upload from eating a worker's memory, not to sell a plan.
@@ -78,7 +80,7 @@ def human_size(size: int) -> str:
         size: Byte count.
 
     Returns:
-        e.g. ``"۵ مگابایت"`` or ``"۱۲ کیلوبایت"`` — Persian digits, because this
+        e.g. ``"۱۰ مگابایت"`` or ``"۱۲ کیلوبایت"`` — Persian digits, because this
         string goes straight into the Mini App's warning banner.
     """
     if size >= 1024 * 1024:
@@ -250,14 +252,11 @@ class RoleService:
         if size <= 0:
             raise RoleError("فایل خالی است.")
         if size > facts.max_file_bytes:
-            if facts.role == str(UserRole.FREE):
-                raise RoleError(
-                    f"⚠️ حجم فایل بیش از {human_size(facts.max_file_bytes)} است. "
-                    "جهت تبدیل فایل‌های بزرگتر اشتراک ویژه تهیه کنید"
-                )
             raise RoleError(
-                f"حجم فایل بیش از حد مجاز است "
-                f"({human_size(size)} > {human_size(facts.max_file_bytes)})."
+                f"❌ حجم فایل بیش از حد مجاز است "
+                f"({human_size(size)} > {human_size(facts.max_file_bytes)}).\n"
+                f"حداکثر اندازه فایل / Maximum allowed file size: "
+                f"{human_size(facts.max_file_bytes)}."
             )
         return facts
 

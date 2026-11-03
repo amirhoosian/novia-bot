@@ -90,7 +90,10 @@
     adminPerms: { role: "free", is_owner: false, permissions: [], loaded: false },
     adminUser: null,
     adminUserQuery: "",
-    analyticsDays: 30
+    analyticsDays: 30,
+    // Non-null when the initial bootstrap fails; drives the recoverable
+    // error card so the shell never hangs on the loading skeleton.
+    bootError: null
   };
 
   // ---------------------------------------------------------------- utils
@@ -143,7 +146,15 @@
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(body);
     }
-    return fetch(url, { method: opts.method || "GET", headers: headers, body: body })
+    var fetchOpts = { method: opts.method || "GET", headers: headers, body: body };
+    // Opt-in deadline: only the bootstrap call passes one, so a hung request
+    // surfaces as a recoverable error instead of an endless spinner.
+    if (window.AbortController && opts.timeout) {
+      var ctl = new AbortController();
+      fetchOpts.signal = ctl.signal;
+      setTimeout(function () { ctl.abort(); }, opts.timeout);
+    }
+    return fetch(url, fetchOpts)
       .then(function (response) {
         return response.json().catch(function () { return {}; }).then(function (data) {
           return { ok: response.ok, status: response.status, data: data };
@@ -210,11 +221,11 @@
 
   function role() {
     return (S.dashboard && S.dashboard.role) || {
-      role: "free", badge: badgeFor("free"), max_file_bytes: 5242880,
+      role: "free", badge: badgeFor("free"), max_file_bytes: 10485760,
       unlimited: false, is_staff: false
     };
   }
-  function limit() { return role().max_file_bytes || 5242880; }
+  function limit() { return role().max_file_bytes || 10485760; }
   function isFree() { return role().role === "free"; }
 
   function statCard(label, value, icon) {
@@ -362,7 +373,7 @@
         "</div>" +
       "</div>" +
       '<div class="grid gap-2">' +
-        planCard("پلن رایگان", "۵ مگابایت", "دسترسی استاندارد به ابزارها", false, sub.plan) +
+        planCard("پلن رایگان", "۱۰ مگابایت", "دسترسی رایگان به ابزارهای پایه", false, sub.plan) +
         planCard("پلن ویژه", "نامحدود", "اولویت در صف پردازش و ابزارهای پیشرفته", true, sub.plan) +
       "</div>" +
       '<div class="glass p-4">' +
@@ -2019,28 +2030,23 @@
     });
   }
 
-  /* The free/premium gate, mirrored exactly from RoleService.check_size so the
+  /* The server size gate, mirrored from RoleService.check_size so the
      button and the server agree. The server is still the authority — this only
      saves the user a round trip. */
   function renderQuota(file) {
     var box = el("m-status"), go = el("m-go");
     var over = file.size > limit();
-    if (over && isFree()) {
+    if (over) {
       box.innerHTML = '<div class="rounded-xl px-3 py-2 text-[12px] font-semibold" style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);color:#FCD34D">' +
-        "⚠️ حجم فایل بیش از ۵ مگابایت است. جهت تبدیل فایل‌های بزرگتر اشتراک ویژه تهیه کنید" +
-        '<button class="btn-primary w-full py-2 mt-2 text-[12px]" data-upgrade>ارتقا به ویژه</button></div>';
+        "⚠️ حجم فایل بیش از سقف مجاز است. Maximum allowed file size: " + size(limit()) +
+        "</div>";
       go.disabled = true;
       go.classList.add("opacity-60");
-    } else if (over) {
-      box.innerHTML = '<div class="rounded-xl px-3 py-2 text-[12px] font-semibold text-err" style="background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35)">حجم فایل از سقف سرور بیشتر است.</div>';
-      go.disabled = true;
     } else {
       box.innerHTML = '<div class="rounded-xl px-3 py-2 text-[12px] font-semibold text-ok" style="background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.3)">✅ آماده تبدیل رایگان</div>';
       go.disabled = false;
       go.classList.remove("opacity-60");
     }
-    var up = box.querySelector("[data-upgrade]");
-    if (up) { up.addEventListener("click", function () { closeModal(); location.hash = "#/wallet"; }); }
   }
 
   function phase(text, percent) {
@@ -2150,10 +2156,11 @@
     var target = event.target.closest(
       "[data-close], [data-cat], [data-tool], [data-route], [data-recharge], [data-role-for]," +
       " [data-tu-amount], [data-tu-method], [data-tu-create], [data-tu-receipt], [data-tu-resume]," +
-      " [data-atab], [data-act]"
+      " [data-atab], [data-act], [data-retry]"
     );
     if (!target) { return; }
 
+    if (target.hasAttribute("data-retry")) { boot(); return; }
     if (target.hasAttribute("data-atab")) {
       S.adminTab = target.getAttribute("data-atab");
       render();
@@ -2231,6 +2238,8 @@
   window.addEventListener("hashchange", navigate);
 
   // --------------------------------------------------------------- boot
+  var ERR_BOOT = "ارتباط با سرور برقرار نشد. لطفاً دوباره تلاش کنید.";
+
   function paintHeader() {
     var d = S.dashboard;
     if (!d) { return; }
@@ -2242,22 +2251,56 @@
   }
 
   function refreshState() {
-    return call(API.state, { method: "POST" }).then(function (res) {
-      if (!res.ok || !res.data.ok) { return; }
+    return call(API.state, { method: "POST", timeout: 15000 }).then(function (res) {
+      if (!res.ok || !res.data.ok) { return false; }
       S.dashboard = res.data.dashboard;
       S.wallet = res.data.wallet;
       S.tools = res.data.tools || [];
+      S.bootError = null;
       paintHeader();
+      return true;
     });
   }
 
+  /* Replace the endless "در حال بارگذاری…" header with a plain message and
+     render a recoverable error card. The [تلاش مجدد] button re-runs boot(),
+     so a transient network/proxy failure never strands the user. */
+  function showBootError(message) {
+    S.bootError = message || ERR_BOOT;
+    var name = el("user-name");
+    if (name) { name.textContent = "خطا در بارگذاری"; }
+    var handle = el("user-handle");
+    if (handle) { handle.textContent = "—"; }
+    var view = el("view");
+    if (!view) { return; }
+    view.innerHTML =
+      '<section class="view-enter">' +
+      '<div class="glass p-8 text-center">' +
+      '<div class="text-4xl">⚠️</div>' +
+      '<p class="font-bold mt-3">خطا در بارگذاری اطلاعات</p>' +
+      '<p class="text-[12px] text-muted mt-1">' + esc(S.bootError) + "</p>" +
+      '<button data-retry class="glass-soft px-4 py-2 mt-4 rounded-lg text-[13px] font-bold">تلاش مجدد</button>' +
+      "</div></section>";
+  }
+
+  /* Bootstrap must never leave the shell on the "در حال بارگذاری…" skeleton:
+     on success it paints the header and renders; on any failure (network,
+     4xx/5xx, malformed body, timeout) it shows a recoverable error card with
+     a retry button so the user is never stuck. */
   function boot() {
+    S.bootError = null;
     navigate();
-    refreshState().then(function () {
-      render();
-      var adminTab = document.querySelector('[data-route="admin"]');
-      if (adminTab && !role().is_staff) { adminTab.style.display = "none"; }
-    });
+    refreshState()
+      .then(function (ok) {
+        if (ok) {
+          render();
+          var adminTab = document.querySelector('[data-route="admin"]');
+          if (adminTab && !role().is_staff) { adminTab.style.display = "none"; }
+          return;
+        }
+        showBootError(S.dashboard ? null : ERR_BOOT);
+      })
+      .catch(function () { showBootError(ERR_BOOT); });
   }
 
   if (document.readyState === "loading") {

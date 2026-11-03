@@ -1,4 +1,4 @@
-"""Tests for the Mini App: roles, the 5MB gate, the JSON API and the UI shell.
+"""Tests for the Mini App: free file access, size gates, JSON API and UI shell.
 
 The WebApp is the one surface where the *browser* is untrusted, so most of
 these tests assert that the server refuses what the UI merely warns about.
@@ -170,19 +170,20 @@ class TestRoles:
 
 
 class TestSizeGate:
-    """The server-side 5MB rule."""
+    """The server-side 10 MiB basic-file rule."""
 
-    def test_free_user_may_convert_five_megabytes(self, env):
+    def test_ordinary_user_may_convert_ten_megabytes(self, env):
         UserProfile.objects.create(platform=PLATFORM, user_id="5")
         facts = RoleService.check_size(user_id="5", platform=PLATFORM, size=FREE_FILE_LIMIT_BYTES)
         assert facts.role == UserRole.FREE
 
-    def test_free_user_is_blocked_above_the_limit(self, env):
+    def test_free_user_is_blocked_above_the_limit_without_upgrade_prompt(self, env):
         UserProfile.objects.create(platform=PLATFORM, user_id="5")
         with pytest.raises(RoleError) as excinfo:
             RoleService.check_size(user_id="5", platform=PLATFORM, size=FREE_FILE_LIMIT_BYTES + 1)
-        assert "۵ مگابایت" in str(excinfo.value)
-        assert "اشتراک ویژه" in str(excinfo.value)
+        assert "۱۰ مگابایت" in str(excinfo.value)
+        assert "Maximum allowed file size" in str(excinfo.value)
+        assert "اشتراک ویژه" not in str(excinfo.value)
 
     def test_premium_user_is_unlimited(self, env):
         from apps.subscriptions.services import SubscriptionService
@@ -324,7 +325,7 @@ class TestConvertAPI:
         assert body["ok"] is False
         assert "پی‌وی تلگرام" in body["error"]
 
-    def test_free_user_cannot_upload_over_five_megabytes(self, client, env):
+    def test_free_user_cannot_upload_over_ten_megabytes(self, client, env):
         response = client.post(
             "/api/v1/webapp/tools/convert/",
             {
@@ -336,10 +337,10 @@ class TestConvertAPI:
         )
         assert response.status_code == 403
         body = response.json()
-        assert "۵ مگابایت" in body["error"]
+        assert "۱۰ مگابایت" in body["error"]
         assert body["role"]["role"] == "free"
 
-    def test_premium_user_may_upload_over_five_megabytes(self, client, env):
+    def test_premium_user_may_upload_over_basic_limit(self, client, env):
         from apps.subscriptions.services import SubscriptionService
 
         seed_plans()
@@ -458,8 +459,8 @@ class TestWebAppPage:
     def test_page_has_the_size_gate_copy(self, client, env):
         body = client.get("/webapp/").content.decode()
         assert "آماده تبدیل رایگان" in body
-        assert "جهت تبدیل فایل‌های بزرگتر اشتراک ویژه تهیه کنید" in body
-        assert "ارتقا به ویژه" in body
+        assert "Maximum allowed file size" in body
+        assert "دسترسی رایگان به ابزارهای پایه" in body
 
     def test_page_carries_no_user_data(self, client, env):
         """No identity is baked into the HTML — the SPA fetches it."""

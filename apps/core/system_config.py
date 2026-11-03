@@ -53,10 +53,11 @@ GATEWAY_DEFAULTS: dict[str, object] = {
     "sandbox": True,
 }
 
-#: Shape of the limits section — the defaults are exactly today's constants,
-#: so a fresh install behaves like the un-configured codebase did.
+#: Shape of the limits section. The free/basic file-processing ceiling is a
+#: safety limit, not a subscription entitlement: every authenticated user may
+#: process files up to this size.
 LIMITS_DEFAULTS: dict[str, int] = {
-    "max_file_bytes_free": 5 * 1024 * 1024,
+    "max_file_bytes_free": 10 * 1024 * 1024,
     "max_file_bytes_pro": 20 * 1024 * 1024,
     "task_timeout_seconds": 60,
     "api_rate_per_minute": 120,

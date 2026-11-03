@@ -251,12 +251,12 @@ class TestProgressOnTelegram:
 
 
 class TestSizeLimit:
-    """Standard upload ceiling (100 MiB) is enforced before download."""
+    """Basic upload ceiling (10 MiB) is enforced before download."""
 
     def test_limit_is_100_mib(self) -> None:
         from apps.files.services import MAX_FILE_SIZE
 
-        assert MAX_FILE_SIZE == 100 * 1024 * 1024
+        assert MAX_FILE_SIZE == 10 * 1024 * 1024
 
     def test_oversized_declared_size_refused(self, box) -> None:
         from apps.files.commands import handle_document

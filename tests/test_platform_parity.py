@@ -384,7 +384,7 @@ class TestFileParity:
     def test_size_limit_applies_to_both(self) -> None:
         from apps.files.services import MAX_FILE_SIZE
 
-        assert MAX_FILE_SIZE == 100 * 1024 * 1024
+        assert MAX_FILE_SIZE == 10 * 1024 * 1024
 
 
 def _handler(platform: str, outbox: Outbox):

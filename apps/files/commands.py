@@ -27,7 +27,7 @@ from .cache import get as cache_get
 from .cache import store as cache_store
 from .models import FileAction, UploadedFile
 from .progress import Progress
-from .services import MAX_FILE_SIZE, FileResult, check_size, human_size
+from .services import FileResult, check_size, human_size
 from .state import PENDING_TTL_SECONDS, PendingActionStore
 from .tools import FileToolError, help_text, run_file_action, run_text_action, save_result
 
@@ -157,6 +157,7 @@ def _download(
     handler: CommandHandler,
     file_ref: str,
     progress: Progress | None = None,
+    max_bytes: int | None = None,
 ) -> tuple[bytes, str, str]:
     """Download an uploaded file through the platform connector.
 
@@ -168,6 +169,7 @@ def _download(
         handler: Command handler (provides the platform name).
         file_ref: Platform file reference.
         progress: Status message to report the download on, when available.
+        max_bytes: Optional server-side download ceiling.
 
     Returns:
         ``(bytes, filename, mime_type)``.
@@ -184,11 +186,25 @@ def _download(
         )
     try:
         connector = get_connector(handler.platform_name)
-        if progress_cb is not None and _supports_progress(connector):
+        supports_progress = _supports_progress(connector)
+        import inspect
+
+        supports_limit = False
+        try:
+            supports_limit = "max_bytes" in inspect.signature(connector.download_file).parameters
+        except (TypeError, ValueError):  # pragma: no cover - exotic callables
+            pass
+        if progress_cb is not None and supports_progress:
             # The streaming overload is a connector extra the base class does
-            # not declare; ``_supports_progress`` verified it is there.
+            # not declare; signature inspection verified the callback.
+            kwargs = {"progress_cb": progress_cb}
+            if supports_limit:
+                kwargs["max_bytes"] = max_bytes
+            platform_file = connector.download_file(file_ref, **kwargs)  # type: ignore[call-arg]
+        elif supports_limit:
             platform_file = connector.download_file(
-                file_ref, progress_cb=progress_cb  # type: ignore[call-arg]
+                file_ref,
+                max_bytes=max_bytes,  # type: ignore[call-arg]
             )
         else:
             platform_file = connector.download_file(file_ref)
@@ -822,15 +838,23 @@ def _run_stored(
         # would sit at 0 % forever.
         progress.download_finished()
     else:
+        from .limits import effective_max_file_bytes
+
+        size_limit = effective_max_file_bytes(user_id=user_id, platform=handler.platform_name)
         try:
             data, downloaded_name, downloaded_mime = _download(
-                handler, stored.file_ref, progress=progress
+                handler, stored.file_ref, progress=progress, max_bytes=size_limit
             )
         except FileToolError as exc:
             progress.fail(str(exc))
             return
         # Stage 1 is over: close the bar at 100 % (live streams already did).
         progress.download_finished()
+        try:
+            check_size(data, user_id=user_id, platform=handler.platform_name)
+        except FileToolError as exc:
+            progress.fail(str(exc))
+            return
         temp = _track_temp(
             handler,
             user_id,
@@ -1076,18 +1100,22 @@ def handle_document(
     declared_name = str(document.get("file_name") or "").strip()
     declared_mime = str(document.get("mime_type") or "").strip()
     # Bale/Telegram report the size up front: refuse huge files before downloading.
-    declared = int(document.get("file_size") or 0)
+    try:
+        declared = int(document.get("file_size") or 0)
+    except (OverflowError, TypeError, ValueError):
+        declared = 0
+    if declared < 0:
+        declared = 0
     if not file_ref:
         return False
-    from .limits import effective_max_file_bytes
+    from .limits import effective_max_file_bytes, size_limit_message
 
     size_limit = effective_max_file_bytes(user_id=user_id, platform=handler.platform_name)
     if declared and declared > size_limit:
         handler.send_message(
             chat_id,
-            f"❌ حجم فایل بیش از حد مجاز است "
-            f"({human_size(declared)} > {human_size(size_limit)}).\n"
-            "لطفاً فایل کوچک‌تری بفرستید یا آن را چند بخش کنید.",
+            size_limit_message(declared, size_limit)
+            + "\nلطفاً فایل کوچک‌تری بفرستید یا آن را چند بخش کنید.",
         )
         return True
 
@@ -1117,7 +1145,9 @@ def handle_document(
     )
     progress.start(filename=declared_name, size=declared)
     try:
-        data, downloaded_name, downloaded_mime = _download(handler, file_ref, progress=progress)
+        data, downloaded_name, downloaded_mime = _download(
+            handler, file_ref, progress=progress, max_bytes=size_limit
+        )
     except FileToolError as exc:
         progress.fail(str(exc))
         return True
@@ -1128,6 +1158,11 @@ def handle_document(
     # no extension at all, and every tool dispatches on the name and mime type.
     name = declared_name or downloaded_name or "file"
     mime_type = declared_mime or downloaded_mime or "application/octet-stream"
+    try:
+        check_size(data, user_id=user_id, platform=handler.platform_name)
+    except FileToolError as exc:
+        progress.fail(str(exc))
+        return True
     temp = _track_temp(handler, user_id, name, data, file_ref=file_ref)
 
     pending = (

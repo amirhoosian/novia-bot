@@ -18,10 +18,10 @@ pytestmark = pytest.mark.django_db
 class TestSizeGuard:
     """Oversized and empty files are refused before any heavy work."""
 
-    def test_limit_is_one_hundred_mebibytes(self) -> None:
+    def test_limit_is_ten_mebibytes(self) -> None:
         from apps.files.services import MAX_FILE_SIZE
 
-        assert MAX_FILE_SIZE == 100 * 1024 * 1024
+        assert MAX_FILE_SIZE == 10 * 1024 * 1024
 
     def test_human_size_is_persian(self) -> None:
         from apps.files.services import human_size
@@ -51,7 +51,7 @@ class TestSizeGuard:
         assert MAX_FILE_SIZE > 0
 
     def test_declared_size_is_refused_before_download(self, stub_connector) -> None:
-        """Bale reports file_size: we never download a 50 MB file."""
+        """The platform-reported size is checked before download."""
 
         handler, sent = make_handler()
 
@@ -69,6 +69,23 @@ class TestSizeGuard:
                 is True
             )
         assert any("بیش از حد مجاز" in m for m in sent)
+
+    def test_invalid_declared_size_metadata_does_not_crash(self, stub_connector) -> None:
+        """Missing or malformed metadata falls back to the downloaded bytes."""
+        handler, sent = make_handler()
+        handler.handle_command("1", "2", "/extract")
+        with patch(
+            "apps.files.commands._download",
+            return_value=(b"hello", "a.txt", "text/plain"),
+        ):
+            assert handle_document(
+                handler,
+                "1",
+                "2",
+                {"file_id": "file-1", "file_size": "not-a-number"},
+            )
+        assert any("استخراج" in message or "دریافت شد" in message for message in sent)
+        PendingActionStore.clear("bale", "2")
 
     def test_downloaded_file_is_rechecked(self, stub_connector) -> None:
         """Even without a declared size, oversized bytes are caught."""

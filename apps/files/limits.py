@@ -1,19 +1,24 @@
-"""Server-side file size ceilings (standard vs elevated Special User)."""
+"""Server-side file size ceilings for the free file-processing pipeline."""
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone as dt_timezone
+from datetime import UTC, datetime
 
 from django.utils import timezone
 
-from apps.ai.special_ai import SPECIAL_FILE_MAX_BYTES, STANDARD_FILE_MAX_BYTES
+from apps.ai.special_ai import SPECIAL_FILE_MAX_BYTES
+from apps.core.system_config import LIMITS_DEFAULTS
+
+# Compatibility name retained for callers that imported the former constant.
+# The ordinary/basic ceiling is now 10 MiB and is configurable at runtime.
+STANDARD_FILE_MAX_BYTES = LIMITS_DEFAULTS["max_file_bytes_free"]
 
 logger = logging.getLogger(__name__)
 
 #: Far-future sentinel stored when elevated access is granted with no expiry.
 #: ``special_file_expires_at is None`` always means revoked / inactive.
-_NO_EXPIRY = datetime(9999, 1, 1, tzinfo=dt_timezone.utc)
+_NO_EXPIRY = datetime(9999, 1, 1, tzinfo=UTC)
 
 
 def no_expiry_sentinel():
@@ -59,11 +64,48 @@ def effective_max_file_bytes(*, user_id: str | None = None, platform: str | None
 
     Returns:
         ``SPECIAL_FILE_MAX_BYTES`` (1 GiB) when elevated access is active,
-        otherwise ``STANDARD_FILE_MAX_BYTES`` (100 MiB).
+        otherwise the configured basic ceiling (10 MiB by default).
     """
     if user_id and has_elevated_file_access(user_id=user_id, platform=platform):
         return SPECIAL_FILE_MAX_BYTES
+    try:
+        from apps.core.system_config import service_limits
+
+        configured = int(service_limits().get("max_file_bytes_free", 0) or 0)
+        if configured > 0:
+            return configured
+    except Exception:  # pragma: no cover - config is fail-safe
+        logger.debug("Basic file limit lookup failed", exc_info=True)
     return STANDARD_FILE_MAX_BYTES
+
+
+def size_limit_message(size: int, limit: int) -> str:
+    """Build the bilingual server-side oversized-file message.
+
+    Args:
+        size: Actual or declared file size in bytes.
+        limit: Maximum accepted size in bytes.
+
+    Returns:
+        A clear Persian and English rejection message.
+    """
+    return (
+        "❌ حجم فایل بیش از حد مجاز است "
+        f"({human_size(size)} > {human_size(limit)}).\n"
+        f"حداکثر اندازه فایل / Maximum allowed file size: {human_size(limit)}."
+    )
+
+
+def human_size(num_bytes: int) -> str:
+    """Render a byte count in a compact bilingual-safe unit string."""
+    value = float(num_bytes)
+    units = ("بایت", "کیلوبایت", "مگابایت", "گیگابایت")
+    for unit in units:
+        if value < 1024 or unit == units[-1]:
+            rendered = f"{value:.0f}" if value >= 10 or value.is_integer() else f"{value:.1f}"
+            return f"{rendered} {unit}"
+        value /= 1024
+    return f"{num_bytes} بایت"  # pragma: no cover - unreachable
 
 
 __all__ = [
@@ -71,5 +113,6 @@ __all__ = [
     "STANDARD_FILE_MAX_BYTES",
     "effective_max_file_bytes",
     "has_elevated_file_access",
+    "size_limit_message",
     "no_expiry_sentinel",
 ]

@@ -195,6 +195,18 @@ class TestFiles:
             with pytest.raises(PlatformConnectorError):
                 connector.download_file("FILEID")
 
+    def test_download_file_enforces_streaming_size_ceiling(self, connector) -> None:
+        response = MagicMock()
+        response.headers = {"Content-Length": "6"}
+        response.iter_content.return_value = [b"1234", b"56"]
+        response.raise_for_status.return_value = None
+        with (
+            patch.object(connector, "_get", return_value={"file_path": "docs/a.pdf"}),
+            patch("requests.get", return_value=response),
+        ):
+            with pytest.raises(PlatformConnectorError):
+                connector.download_file("FILEID", max_bytes=5)
+
     def test_send_document(self, connector) -> None:
         rec = Recorder()
         with patch("requests.post", rec.post):

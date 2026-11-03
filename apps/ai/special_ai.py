@@ -11,6 +11,8 @@ import logging
 from django.db import transaction
 from django.utils import timezone
 
+from apps.core.system_config import LIMITS_DEFAULTS
+
 logger = logging.getLogger(__name__)
 
 #: Persian refusal when Special AI allowance is exhausted (informational).
@@ -21,18 +23,16 @@ SPECIAL_AI_EXHAUSTED_MESSAGE = (
 
 #: Persian message when Special AI access has expired (informational).
 SPECIAL_AI_EXPIRED_MESSAGE = (
-    "⛔️ دسترسی هوش مصنوعی کاربر ویژه منقضی شده است.\n"
-    "برای تمدید، با مدیر تماس بگیرید."
+    "⛔️ دسترسی هوش مصنوعی کاربر ویژه منقضی شده است.\n" "برای تمدید، با مدیر تماس بگیرید."
 )
 
 #: Persian message when elevated file access has expired.
 SPECIAL_FILE_EXPIRED_MESSAGE = (
-    "⛔️ دسترسی فایل ارتقایی کاربر ویژه منقضی شده است.\n"
-    "حداکثر اندازه فایل: ۱۰۰ مگابایت."
+    "⛔️ دسترسی فایل ارتقایی کاربر ویژه منقضی شده است.\n" "حداکثر اندازه فایل پایه: ۱۰ مگابایت."
 )
 
-#: Maximum file size for standard users (100 MiB).
-STANDARD_FILE_MAX_BYTES = 100 * 1024 * 1024
+#: Basic file-processing ceiling (10 MiB by default; runtime-configurable).
+STANDARD_FILE_MAX_BYTES = LIMITS_DEFAULTS["max_file_bytes_free"]
 
 #: Maximum file size for Special Users with valid file entitlement (1 GiB).
 SPECIAL_FILE_MAX_BYTES = 1024 * 1024 * 1024
@@ -62,9 +62,7 @@ def has_active_special_ai(*, user_id: str, platform: str | None = None) -> bool:
     except Exception:  # pragma: no cover - never block free/paid on lookup errors
         logger.debug("Special AI lookup failed for %s", user_id, exc_info=True)
         return False
-    return bool(
-        identity.is_special_ai_enabled and int(identity.special_ai_allowance or 0) > 0
-    )
+    return bool(identity.is_special_ai_enabled and int(identity.special_ai_allowance or 0) > 0)
 
 
 def consume_special_ai_allowance(

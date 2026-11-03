@@ -180,3 +180,22 @@ one environment-specific failure: a cache permission test cannot observe mode
 for XLSX/PPTX and Tesseract were installed outside the repository for broader
 verification. No deploy, restart, real Telegram message, payment, migration,
 commit, or push was performed.
+
+## Session 12 — Free file processing and upload limits
+
+**Completed:** Basic offline file processing is available to ordinary users
+without premium subscriptions, Special User status, AI access, or manual admin
+approval. Existing authentication, service toggles, and per-user rate limits
+remain active.
+
+**File limits:** The centralized basic limit is 10 MiB by default and is
+owner-configurable through the existing `service_limits.max_file_bytes_free`
+setting/API. Premium/elevated ceilings remain separate. Telegram declared-size
+metadata is validated safely, downloaded bytes are rechecked before temporary
+parking, and Telegram streaming stops at the configured ceiling when supported.
+Oversize messages include Persian and English maximum-size wording.
+
+**Verification:** File-limit, file-command, cleanup, Telegram connector, WebApp,
+and broader file tests passed during this session. The full suite retains the
+pre-existing root-only cache-permission failure documented above. No migration,
+deployment, restart, production change, commit, or push was performed.

@@ -339,10 +339,10 @@ def admin_overview(*, user_id: str, platform: str) -> dict[str, Any]:
 
 
 def facts_limit_mb() -> int:
-    """Return the free-tier file limit in megabytes (shown on the admin page)."""
-    from apps.core.roles import FREE_FILE_LIMIT_BYTES
+    """Return the configured basic file limit in megabytes."""
+    from apps.core.system_config import service_limits
 
-    return FREE_FILE_LIMIT_BYTES // (1024 * 1024)
+    return int(service_limits().get("max_file_bytes_free", 0) or 0) // (1024 * 1024)
 
 
 def state(*, user_id: str, platform: str) -> dict[str, Any]:

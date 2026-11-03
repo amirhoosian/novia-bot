@@ -1001,4 +1001,27 @@ To finish: `./scripts/deploy.sh your-domain.com`, or on the server
   existing cache permission test; no application regression failures remained.
 - Temporary isolated environment received `openpyxl`, `python-pptx`, and
   Tesseract language packages for broader checks; repository and production
-  dependencies were not changed.
+dependencies were not changed.
+
+## Step 13 — Free file processing and upload limits (2026-11-03)
+
+**Actions**
+
+- Removed the WebApp's premium-upgrade requirement for basic file processing;
+  ordinary users receive the free file-processing path without special status or
+  AI entitlement.
+- Set the centralized basic upload default to 10 MiB and reused the existing
+  owner-managed `service_limits.max_file_bytes_free` configuration/API.
+- Added bilingual oversized-file messages, safe handling for invalid declared
+  size metadata, pre-download checks, downloaded-byte checks before temporary
+  parking, and bounded Telegram streaming.
+- Updated WebApp copy and regression tests for ordinary access, exact/over-limit
+  sizes, runtime configuration, malformed metadata, connector enforcement, and
+  cleanup behavior.
+
+**Verification**
+
+- Focused file, WebApp, Telegram connector, and cleanup suites passed.
+- Full-suite status remains one environment-specific root-permission failure in
+  `test_prompt_store_handles_cache_permission_failure_gracefully`; no file or
+  WebApp regression failures were observed.

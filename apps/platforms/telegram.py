@@ -215,7 +215,9 @@ class TelegramConnector(PlatformConnector):
     #: Chunk size used while streaming a download (64 KB).
     STREAM_CHUNK = 64 * 1024
 
-    def download_file(self, file_ref: str, progress_cb=None) -> PlatformFile:
+    def download_file(
+        self, file_ref: str, progress_cb=None, max_bytes: int | None = None
+    ) -> PlatformFile:
         """Download a file previously sent to the bot.
 
         Args:
@@ -225,6 +227,7 @@ class TelegramConnector(PlatformConnector):
                 callback fires whenever the download crosses a 10 % boundary —
                 that is what the live ⬇️ progress bar is built on. Without a
                 callback the body is read in one go.
+            max_bytes: Optional hard ceiling applied while streaming.
 
         Returns:
             The downloaded :class:`PlatformFile`.
@@ -237,7 +240,10 @@ class TelegramConnector(PlatformConnector):
         if not file_path:
             raise PlatformConnectorError("Telegram getFile returned no file_path.")
         url = f"{self.file_api_url}/{file_path}"
-        if progress_cb is None:
+        if max_bytes is not None:
+            callback = progress_cb or (lambda _percent, _received, _total: None)
+            content, response = self._stream(url, callback, max_bytes=max_bytes)
+        elif progress_cb is None:
             response = requests.get(url, timeout=self.timeout_seconds)
             response.raise_for_status()
             content = response.content
@@ -250,12 +256,15 @@ class TelegramConnector(PlatformConnector):
             mime_type=self._get_mime_type_from_response(response),
         )
 
-    def _stream(self, url: str, progress_cb) -> tuple[bytes, requests.Response]:
+    def _stream(
+        self, url: str, progress_cb, *, max_bytes: int | None = None
+    ) -> tuple[bytes, requests.Response]:
         """Read a URL chunk by chunk, reporting every 10 % of the download.
 
         Args:
             url: Direct file URL returned by ``getFile``.
             progress_cb: ``(percent, received, total)`` reporter.
+            max_bytes: Optional hard ceiling for received bytes.
 
         Returns:
             ``(body, the streaming response it came from)``.
@@ -263,12 +272,16 @@ class TelegramConnector(PlatformConnector):
         response = requests.get(url, timeout=self.timeout_seconds, stream=True)
         response.raise_for_status()
         total = int(response.headers.get("Content-Length") or 0)
+        if max_bytes is not None and total > max_bytes:
+            raise PlatformConnectorError("دانلود فایل از سقف اندازه مجاز بیشتر است.")
         buffer = bytearray()
         received = 0
         bucket = -1
         for chunk in response.iter_content(chunk_size=self.STREAM_CHUNK):
             if not chunk:
                 continue
+            if max_bytes is not None and received + len(chunk) > max_bytes:
+                raise PlatformConnectorError("دانلود فایل از سقف اندازه مجاز بیشتر است.")
             buffer.extend(chunk)
             received += len(chunk)
             if not total:
