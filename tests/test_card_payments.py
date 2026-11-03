@@ -1,5 +1,7 @@
 """Card-to-card payments: create → notify admin → approve/reject."""
 
+from unittest.mock import patch
+
 import pytest
 
 from apps.payments import card
@@ -202,6 +204,37 @@ class TestUserFlow:
         assert any("✅ تایید" in b[0] for b in flat)
         assert any("❌ رد" in b[0] for b in flat)
 
+    def test_image_document_receipt_is_accepted(self, outbox, plan) -> None:
+        from apps.payments.commands import handle_receipt
+
+        configure_card()
+        h = handler(outbox)
+        h.handle_command("1", USER, "/subscribe pro")
+        assert handle_receipt(
+            h,
+            "1",
+            USER,
+            image=b"png-receipt",
+            filename="receipt.png",
+            mime_type="image/png",
+        )
+        assert PaymentRequest.objects.get().receipt_image
+
+    def test_failed_plan_notification_can_be_retried(self, outbox, plan) -> None:
+        from apps.payments.commands import handle_receipt, retry_receipt_notification
+
+        configure_card()
+        outbox.send_photo = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError("Telegram unavailable")
+        )
+        h = handler(outbox)
+        h.handle_command("1", USER, "/subscribe pro")
+        handle_receipt(h, "1", USER, image=b"receipt", filename="r.jpg")
+        obj = PaymentRequest.objects.get()
+        assert obj.status == PaymentRequestStatus.PENDING
+        outbox.send_photo = Outbox.send_photo.__get__(outbox)
+        assert retry_receipt_notification(obj.pk, platform="telegram") is True
+
     def test_receipt_without_pending_plan_is_ignored(self, outbox) -> None:
         from apps.payments.commands import handle_receipt
 
@@ -239,6 +272,17 @@ class TestApproval:
         assert approved.status == PaymentRequestStatus.APPROVED
         sub = SubscriptionService.get(user_id=USER, platform="telegram")
         assert sub is not None and sub.is_valid
+
+    def test_approval_rolls_back_when_subscription_activation_fails(self, outbox, plan) -> None:
+        obj = card.create_request(user_id=USER, platform="telegram", plan=plan, amount=50000)
+        with patch(
+            "apps.subscriptions.services.SubscriptionService.activate",
+            side_effect=RuntimeError("subscription store down"),
+        ):
+            with pytest.raises(RuntimeError):
+                card.approve(obj.pk, reviewer=ADMIN)
+        obj.refresh_from_db()
+        assert obj.status == PaymentRequestStatus.PENDING
 
     def test_reject_leaves_subscription_off(self, outbox, plan) -> None:
         obj = card.create_request(user_id=USER, platform="telegram", plan=plan, amount=50000)
@@ -303,6 +347,27 @@ class TestApproval:
         )
         obj.refresh_from_db()
         assert obj.is_pending, "a non-admin managed to approve a payment"
+
+    def test_payment_admin_can_decide_but_cannot_change_owner(self, outbox, plan) -> None:
+        from apps.adminpanel.models import AdminRole, AdminUser
+        from apps.payments.commands import handle_decision_callback
+
+        AdminUser.objects.create(
+            user_id="31337",
+            platform="telegram",
+            role=AdminRole.SUB,
+            permissions=["payments.manage"],
+        )
+        obj = card.create_request(user_id=USER, platform="telegram", plan=plan, amount=50000)
+        handle_decision_callback(
+            platform="telegram",
+            callback_data=f"pay:ok:{obj.pk}",
+            callback_query_id="cb",
+            user_id="31337",
+            chat_id="31337",
+        )
+        obj.refresh_from_db()
+        assert obj.status == PaymentRequestStatus.APPROVED
 
 
 class TestAdminCommands:

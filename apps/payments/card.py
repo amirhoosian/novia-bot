@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import os
 
+from django.db import transaction
 from django.utils import timezone
 
 from .models import CardInfo, PaymentRequest, PaymentRequestStatus
@@ -226,7 +227,8 @@ def admin_text(request_obj: PaymentRequest) -> str:  # noqa: D401
         f"کاربر: @{_safe(request_obj.username) or '—'} ({_safe(request_obj.user_id)})\n"
         f"مبلغ: {request_obj.amount:,} ریال\n"
         f"پلن: {_safe(request_obj.plan.title)}\n"
-        f"شناسه: #{request_obj.pk}"
+        f"شناسه: #{request_obj.pk}\n"
+        f"زمان ثبت: {timezone.localtime(request_obj.created_at):%Y-%m-%d %H:%M}"
     )
 
 
@@ -245,13 +247,12 @@ def decision_buttons(request_id: int) -> list[tuple[str, str]]:
     ]
 
 
-def pending_requests(limit: int = 10) -> list[PaymentRequest]:
+def pending_requests(limit: int = 10, platform: str | None = None) -> list[PaymentRequest]:
     """Return requests waiting for a decision (newest first)."""
-    return list(
-        PaymentRequest.objects.filter(status=PaymentRequestStatus.PENDING)
-        .select_related("plan")
-        .order_by("-created_at")[:limit]
-    )
+    query = PaymentRequest.objects.filter(status=PaymentRequestStatus.PENDING)
+    if platform:
+        query = query.filter(platform=str(platform))
+    return list(query.select_related("plan").order_by("-created_at")[:limit])
 
 
 def history_for(user_id: str, platform: str, limit: int = 10) -> list[PaymentRequest]:
@@ -263,7 +264,9 @@ def history_for(user_id: str, platform: str, limit: int = 10) -> list[PaymentReq
     )
 
 
-def approve(request_id: int, *, reviewer: str) -> tuple[PaymentRequest | None, str]:
+def approve(
+    request_id: int, *, reviewer: str, platform: str | None = None
+) -> tuple[PaymentRequest | None, str]:
     """Approve a request and activate the subscription.
 
     Args:
@@ -275,33 +278,52 @@ def approve(request_id: int, *, reviewer: str) -> tuple[PaymentRequest | None, s
     """
     from apps.subscriptions.services import SubscriptionService
 
-    obj = PaymentRequest.objects.filter(pk=request_id).select_related("plan").first()
-    if obj is None:
-        return None, "❌ این درخواست پیدا نشد."
-    if not obj.is_pending:
-        return obj, f"ℹ️ این درخواست قبلاً {obj.get_status_display()} شده است."
-    obj.approve(reviewer=reviewer)
-    SubscriptionService.activate(
-        user_id=obj.user_id,
-        plan=obj.plan,
-        platform=obj.platform,
-        source="card",
-    )
-    # The coupon is consumed on approval, not at quote time: a rejected or
-    # abandoned receipt must not burn a redemption.
-    code = str(obj.discount_code or "")
-    if code:
-        from apps.billing.services import CouponService
-
-        discount = max(0, int(obj.plan.price) - int(obj.amount))
-        CouponService.consume(
-            code=code, user_id=obj.user_id, platform=obj.platform, amount=discount
+    with transaction.atomic():
+        obj = (
+            PaymentRequest.objects.select_for_update()
+            .select_related("plan")
+            .filter(pk=request_id)
+            .first()
         )
+        if obj is None:
+            return None, "❌ این درخواست پیدا نشد."
+        if platform and obj.platform != str(platform):
+            return obj, "❌ این درخواست متعلق به این پلتفرم نیست."
+        if not obj.is_pending:
+            return obj, f"ℹ️ این درخواست قبلاً {obj.get_status_display()} شده است."
+        SubscriptionService.activate(
+            user_id=obj.user_id,
+            plan=obj.plan,
+            platform=obj.platform,
+            source="card",
+        )
+        # The coupon is consumed on approval, not at quote time: a rejected or
+        # abandoned receipt must not burn a redemption.
+        code = str(obj.discount_code or "")
+        if code:
+            from apps.billing.services import CouponService
+
+            discount = max(0, int(obj.plan.price) - int(obj.amount))
+            CouponService.consume(
+                code=code, user_id=obj.user_id, platform=obj.platform, amount=discount
+            )
+        obj.approve(reviewer=reviewer)
+    from apps.adminpanel.restrictions import record_action
+
+    record_action(
+        admin_id=reviewer,
+        platform=obj.platform,
+        action="payment_approved",
+        target_id=str(obj.pk),
+        reason="تایید رسید کارت به کارت",
+        detail={"amount": int(obj.amount), "user_id": str(obj.user_id)},
+        notify=True,
+    )
     return obj, "✅ پرداخت تایید شد و اشتراک فعال شد."
 
 
 def reject(
-    request_id: int, *, reviewer: str, reason: str = ""
+    request_id: int, *, reviewer: str, reason: str = "", platform: str | None = None
 ) -> tuple[PaymentRequest | None, str]:
     """Reject a request.
 
@@ -313,12 +335,31 @@ def reject(
     Returns:
         ``(request, message)``; ``request`` is ``None`` when it does not exist.
     """
-    obj = PaymentRequest.objects.filter(pk=request_id).select_related("plan").first()
-    if obj is None:
-        return None, "❌ این درخواست پیدا نشد."
-    if not obj.is_pending:
-        return obj, f"ℹ️ این درخواست قبلاً {obj.get_status_display()} شده است."
-    obj.reject(reviewer=reviewer, reason=reason)
+    with transaction.atomic():
+        obj = (
+            PaymentRequest.objects.select_for_update()
+            .select_related("plan")
+            .filter(pk=request_id)
+            .first()
+        )
+        if obj is None:
+            return None, "❌ این درخواست پیدا نشد."
+        if platform and obj.platform != str(platform):
+            return obj, "❌ این درخواست متعلق به این پلتفرم نیست."
+        if not obj.is_pending:
+            return obj, f"ℹ️ این درخواست قبلاً {obj.get_status_display()} شده است."
+        obj.reject(reviewer=reviewer, reason=reason)
+    from apps.adminpanel.restrictions import record_action
+
+    record_action(
+        admin_id=reviewer,
+        platform=obj.platform,
+        action="payment_rejected",
+        target_id=str(obj.pk),
+        reason=reason or "رد رسید کارت به کارت",
+        detail={"amount": int(obj.amount), "user_id": str(obj.user_id)},
+        notify=True,
+    )
     return obj, "❌ درخواست پرداخت رد شد."
 
 

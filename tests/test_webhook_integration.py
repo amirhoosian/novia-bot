@@ -462,6 +462,7 @@ def test_approval_callback_over_webhook(outbox) -> None:
     approval = PendingApproval.objects.create(
         action=CriticalAction.PLAN_DELETE,
         requested_by="7777",
+        platform="telegram",
         description="حذف پلن",
         payload={"code": "tmp"},
     )

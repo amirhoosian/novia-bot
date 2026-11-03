@@ -48,7 +48,7 @@ def _ask_approval(
     text = AdminService.approval_text(approval)
     try:
         get_connector(handler.platform_name).send_inline_keyboard(
-            str(main_admin_id()), text, approval_buttons(approval.pk)
+            str(main_admin_id(handler.platform_name)), text, approval_buttons(approval.pk)
         )
     except Exception:  # pragma: no cover - network errors must not crash the bot
         logger.exception("Could not send approval request")
@@ -271,25 +271,27 @@ def handle_admin_add(handler: CommandHandler, chat_id: str, user_id: str, cmd: s
         return
     target = parts[1]
     perms = parts[2] if len(parts) > 2 else ""
-    if is_main_admin(user_id, handler.platform_name):
-        try:
-            admin = AdminService.add_sub_admin(
-                user_id=target,
-                added_by=user_id,
-                permissions=perms,
-                platform=handler.platform_name,
-            )
-        except AdminError as exc:
-            handler.send_message(chat_id, f"❌ {exc}")
-            return
+    from .auth import AdminAuth, AuthorizationError
+    from .domain import AdminService as DomainAdminService
+
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=handler.platform_name)
+    try:
+        admin = DomainAdminService.add_admin(
+            actor=identity,
+            user_id=target,
+            permissions=perms,
+            reason="افزودن مدیر از فرمان ادمین",
+        )
+    except (AdminError, AuthorizationError) as exc:
+        handler.send_message(chat_id, f"❌ {exc}")
+        return
+    if admin:
         handler.send_message(
             chat_id,
-            f"✅ مدیر {admin.user_id} اضافه شد.\n"
-            f"دسترسی‌ها: {', '.join(admin.permissions) or 'هیچ'}",
+            f"✅ مدیر {admin['user_id']} اضافه شد.\n"
+            f"دسترسی‌ها: {', '.join(admin['permissions']) or 'هیچ'}",
         )
         return
-    # Hard boundary: a sub-admin may never add an admin, not even by asking.
-    handler.send_message(chat_id, rbac.deny_message("manage_admins"))
 
 
 def handle_admin_remove(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
@@ -299,16 +301,16 @@ def handle_admin_remove(handler: CommandHandler, chat_id: str, user_id: str, cmd
         handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_remove «شناسه»")
         return
     target = parts[1]
+    from .auth import AdminAuth, AuthorizationError
+    from .domain import AdminService as DomainAdminService
+
     try:
-        if is_main_admin(user_id, handler.platform_name):
-            ok = AdminService.remove_admin(user_id=target, platform=handler.platform_name)
-            handler.send_message(
-                chat_id,
-                f"✅ مدیر {target} حذف شد." if ok else f"مدیر {target} پیدا نشد.",
-            )
-            return
-        handler.send_message(chat_id, rbac.deny_message("manage_admins"))
-    except AdminError as exc:
+        identity = AdminAuth.resolve(user_id=str(user_id), platform=handler.platform_name)
+        DomainAdminService.remove_admin(
+            actor=identity, user_id=target, reason="حذف مدیر از فرمان ادمین"
+        )
+        handler.send_message(chat_id, f"✅ مدیر {target} حذف شد.")
+    except (AdminError, AuthorizationError) as exc:
         handler.send_message(chat_id, f"❌ {exc}")
 
 
@@ -328,17 +330,19 @@ def handle_admin_perms(handler: CommandHandler, chat_id: str, user_id: str, cmd:
     perms = " ".join(parts[2:])
     if perms.strip() == "-":
         perms = ""
+    from .auth import AdminAuth, AuthorizationError
+    from .domain import AdminService as DomainAdminService
+
     try:
-        if is_main_admin(user_id, handler.platform_name):
-            new_perms = AdminService.set_permissions(
-                user_id=target, permissions=perms, platform=handler.platform_name
-            )
-            handler.send_message(
-                chat_id, f"✅ دسترسی‌های {target}: {', '.join(new_perms) or 'هیچ'}"
-            )
-            return
-        handler.send_message(chat_id, rbac.deny_message("manage_admins"))
-    except AdminError as exc:
+        identity = AdminAuth.resolve(user_id=str(user_id), platform=handler.platform_name)
+        new_perms = DomainAdminService.set_admin_permissions(
+            actor=identity,
+            user_id=target,
+            permissions=perms,
+            reason="تغییر دسترسی مدیر از فرمان ادمین",
+        )
+        handler.send_message(chat_id, f"✅ دسترسی‌های {target}: {', '.join(new_perms) or 'هیچ'}")
+    except (AdminError, AuthorizationError) as exc:
         handler.send_message(chat_id, f"❌ {exc}")
 
 
@@ -777,7 +781,7 @@ def handle_admin_perm_toggle(handler: CommandHandler, chat_id: str, user_id: str
     """``/admin_perm_toggle <user_id> <permission>`` — flip one admin permission."""
     from apps.core.permissions import ALL_PERMISSIONS
 
-    from .auth import ADMIN_PERMISSIONS, OWNER_ONLY_ACTIONS
+    from .auth import ADMIN_PERMISSIONS, OWNER_ONLY_ACTIONS, AuthorizationError
 
     parts = cmd.split()
     if len(parts) < 3:
@@ -813,9 +817,20 @@ def handle_admin_perm_toggle(handler: CommandHandler, chat_id: str, user_id: str
     else:
         current = sorted(set(current) | {permission})
         changed_to = "فعال شد"
-    AdminService.set_permissions(
-        user_id=target, permissions=current, platform=handler.platform_name
-    )
+    from .auth import AdminAuth
+    from .domain import AdminService as DomainAdminService
+
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=handler.platform_name)
+    try:
+        DomainAdminService.set_admin_permissions(
+            actor=identity,
+            user_id=target,
+            permissions=current,
+            reason="تغییر تکی دسترسی مدیر",
+        )
+    except (AdminError, AuthorizationError) as exc:
+        handler.send_message(chat_id, f"❌ {exc}")
+        return
     handler.send_message(chat_id, f"✅ دسترسی «{permission}» برای {target}: {changed_to}")
 
 

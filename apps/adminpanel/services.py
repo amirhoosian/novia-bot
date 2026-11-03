@@ -15,6 +15,8 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from django.db import transaction
+
 from apps.core.permissions import (
     ALL_PERMISSIONS,
     default_platform,
@@ -23,14 +25,13 @@ from apps.core.permissions import (
 )
 
 from .auth import ADMIN_PERMISSIONS, OWNER_ONLY_ACTIONS
+from .domain import AdminError
 from .models import AdminRole, AdminUser, ApprovalStatus, CriticalAction, PendingApproval
 
 logger = logging.getLogger(__name__)
 
 #: callback_data prefix used by the inline approval buttons.
 APPROVAL_PREFIX = "appr"
-
-from .domain import AdminError
 
 
 def normalize_permissions(raw: Any) -> list[str]:
@@ -78,12 +79,16 @@ class AdminService:
             The main :class:`AdminUser`.
         """
         platform = platform or default_platform()
-        platform = platform or default_platform()
         admin, _ = AdminUser.objects.get_or_create(
             user_id=main_admin_id(platform),
             platform=platform,
             defaults={"role": AdminRole.MAIN, "permissions": list(ALL_PERMISSIONS)},
         )
+        if admin.role != AdminRole.MAIN or not admin.is_active:
+            admin.role = AdminRole.MAIN
+            admin.is_active = True
+            admin.permissions = list(ALL_PERMISSIONS)
+            admin.save(update_fields=["role", "is_active", "permissions", "updated_at"])
         return admin
 
     @staticmethod
@@ -131,7 +136,11 @@ class AdminService:
         """Return all active admins (main first)."""
         platform = platform or default_platform()
         platform = platform or default_platform()
-        return list(AdminUser.objects.filter(platform=platform, is_active=True).order_by("role", "-created_at"))
+        return list(
+            AdminUser.objects.filter(platform=platform, is_active=True).order_by(
+                "role", "-created_at"
+            )
+        )
 
     @staticmethod
     def add_sub_admin(
@@ -306,26 +315,30 @@ class AdminService:
         if not is_main_admin(decided_by, platform):
             return "⛔️ فقط مدیر اصلی می‌تواند درخواست‌ها را تایید یا رد کند."
 
-        approval = PendingApproval.objects.filter(pk=approval_id).first()
-        if approval is None:
-            return "❌ درخواست پیدا نشد."
-        if approval.status != ApprovalStatus.PENDING:
-            return f"ℹ️ این درخواست قبلاً {approval.get_status_display()} شده است."
+        with transaction.atomic():
+            approval = PendingApproval.objects.select_for_update().filter(pk=approval_id).first()
+            if approval is None:
+                return "❌ درخواست پیدا نشد."
+            if platform and approval.platform != str(platform):
+                return "❌ این درخواست متعلق به این پلتفرم نیست."
+            if approval.status != ApprovalStatus.PENDING:
+                return f"ℹ️ این درخواست قبلاً {approval.get_status_display()} شده است."
 
-        if not approved:
-            approval.reject(decided_by=decided_by, reason="رد شد توسط مدیر اصلی")
-            return "❌ درخواست رد شد."
+            if not approved:
+                approval.reject(decided_by=decided_by, reason="رد شد توسط مدیر اصلی")
+                return "❌ درخواست رد شد."
 
-        result = ""
-        if executor is not None:
-            try:
-                result = executor(approval) or "انجام شد."
-            except Exception as exc:  # a failing action must not break the callback
-                logger.exception("Approval %s failed", approval_id)
-                result = f"خطا در اجرا: {exc}"
-        else:
-            result = "تایید شد (بدون عملیات خودکار)."
-        approval.approve(decided_by=decided_by, result=result)
+            result = ""
+            if executor is not None:
+                try:
+                    result = executor(approval) or "انجام شد."
+                except Exception:
+                    logger.exception("Approval %s failed", approval_id)
+                    transaction.set_rollback(True)
+                    return "⚠️ اجرای درخواست ناموفق بود؛ درخواست همچنان در انتظار تایید است."
+            else:
+                result = "تایید شد (بدون عملیات خودکار)."
+            approval.approve(decided_by=decided_by, result=result)
         return f"✅ تایید شد.\n{result}"
 
     # --- statistics ---

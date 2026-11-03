@@ -20,10 +20,11 @@ from __future__ import annotations
 import logging
 
 from django.core.files.base import ContentFile
+from django.db import transaction
 from django.utils import timezone
 
 from apps.core import bot_settings
-from apps.core.permissions import default_platform, main_admin_id
+from apps.core.permissions import default_platform
 
 from . import gateways
 from .models import CardInfo, PendingTopUpState, TopUp, TopUpMethod, TopUpStatus
@@ -74,7 +75,7 @@ def _connector(platform: str):
     return get_connector(platform)
 
 
-def _notify(platform: str, chat_id: str, text: str, buttons=None) -> None:
+def _notify(platform: str, chat_id: str, text: str, buttons=None) -> bool:
     """Send a message to a user/admin, swallowing transport failures.
 
     Args:
@@ -82,6 +83,9 @@ def _notify(platform: str, chat_id: str, text: str, buttons=None) -> None:
         chat_id: Target chat.
         text: Message body.
         buttons: Optional ``[(label, callback_data), ...]`` row.
+
+    Returns:
+        ``True`` when the platform accepted the notification.
     """
     try:
         connector = _connector(platform)
@@ -89,8 +93,25 @@ def _notify(platform: str, chat_id: str, text: str, buttons=None) -> None:
             connector.send_inline_keyboard(chat_id, text, buttons)
         else:
             connector.send_message(chat_id, text)
+        return True
     except Exception:  # pragma: no cover - a notification must never break a save
         logger.exception("Could not send the top-up notice to %s", chat_id)
+        return False
+
+
+def _send_receipt(connector, chat_id: str, data: bytes, filename: str, caption: str) -> None:
+    """Send a receipt attachment through the connector's media API."""
+    sender = getattr(connector, "send_photo", None)
+    if callable(sender):
+        sender(chat_id, data, caption)
+        return
+    from apps.platforms.base import PlatformFile
+
+    connector.upload_file(
+        PlatformFile(content=data, filename=filename or "receipt.jpg", mime_type="image/jpeg"),
+        chat_id,
+        caption,
+    )
 
 
 class TopUpService:
@@ -280,7 +301,15 @@ class TopUpService:
         return topup
 
     @staticmethod
-    def attach_receipt(*, topup_id: int, user_id: str, filename: str, data: bytes) -> TopUp:
+    def attach_receipt(
+        *,
+        topup_id: int,
+        user_id: str,
+        filename: str,
+        data: bytes,
+        platform: str | None = None,
+        mime_type: str = "",
+    ) -> TopUp:
         """Attach a card-to-card receipt and notify the owner.
 
         Args:
@@ -288,6 +317,8 @@ class TopUpService:
             user_id: Who uploaded the receipt (must own the row).
             filename: Original file name.
             data: Raw image bytes.
+            platform: Optional platform scope for the ownership check.
+            mime_type: Optional media MIME type supplied by the connector.
 
         Returns:
             The updated :class:`TopUp`.
@@ -301,33 +332,32 @@ class TopUpService:
             raise TopUpError("درخواست شارژ پیدا نشد.")
         if topup.user_id != str(user_id):
             raise TopUpError("این درخواست متعلق به شما نیست.")
+        if platform and topup.platform != str(platform):
+            raise TopUpError("این درخواست متعلق به این پلتفرم نیست.")
         if topup.method != TopUpMethod.CARD:
             raise TopUpError("این درخواست از طریق درگاه آنلاین پیگیری می‌شود.")
         if topup.is_decided:
             raise TopUpError(f"این درخواست قبلاً {topup.get_status_display()} شده است.")
         if len(data) > MAX_RECEIPT_BYTES:
             raise TopUpError("حجم تصویر رسید بیش از حد مجاز است.")
+        if mime_type and not mime_type.lower().startswith("image/"):
+            raise TopUpError("رسید باید به‌صورت تصویر ارسال شود.")
 
         topup.receipt_image.save(filename or "receipt.jpg", ContentFile(data), save=True)
         topup.status = TopUpStatus.RECEIPT
         topup.save(update_fields=["status", "receipt_image", "updated_at"])
 
-        _notify(
-            topup.platform,
-            topup.user_id,
-            "✅ رسید شما ثبت شد و برای بررسی به مدیر ارسال شد.\n"
-            "پس از تایید، مبلغ به کیف پول شما اضافه می‌شود.",
+        admin_notified = TopUpService.retry_receipt_notification(topup=topup, data=data)
+        user_text = (
+            "✅ رسید شما ثبت شد و در صف بررسی مدیر قرار گرفت.\n"
+            "پس از تایید، مبلغ به کیف پول شما اضافه می‌شود."
         )
-        _notify(
-            topup.platform,
-            main_admin_id(topup.platform),
-            "🔔 درخواست شارژ کیف پول\n"
-            "━━━━━━━━━━━━━━━━━\n"
-            f"کاربر: {topup.username or '—'} ({topup.user_id})\n"
-            f"مبلغ: {topup.amount:,} ریال\n"
-            f"شناسه: #{topup.pk}",
-            buttons=decision_buttons(topup.pk),
-        )
+        if not admin_notified:
+            user_text = (
+                "✅ رسید شما ذخیره شد، اما ارسال خودکار اعلان مدیر کامل نشد.\n"
+                "لطفاً رسید را دوباره ارسال نکنید؛ بررسی مجدد انجام می‌شود."
+            )
+        _notify(topup.platform, topup.user_id, user_text)
 
         # The log channel gets the same decision, inline: its card carries
         # [✅ تایید و شارژ] / [❌ رد درخواست] and remembers its own message id
@@ -353,6 +383,54 @@ class TopUpService:
             dispatch=False,
         )
         return topup
+
+    @staticmethod
+    def retry_receipt_notification(*, topup: TopUp, data: bytes | None = None) -> bool:
+        """Retry delivery of a persisted receipt to the configured admin.
+
+        Args:
+            topup: A card top-up in the receipt-waiting state.
+            data: Optional bytes override; otherwise the stored receipt is read.
+
+        Returns:
+            ``True`` only when both the attachment and decision buttons were
+            accepted by the platform connector.
+        """
+        if topup.status != TopUpStatus.RECEIPT or not topup.receipt_image:
+            return False
+        from apps.adminpanel.recipients import authorized_admin_ids
+
+        recipients = [
+            value
+            for value in authorized_admin_ids(topup.platform, "payments.manage", "wallet.adjust")
+            if value.lstrip("-").isdigit()
+        ]
+        if not recipients:
+            logger.error("Cannot notify top-up %s: no valid administrator recipient", topup.pk)
+            return False
+        payload = data if data is not None else topup.receipt_image.read()
+        caption = (
+            "🔔 درخواست شارژ کیف پول\n"
+            "━━━━━━━━━━━━━━━━━\n"
+            f"کاربر: {topup.username or '—'} ({topup.user_id})\n"
+            f"مبلغ: {topup.amount:,} ریال\n"
+            f"شناسه: #{topup.pk}\n"
+            f"زمان ثبت: {timezone.localtime(topup.updated_at):%Y-%m-%d %H:%M}"
+        )
+        delivered = True
+        for admin in recipients:
+            try:
+                connector = _connector(topup.platform)
+                _send_receipt(connector, admin, payload, topup.receipt_image.name, caption)
+                connector.send_inline_keyboard(
+                    admin,
+                    f"💳 رسید شارژ — #{topup.pk}",
+                    decision_buttons(topup.pk),
+                )
+            except Exception:
+                delivered = False
+                logger.exception("Could not deliver receipt notification to %s", admin)
+        return delivered
 
     # --- settlement -------------------------------------------------------
 
@@ -407,31 +485,38 @@ class TopUpService:
         """
         from apps.wallet.services import WalletService
 
-        # Optimistic guard: only one caller flips pending/receipt → paid.
-        now = timezone.now()
-        flipped = TopUp.objects.filter(
-            pk=topup.pk,
-            status__in=[TopUpStatus.PENDING, TopUpStatus.RECEIPT],
-        ).update(
-            status=TopUpStatus.PAID,
-            paid_at=now,
-            reviewed_at=now,
-            reviewed_by=str(reviewer)[:191] or "system",
-            admin_note=str(note)[:500],
-            updated_at=now,
-        )
-        if not flipped:
-            topup.refresh_from_db()
-            return False
-
+        with transaction.atomic():
+            locked = TopUp.objects.select_for_update().get(pk=topup.pk)
+            if locked.status not in {TopUpStatus.PENDING, TopUpStatus.RECEIPT}:
+                topup.refresh_from_db()
+                return False
+            now = timezone.now()
+            # WalletService uses a nested transaction and a locked wallet row.
+            # The top-up is marked paid only after the ledger credit succeeds;
+            # the outer transaction commits both state changes together.
+            WalletService.deposit(
+                user_id=locked.user_id,
+                amount=locked.amount,
+                platform=locked.platform,
+                description=f"شارژ کیف پول (درخواست #{locked.pk})",
+                performed_by=str(reviewer) or "system",
+            )
+            locked.status = TopUpStatus.PAID
+            locked.paid_at = now
+            locked.reviewed_at = now
+            locked.reviewed_by = str(reviewer)[:191] or "system"
+            locked.admin_note = str(note)[:500]
+            locked.save(
+                update_fields=[
+                    "status",
+                    "paid_at",
+                    "reviewed_at",
+                    "reviewed_by",
+                    "admin_note",
+                    "updated_at",
+                ]
+            )
         topup.refresh_from_db()
-        WalletService.deposit(
-            user_id=topup.user_id,
-            amount=topup.amount,
-            platform=topup.platform,
-            description=f"شارژ کیف پول (درخواست #{topup.pk})",
-            performed_by=str(reviewer) or "system",
-        )
         return True
 
     # --- admin decisions ---------------------------------------------------
@@ -456,7 +541,9 @@ class TopUpService:
             logger.exception("Could not update the channel card for top-up #%s", topup.pk)
 
     @staticmethod
-    def approve(*, topup_id: int, reviewer: str) -> tuple[TopUp | None, str]:
+    def approve(
+        *, topup_id: int, reviewer: str, platform: str | None = None
+    ) -> tuple[TopUp | None, str]:
         """Approve a card top-up and credit the wallet.
 
         Args:
@@ -469,16 +556,34 @@ class TopUpService:
         topup = TopUp.objects.filter(pk=topup_id).first()
         if topup is None:
             return None, "❌ این درخواست پیدا نشد."
+        if platform and topup.platform != str(platform):
+            return topup, "❌ این درخواست متعلق به این پلتفرم نیست."
         if topup.is_paid:
             TopUpService._edit_channel(topup, approved=True, reviewer=reviewer)
             return topup, f"ℹ️ این درخواست قبلاً {topup.get_status_display()} شده است."
         if topup.status != TopUpStatus.RECEIPT:
             return topup, "ℹ️ هنوز رسیدی برای این درخواست ثبت نشده است."
 
-        credited = TopUpService._credit(topup, reviewer=reviewer, note="تایید مدیر")
+        try:
+            credited = TopUpService._credit(topup, reviewer=reviewer, note="تایید مدیر")
+        except Exception:
+            logger.exception("Could not credit wallet for top-up #%s", topup.pk)
+            topup.refresh_from_db()
+            return topup, "⚠️ شارژ انجام نشد و درخواست در وضعیت انتظار باقی ماند؛ دوباره تلاش کنید."
         topup.refresh_from_db()
         TopUpService._edit_channel(topup, approved=True, reviewer=reviewer)
         if credited:
+            from apps.adminpanel.restrictions import record_action
+
+            record_action(
+                admin_id=reviewer,
+                platform=topup.platform,
+                action="topup_approved",
+                target_id=str(topup.pk),
+                reason="تایید رسید شارژ کارت به کارت",
+                detail={"amount": int(topup.amount), "user_id": str(topup.user_id)},
+                notify=True,
+            )
             _notify(
                 topup.platform,
                 topup.user_id,
@@ -489,7 +594,9 @@ class TopUpService:
         return topup, "ℹ️ این درخواست قبلاً تایید شده است."
 
     @staticmethod
-    def reject(*, topup_id: int, reviewer: str, reason: str = "") -> tuple[TopUp | None, str]:
+    def reject(
+        *, topup_id: int, reviewer: str, reason: str = "", platform: str | None = None
+    ) -> tuple[TopUp | None, str]:
         """Reject a card top-up without crediting anything.
 
         Args:
@@ -503,6 +610,8 @@ class TopUpService:
         topup = TopUp.objects.filter(pk=topup_id).first()
         if topup is None:
             return None, "❌ این درخواست پیدا نشد."
+        if platform and topup.platform != str(platform):
+            return topup, "❌ این درخواست متعلق به این پلتفرم نیست."
         if topup.is_decided:
             # Only a rejected row may claim "rejected" on the channel card —
             # pressing reject on an already-paid request must not rewrite it.
@@ -510,7 +619,14 @@ class TopUpService:
                 TopUpService._edit_channel(topup, approved=False, reviewer=reviewer)
             return topup, f"ℹ️ این درخواست قبلاً {topup.get_status_display()} شده است."
 
-        topup.reject(reviewer=reviewer, reason=reason or "توسط مدیر رد شد")
+        with transaction.atomic():
+            locked = TopUp.objects.select_for_update().get(pk=topup.pk)
+            if locked.is_decided:
+                return locked, f"ℹ️ این درخواست قبلاً {locked.get_status_display()} شده است."
+            if locked.status != TopUpStatus.RECEIPT:
+                return locked, "ℹ️ هنوز رسیدی برای این درخواست ثبت نشده است."
+            locked.reject(reviewer=reviewer, reason=reason or "توسط مدیر رد شد")
+            topup = locked
         TopUpService._edit_channel(topup, approved=False, reviewer=reviewer)
         _notify(
             topup.platform,
@@ -518,6 +634,17 @@ class TopUpService:
             "❌ شارژ کیف پول شما رد شد.\n"
             f"دلیل: {topup.admin_note}\n"
             "اگر فکر می‌کنید اشتباه شده، رسید را دوباره ارسال کنید.",
+        )
+        from apps.adminpanel.restrictions import record_action
+
+        record_action(
+            admin_id=reviewer,
+            platform=topup.platform,
+            action="topup_rejected",
+            target_id=str(topup.pk),
+            reason=reason or "رد رسید شارژ کارت به کارت",
+            detail={"amount": int(topup.amount), "user_id": str(topup.user_id)},
+            notify=True,
         )
         return topup, "❌ درخواست شارژ رد شد."
 

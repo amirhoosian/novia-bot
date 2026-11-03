@@ -23,7 +23,6 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional
 
 from apps.core.permissions import is_main_admin
 
@@ -97,9 +96,9 @@ class Identity:
     is_special: bool
     is_special_ai_enabled: bool
     special_ai_allowance: int
-    special_ai_expires_at: Optional[datetime]
-    special_file_expires_at: Optional[datetime]
-    special_expires_at: Optional[datetime]
+    special_ai_expires_at: datetime | None
+    special_file_expires_at: datetime | None
+    special_expires_at: datetime | None
     permissions: frozenset[str]
     is_owner: bool
     is_admin: bool
@@ -175,6 +174,7 @@ class AdminAuth:
             The resolved :class:`Identity`.
         """
         from django.utils import timezone
+
         from apps.users.models import UserProfile
 
         uid = str(user_id)
@@ -199,9 +199,7 @@ class AdminAuth:
 
         if not owner and not is_admin:
             # Check for special user designation (admin-managed)
-            profile = UserProfile.objects.filter(
-                platform=platform, user_id=uid
-            ).first()
+            profile = UserProfile.objects.filter(platform=platform, user_id=uid).first()
 
             if profile is not None:
                 now = timezone.now()
@@ -431,6 +429,8 @@ def _normalize(permissions) -> set[str]:
 
 def _denial_message(permission: str) -> str:
     """The Persian denial message for a permission."""
+    if permission in OWNER_ONLY_ACTIONS:
+        return "⛔️ این عملیات فقط برای مدیر اصلی (مالک) ربات است."
     label = ADMIN_PERMISSIONS.get(permission, (permission, ""))[0]
     return f"⛔️ شما دسترسی «{label}» را ندارید."
 

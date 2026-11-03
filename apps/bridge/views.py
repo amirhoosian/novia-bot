@@ -171,9 +171,7 @@ class BasePlatformWebhookAPIView(APIView):
 
             handler = get_command_handler(self.source_platform)
             if handler is not None:
-                if handle_text(
-                    handler, chat_id=chat_id, user_id=user_id, text=text
-                ):
+                if handle_text(handler, chat_id=chat_id, user_id=user_id, text=text):
                     return True
         # Support is a pending state: the *next* message is the ticket or the
         # admin's answer, so it must be matched before any menu label.
@@ -328,42 +326,62 @@ class BasePlatformWebhookAPIView(APIView):
 
         # A wallet top-up receipt outranks a plan receipt: the user was told
         # "send the photo", and that photo must not land in the file tools.
-        pending_topup = PendingTopUp.pop(self.source_platform, user_id)
+        pending_topup = PendingTopUp.get(self.source_platform, user_id)
         if pending_topup is not None:
             try:
                 from apps.platforms.registry import get_connector
 
-                platform_file = get_connector(self.source_platform).download_file(
-                    str(document.get("file_id") or "")
-                )
+                file_ref = str(document.get("file_id") or document.get("id") or "").strip()
+                if not file_ref:
+                    handler.send_message(
+                        chat_id, "❌ شناسه فایل رسید دریافت نشد؛ دوباره ارسال کنید."
+                    )
+                    return True
+                platform_file = get_connector(self.source_platform).download_file(file_ref)
                 TopUpService.attach_receipt(
                     topup_id=pending_topup,
                     user_id=user_id,
                     filename=platform_file.filename or "receipt.jpg",
                     data=platform_file.content,
+                    platform=self.source_platform,
+                    mime_type=platform_file.mime_type,
                 )
+                PendingTopUp.pop(self.source_platform, user_id)
             except TopUpError as exc:
                 handler.send_message(chat_id, f"❌ {exc}")
             except Exception:
                 logger.exception("Could not read the top-up receipt upload")
+                handler.send_message(
+                    chat_id,
+                    "⚠️ دریافت رسید انجام نشد؛ لطفاً همان رسید را دوباره ارسال کنید.",
+                )
             return True
 
         if PendingPlan.get(self.source_platform, user_id) is not None:
             try:
                 from apps.platforms.registry import get_connector
 
-                platform_file = get_connector(self.source_platform).download_file(
-                    str(document.get("file_id") or "")
-                )
+                file_ref = str(document.get("file_id") or document.get("id") or "").strip()
+                if not file_ref:
+                    handler.send_message(
+                        chat_id, "❌ شناسه فایل رسید دریافت نشد؛ دوباره ارسال کنید."
+                    )
+                    return True
+                platform_file = get_connector(self.source_platform).download_file(file_ref)
                 return handle_receipt(
                     handler,
                     chat_id,
                     user_id,
                     image=platform_file.content,
                     filename=platform_file.filename or "receipt.jpg",
+                    mime_type=platform_file.mime_type,
                 )
             except Exception:
                 logger.exception("Could not read the receipt upload")
+                handler.send_message(
+                    chat_id,
+                    "⚠️ دریافت رسید انجام نشد؛ لطفاً همان رسید را دوباره ارسال کنید.",
+                )
                 return True
 
         if not FEATURE_FLAGS["FILES"]:

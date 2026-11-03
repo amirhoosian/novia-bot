@@ -13,10 +13,12 @@ Three boundaries are under test here:
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db.utils import OperationalError
 from django.test import Client
 
 from apps.payments import gateways
@@ -336,6 +338,45 @@ class TestReceiptFlow:
         notified = [call.args[0] for call in notify.return_value.send_message.call_args_list]
         assert "4242" in notified
 
+    def test_receipt_notification_contains_the_actual_attachment(self, env, card, notify) -> None:
+        topup = self._start()
+        payload = b"real-receipt-image"
+        TopUpService.attach_receipt(
+            topup_id=topup.pk, user_id="4242", filename="receipt.png", data=payload
+        )
+        notify.return_value.send_photo.assert_called_once()
+        args = notify.return_value.send_photo.call_args.args
+        assert args[0] == ADMIN
+        assert args[1] == payload
+        assert f"#{topup.pk}" in args[2]
+        assert notify.return_value.send_inline_keyboard.called
+
+    def test_failed_notification_keeps_receipt_recoverable(self, env, card, notify) -> None:
+        notify.return_value.send_photo.side_effect = RuntimeError("Telegram unavailable")
+        topup = self._start()
+        TopUpService.attach_receipt(
+            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"image"
+        )
+        topup.refresh_from_db()
+        assert topup.status == TopUpStatus.RECEIPT
+        assert bool(topup.receipt_image) is True
+
+        notify.return_value.send_photo.side_effect = None
+        assert TopUpService.retry_receipt_notification(topup=topup) is True
+
+    def test_missing_admin_recipient_keeps_the_receipt(
+        self, env, card, notify, monkeypatch
+    ) -> None:
+        monkeypatch.delenv("TELEGRAM_ADMIN_USER_ID", raising=False)
+        topup = self._start()
+        TopUpService.attach_receipt(
+            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"image"
+        )
+        topup.refresh_from_db()
+        assert topup.status == TopUpStatus.RECEIPT
+        assert bool(topup.receipt_image) is True
+        notify.return_value.send_photo.assert_not_called()
+
     def test_receipt_from_somebody_else_is_refused(self, env, card) -> None:
         topup = self._start()
         with pytest.raises(TopUpError):
@@ -366,6 +407,45 @@ class TestReceiptFlow:
         _, message = TopUpService.approve(topup_id=topup.pk, reviewer=ADMIN)
         assert "رسید" in message
         assert balance("4242") == 0
+
+    def test_wallet_failure_does_not_mark_topup_paid(self, env, card, notify) -> None:
+        topup = self._start()
+        TopUpService.attach_receipt(
+            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"image"
+        )
+        with patch.object(WalletService, "deposit", side_effect=RuntimeError("ledger down")):
+            _, message = TopUpService.approve(topup_id=topup.pk, reviewer=ADMIN)
+        topup.refresh_from_db()
+        assert "درخواست در وضعیت انتظار" in message
+        assert topup.status == TopUpStatus.RECEIPT
+        assert balance("4242") == 0
+
+    def test_concurrent_approval_attempts_credit_once(self, env, card, notify) -> None:
+        topup = self._start()
+        TopUpService.attach_receipt(
+            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"image"
+        )
+
+        def attempt(reviewer: str):
+            """Attempt once; SQLite can report a transient table lock."""
+            try:
+                return TopUpService.approve(topup_id=topup.pk, reviewer=reviewer)
+            except OperationalError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            initial = list(pool.map(attempt, [ADMIN, "31337"]))
+        results = [*initial]
+        results.extend(
+            attempt(reviewer)
+            for reviewer, result in zip([ADMIN, "31337"], initial, strict=True)
+            if result is None
+        )
+        topup.refresh_from_db()
+        assert topup.status == TopUpStatus.PAID
+        assert balance("4242") == 50_000
+        successful = [result for result in results if result is not None]
+        assert sum("به کیف پول اضافه شد" in message for _row, message in successful) == 1
 
     def test_reject_never_credits(self, env, card, notify) -> None:
         topup = self._start()
@@ -783,6 +863,20 @@ class TestBotCommand:
         assert topup.status == TopUpStatus.RECEIPT
         assert bool(topup.receipt_image) is True
         assert PendingTopUp.get("telegram", "4242") is None
+
+    def test_an_image_document_becomes_the_receipt(self, env, card) -> None:
+        self._post(self._text("/topup 50000"))
+        update = self._photo()
+        update["message"].pop("photo")
+        update["message"]["document"] = {
+            "file_id": "document-1",
+            "file_name": "receipt.png",
+            "mime_type": "image/png",
+            "file_size": 10,
+        }
+        response = self._post(update)
+        assert response.status_code == 200
+        assert TopUp.objects.get().status == TopUpStatus.RECEIPT
 
     def test_photo_without_a_pending_topup_stays_a_file(self, env, card) -> None:
         """No pending request → the photo is not silently swallowed as a receipt."""

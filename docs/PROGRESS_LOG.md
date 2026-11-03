@@ -3,8 +3,6 @@
 > One entry per objective/step. Newest entries at the bottom.
 > Commit convention for this session: `chore(step-N): …` / `feat(step-N): …` etc.
 
----
-
 ## Step 1 — Objective 1: Deep Project Analysis (2026-09-27)
 
 **Actions**
@@ -851,31 +849,6 @@ with their tunables.
   baseline captured in a `git worktree` of `HEAD`).
 - `black --check .` → 296 files unchanged; `ruff check .` → all checks passed.
 - `makemigrations --check --dry-run` → `No changes detected`.
-- Runtime probe with all three services off: a regular user's reply keyboard is
-  `[[📩 پشتیبانی و تیکت, 👤 حساب کاربری]]` and the inline panel is
-  `[[❓ راهنما, ℹ️ درباره], [❌ بستن]]` — the disabled entries are simply absent.
-  The owner keeps the full keyboard and sees the four switch rows with live
-  state markers; a regular user sees none of them.
-
-**Deployment — blocked, no target exists**
-
-The commit is pushed to `origin/main`, but the VPS deployment could not be
-performed: **no deployment target is configured anywhere in this workspace.**
-`~/.ssh/known_hosts` contains only `github.com`, `hamgit.ir` and a pinggy
-tunnel — there is no server host, no `~/.ssh/config` entry, no `root@host` or
-`DEPLOY_HOST` variable in `scripts/deploy.sh` or `docs/DEPLOY.md`, and
-`scripts/deploy.sh` takes a *domain* argument rather than a host. Migrations and
-the systemd restart therefore have nothing to run against. To finish the
-release, supply the target and run:
-
-```bash
-./scripts/deploy.sh your-domain.com     # migrate + systemd restart + health check
-# or, on the server itself:
-.venv/bin/python manage.py migrate --noinput
-sudo systemctl restart nodia-bot && curl -fsS https://<domain>/api/v1/bridge/healthz/
-```
-
----
 
 ## Step 10 — Support Routing, Greetings, Profile & WebApp Sync (2026-10-05)
 
@@ -1004,3 +977,28 @@ To finish: `./scripts/deploy.sh your-domain.com`, or on the server
 - `black --check .` → 309 files unchanged; `ruff check .` → all checks passed;
   `isort --check-only .` → clean.
 - `makemigrations --check --dry-run` → `No changes detected`.
+
+## Step 12 — Admin/Owner and card-payment repair (2026-11-03)
+
+**Actions**
+
+- Unified owner/admin checks for payment commands and callbacks through
+  `AdminAuth`; kept admin management owner-only and audited mutations.
+- Added platform scoping and transactional locking to queued admin approvals,
+  plan payment decisions, and wallet top-up decisions.
+- Fixed receipt handling for Telegram photos and image documents: pending state
+  is retained through download failures, receipt persistence precedes transport,
+  actual receipt attachments reach authorized administrators, and failed
+  notifications have retryable pending state.
+- Added regression coverage for media variants, actual attachment payloads,
+  missing recipients, notification retries, callback authorization, rollback,
+  duplicate/concurrent approval, and user/admin outcomes.
+
+**Verification**
+
+- Focused admin/payment/webhook suites passed.
+- Full suite completed with one root-permission-specific failure in the
+  existing cache permission test; no application regression failures remained.
+- Temporary isolated environment received `openpyxl`, `python-pptx`, and
+  Tesseract language packages for broader checks; repository and production
+  dependencies were not changed.

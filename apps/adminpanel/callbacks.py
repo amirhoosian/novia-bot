@@ -59,6 +59,7 @@ def handle_approval_callback(
         approval_id = int(callback_data.rsplit(":", 1)[-1])
     except (TypeError, ValueError):
         _send(platform, chat_id, "❌ داده دکمه نامعتبر است.")
+        _ack(platform, callback_query_id, "داده دکمه نامعتبر است.")
         return
 
     approval = PendingApproval.objects.filter(pk=approval_id).first()
@@ -68,8 +69,13 @@ def handle_approval_callback(
         approved=approved,
         decided_by=user_id,
         executor=executor,
+        platform=platform,
     )
-    _ack(platform, callback_query_id, "ثبت شد" if approved else "رد شد")
+    _ack(
+        platform,
+        callback_query_id,
+        result[:200],
+    )
     _send(platform, chat_id, result)
 
     # Tell the sub-admin who asked for the action.

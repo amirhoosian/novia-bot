@@ -149,9 +149,8 @@ class TestEndpoint:
         )
         assert response.status_code == 200
 
-
     def test_admin_panel_prompt_first_reply_handled(self, outbox, monkeypatch):
-        """Test that regular admin panel prompts work correctly with first reply.
+        """Test that the owner admin-panel prompt handles its first reply.
 
         Tests the complete flow:
         1. Admin clicks a callback button that requires text input (e.g., add admin)
@@ -168,28 +167,19 @@ class TestEndpoint:
         monkeypatch.setenv("ACTIVE_PLATFORM", "telegram")
         monkeypatch.setenv("TELEGRAM_ADMIN_USER_ID", "1008962574")
 
-        # Create a regular admin with admin management permission
+        # Admin management is owner-only; the prompt must be bound to the owner.
         AdminService.ensure_main_admin("telegram")
-        AdminService.add_sub_admin(
-            user_id="55555",
-            added_by="1008962574",
-            permissions="admins.manage",
-            platform="telegram"
-        )
 
         # Step 1: Admin clicks "Add Admin" button (callback: apan:admins:add)
         callback_update = {
             "update_id": 100,
             "callback_query": {
                 "id": "cb_123",
-                "from": {"id": "55555", "first_name": "TestAdmin"},
-                "message": {
-                    "message_id": 10,
-                    "chat": {"id": "11111", "type": "private"}
-                },
+                "from": {"id": "1008962574", "first_name": "Owner"},
+                "message": {"message_id": 10, "chat": {"id": "11111", "type": "private"}},
                 "data": "apan:admins:add",
-                "chat_instance": "chat_11111"
-            }
+                "chat_instance": "chat_11111",
+            },
         }
 
         response = post(callback_update)
@@ -197,11 +187,13 @@ class TestEndpoint:
 
         # Verify visible prompt message was sent (not just callback answer)
         assert len(outbox.messages) >= 1
-        prompt_found = any("لطفاً شناسهٔ عددی کاربر را ارسال کنید" in msg for msg in outbox.messages)
+        prompt_found = any(
+            "لطفاً شناسهٔ عددی کاربر را ارسال کنید" in msg for msg in outbox.messages
+        )
         assert prompt_found, "Bot should send visible prompt asking for user ID"
 
         # Verify prompt was armed
-        assert has_prompt("telegram", "55555"), "Prompt should be armed after button click"
+        assert has_prompt("telegram", "1008962574"), "Prompt should be armed after button click"
 
         # Clear outbox for next step
         outbox.messages.clear()
@@ -211,11 +203,11 @@ class TestEndpoint:
             "update_id": 101,
             "message": {
                 "message_id": 11,
-                "from": {"id": "55555", "first_name": "TestAdmin"},
+                "from": {"id": "1008962574", "first_name": "Owner"},
                 "chat": {"id": "11111", "type": "private"},
                 "date": 1700000000,
-                "text": "99999"  # The user ID to add as admin
-            }
+                "text": "99999",  # The user ID to add as admin
+            },
         }
 
         response = post(text_update)
@@ -227,7 +219,9 @@ class TestEndpoint:
         assert len(outbox.messages) >= 1
 
         # Verify prompt was consumed
-        assert not has_prompt("telegram", "55555"), "Prompt should be consumed after first reply"
+        assert not has_prompt(
+            "telegram", "1008962574"
+        ), "Prompt should be consumed after first reply"
 
         # Clear outbox again
         outbox.messages.clear()
@@ -237,11 +231,11 @@ class TestEndpoint:
             "update_id": 102,
             "message": {
                 "message_id": 12,
-                "from": {"id": "55555", "first_name": "TestAdmin"},
+                "from": {"id": "1008962574", "first_name": "Owner"},
                 "chat": {"id": "11111", "type": "private"},
                 "date": 1700000001,
-                "text": "99999"  # Same text
-            }
+                "text": "99999",  # Same text
+            },
         }
 
         response = post(text_update_2)
@@ -250,8 +244,12 @@ class TestEndpoint:
         # The prompt was consumed, so this message should NOT trigger
         # the admin add flow again (it might go to other handlers or be ignored)
         # Key assertion: no prompt message asking for user ID again
-        repeat_prompt = any("لطفاً شناسهٔ عددی کاربر را ارسال کنید" in msg for msg in outbox.messages)
-        assert not repeat_prompt, "Prompt should be consumed - second message should not trigger it again"
+        repeat_prompt = any(
+            "لطفاً شناسهٔ عددی کاربر را ارسال کنید" in msg for msg in outbox.messages
+        )
+        assert (
+            not repeat_prompt
+        ), "Prompt should be consumed - second message should not trigger it again"
 
 
 class TestRegisterCommand:
