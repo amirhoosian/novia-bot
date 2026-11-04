@@ -290,7 +290,10 @@ class TestInlineKeyboards:
         conn._send_with_markup = send
         conn.send_message_with_keyboard("1", "منو", [["آمار", "کاربران"], ["تنظیمات"]])
         markup = send.call_args.args[2]
-        assert markup["keyboard"] == [["آمار", "کاربران"], ["تنظیمات"]]
+        assert markup["keyboard"] == [
+            [{"text": "آمار"}, {"text": "کاربران"}],
+            [{"text": "تنظیمات"}],
+        ]
         assert markup["resize_keyboard"] is True
 
     def test_nav_button_presses_edit_in_place(self, box) -> None:

@@ -53,6 +53,56 @@ class TopUpError(Exception):
     """Raised when a top-up cannot be created or settled."""
 
 
+SUPPORTED_RECEIPT_MIME: dict[str, str] = {
+    "image/jpeg": "JPEG",
+    "image/png": "PNG",
+    "image/gif": "GIF",
+    "image/webp": "WEBP",
+    "image/bmp": "BMP",
+    "image/tiff": "TIFF",
+}
+
+
+def _validate_receipt_image(data: bytes, mime_type: str) -> str:
+    """Validate the declared and detected type of an uploaded receipt.
+
+    Args:
+        data: Receipt bytes.
+        mime_type: Incoming Telegram/WebApp MIME type, if available.
+
+    Returns:
+        The verified MIME type.
+
+    Raises:
+        TopUpError: When the receipt is not a supported image.
+    """
+    declared = str(mime_type or "").split(";", 1)[0].strip().lower()
+    if declared == "image/jpg":
+        declared = "image/jpeg"
+    if declared not in {"", "application/octet-stream", *SUPPORTED_RECEIPT_MIME}:
+        raise TopUpError("❌ رسید باید تصویر معتبر باشد.\nReceipt must be a supported image.")
+    from io import BytesIO
+
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(BytesIO(data)) as image:
+            detected = next(
+                (
+                    mime
+                    for mime, image_format in SUPPORTED_RECEIPT_MIME.items()
+                    if image_format == str(image.format or "").upper()
+                ),
+                "",
+            )
+            image.verify()
+    except (Image.DecompressionBombError, OSError, UnidentifiedImageError, ValueError):
+        detected = ""
+    if not detected or (declared.startswith("image/") and declared != detected):
+        raise TopUpError("❌ رسید باید تصویر معتبر باشد.\nReceipt must be a valid image file.")
+    return detected
+
+
 def decision_buttons(topup_id: int) -> list[tuple[str, str]]:
     """Build the inline approve/reject buttons for a card top-up.
 
@@ -99,16 +149,22 @@ def _notify(platform: str, chat_id: str, text: str, buttons=None) -> bool:
         return False
 
 
-def _send_receipt(connector, chat_id: str, data: bytes, filename: str, caption: str) -> None:
+def _send_receipt(
+    connector, chat_id: str, data: bytes, filename: str, caption: str, mime_type: str
+) -> None:
     """Send a receipt attachment through the connector's media API."""
     sender = getattr(connector, "send_photo", None)
-    if callable(sender):
+    if callable(sender) and mime_type in {"image/jpeg", "image/png"}:
         sender(chat_id, data, caption)
         return
     from apps.platforms.base import PlatformFile
 
     connector.upload_file(
-        PlatformFile(content=data, filename=filename or "receipt.jpg", mime_type="image/jpeg"),
+        PlatformFile(
+            content=data,
+            filename=filename or "receipt",
+            mime_type=mime_type,
+        ),
         chat_id,
         caption,
     )
@@ -127,7 +183,10 @@ class TopUpService:
             Limits, the active gateway (``""`` → card only) and the active
             card details (``None`` when none is configured).
         """
-        card = CardInfo.active()
+        try:
+            card = TopUpService.card_details()
+        except TopUpError:
+            card = None
         return {
             "gateway": gateways.configured_gateway_name(),
             "gateway_label": (
@@ -140,14 +199,43 @@ class TopUpService:
             "sales_open": bot_settings.sales_open(),
             "card": (
                 {
-                    "number": card.card_number,
-                    "holder": card.card_holder,
-                    "bank": card.bank_name,
-                    "daily_limit": int(card.daily_limit or 0),
+                    "number": card["number"],
+                    "holder": card["holder"],
+                    "bank": card["bank"],
+                    "daily_limit": card["daily_limit"],
                 }
-                if card
+                if card is not None
                 else None
             ),
+        }
+
+    @staticmethod
+    def card_details() -> dict[str, str | int]:
+        """Return validated details for the active card-to-card method.
+
+        Returns:
+            Centralized card number, holder, bank, and daily limit.
+
+        Raises:
+            TopUpError: If card payments are disabled or misconfigured.
+        """
+        card = CardInfo.active()
+        if card is None:
+            raise TopUpError(
+                "💳 پرداخت کارت به کارت در حال حاضر فعال نیست.\n"
+                "Card-to-card payment is currently unavailable."
+            )
+        digits = "".join(character for character in card.card_number if character.isdigit())
+        if not 13 <= len(digits) <= 19 or not card.card_holder.strip():
+            raise TopUpError(
+                "💳 اطلاعات کارت پرداخت ناقص یا نامعتبر است؛ لطفاً با پشتیبانی تماس بگیرید.\n"
+                "Payment card details are invalid; please contact support."
+            )
+        return {
+            "number": card.card_number,
+            "holder": card.card_holder,
+            "bank": card.bank_name,
+            "daily_limit": int(card.daily_limit or 0),
         }
 
     # --- creation ---------------------------------------------------------
@@ -241,12 +329,8 @@ class TopUpService:
         else:  # auto
             use_gateway = gateway is not None
 
-        if not use_gateway and CardInfo.active() is None:
-            raise TopUpError(
-                "💳 در حال حاضر امکان شارژ فعال نیست.\n"
-                "لطفاً کمی بعد دوباره تلاش کنید یا با پشتیبانی تماس بگیرید."
-            )
         if not use_gateway:
+            TopUpService.card_details()
             TopUpService._assert_card_daily_limit(value)
 
         topup = TopUp.objects.create(
@@ -340,8 +424,7 @@ class TopUpService:
             raise TopUpError(f"این درخواست قبلاً {topup.get_status_display()} شده است.")
         if len(data) > MAX_RECEIPT_BYTES:
             raise TopUpError("حجم تصویر رسید بیش از حد مجاز است.")
-        if mime_type and not mime_type.lower().startswith("image/"):
-            raise TopUpError("رسید باید به‌صورت تصویر ارسال شود.")
+        _validate_receipt_image(data, mime_type)
 
         topup.receipt_image.save(filename or "receipt.jpg", ContentFile(data), save=True)
         topup.status = TopUpStatus.RECEIPT
@@ -409,6 +492,7 @@ class TopUpService:
             logger.error("Cannot notify top-up %s: no valid administrator recipient", topup.pk)
             return False
         payload = data if data is not None else topup.receipt_image.read()
+        mime_type = _validate_receipt_image(payload, "")
         caption = (
             "🔔 درخواست شارژ کیف پول\n"
             "━━━━━━━━━━━━━━━━━\n"
@@ -421,7 +505,9 @@ class TopUpService:
         for admin in recipients:
             try:
                 connector = _connector(topup.platform)
-                _send_receipt(connector, admin, payload, topup.receipt_image.name, caption)
+                _send_receipt(
+                    connector, admin, payload, topup.receipt_image.name, caption, mime_type
+                )
                 connector.send_inline_keyboard(
                     admin,
                     f"💳 رسید شارژ — #{topup.pk}",

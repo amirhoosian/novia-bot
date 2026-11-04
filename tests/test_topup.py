@@ -32,6 +32,7 @@ from apps.payments.topup import (
     decision_buttons,
 )
 from apps.wallet.services import WalletService
+from tests.payment_fixtures import receipt_image as _receipt_image
 from tests.test_webapp_and_userinfo import make_init_data
 
 pytestmark = pytest.mark.django_db
@@ -329,7 +330,11 @@ class TestReceiptFlow:
     def test_receipt_moves_it_to_the_admin_queue(self, env, card, notify) -> None:
         topup = self._start()
         TopUpService.attach_receipt(
-            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"\xff\xd8\xff"
+            topup_id=topup.pk,
+            user_id="4242",
+            filename="receipt.png",
+            data=_receipt_image(),
+            mime_type="image/png",
         )
         topup.refresh_from_db()
         assert topup.status == TopUpStatus.RECEIPT
@@ -338,11 +343,54 @@ class TestReceiptFlow:
         notified = [call.args[0] for call in notify.return_value.send_message.call_args_list]
         assert "4242" in notified
 
+    def test_receipt_requires_verified_image_content(self, env, card) -> None:
+        topup = self._start()
+        with pytest.raises(TopUpError):
+            TopUpService.attach_receipt(
+                topup_id=topup.pk,
+                user_id="4242",
+                filename="receipt.png",
+                data=b"not an image",
+                mime_type="image/png",
+            )
+        topup.refresh_from_db()
+        assert topup.status == TopUpStatus.PENDING
+
+    def test_receipt_rejects_mime_content_mismatch(self, env, card) -> None:
+        topup = self._start()
+        with pytest.raises(TopUpError):
+            TopUpService.attach_receipt(
+                topup_id=topup.pk,
+                user_id="4242",
+                filename="receipt.jpg",
+                data=_receipt_image("PNG"),
+                mime_type="image/jpeg",
+            )
+        topup.refresh_from_db()
+        assert topup.status == TopUpStatus.PENDING
+
+    def test_unsupported_document_mime_is_refused(self, env, card) -> None:
+        topup = self._start()
+        with pytest.raises(TopUpError):
+            TopUpService.attach_receipt(
+                topup_id=topup.pk,
+                user_id="4242",
+                filename="receipt.pdf",
+                data=_receipt_image("PNG"),
+                mime_type="application/pdf",
+            )
+        topup.refresh_from_db()
+        assert topup.status == TopUpStatus.PENDING
+
     def test_receipt_notification_contains_the_actual_attachment(self, env, card, notify) -> None:
         topup = self._start()
-        payload = b"real-receipt-image"
+        payload = _receipt_image()
         TopUpService.attach_receipt(
-            topup_id=topup.pk, user_id="4242", filename="receipt.png", data=payload
+            topup_id=topup.pk,
+            user_id="4242",
+            filename="receipt.png",
+            data=payload,
+            mime_type="image/png",
         )
         notify.return_value.send_photo.assert_called_once()
         args = notify.return_value.send_photo.call_args.args
@@ -351,11 +399,40 @@ class TestReceiptFlow:
         assert f"#{topup.pk}" in args[2]
         assert notify.return_value.send_inline_keyboard.called
 
+    def test_receipt_notifies_default_reviewers_but_not_restricted_admins(
+        self, env, card, notify
+    ) -> None:
+        from apps.adminpanel.services import AdminService
+
+        AdminService.add_sub_admin(
+            user_id="31337", added_by=ADMIN, permissions="", platform="telegram"
+        )
+        AdminService.add_sub_admin(
+            user_id="31338", added_by=ADMIN, permissions="", platform="telegram"
+        )
+        AdminService.set_permissions(
+            user_id="31338", permissions=["users.view"], platform="telegram"
+        )
+        topup = self._start()
+        TopUpService.attach_receipt(
+            topup_id=topup.pk,
+            user_id="4242",
+            filename="receipt.png",
+            data=_receipt_image(),
+        )
+
+        recipients = {call.args[0] for call in notify.return_value.send_photo.call_args_list}
+        assert recipients == {ADMIN, "31337"}
+        notified_inline = {
+            call.args[0] for call in notify.return_value.send_inline_keyboard.call_args_list
+        }
+        assert notified_inline == recipients
+
     def test_failed_notification_keeps_receipt_recoverable(self, env, card, notify) -> None:
         notify.return_value.send_photo.side_effect = RuntimeError("Telegram unavailable")
         topup = self._start()
         TopUpService.attach_receipt(
-            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"image"
+            topup_id=topup.pk, user_id="4242", filename="receipt.png", data=_receipt_image()
         )
         topup.refresh_from_db()
         assert topup.status == TopUpStatus.RECEIPT
@@ -370,7 +447,7 @@ class TestReceiptFlow:
         monkeypatch.delenv("TELEGRAM_ADMIN_USER_ID", raising=False)
         topup = self._start()
         TopUpService.attach_receipt(
-            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"image"
+            topup_id=topup.pk, user_id="4242", filename="receipt.png", data=_receipt_image()
         )
         topup.refresh_from_db()
         assert topup.status == TopUpStatus.RECEIPT
@@ -381,19 +458,22 @@ class TestReceiptFlow:
         topup = self._start()
         with pytest.raises(TopUpError):
             TopUpService.attach_receipt(
-                topup_id=topup.pk, user_id="999", filename="r.jpg", data=b"\xff\xd8\xff"
+                topup_id=topup.pk,
+                user_id="999",
+                filename="receipt.png",
+                data=_receipt_image(),
             )
 
     def test_receipt_of_an_unknown_row_is_refused(self, env, card) -> None:
         with pytest.raises(TopUpError):
             TopUpService.attach_receipt(
-                topup_id=424242, user_id="4242", filename="r.jpg", data=b"\xff"
+                topup_id=424242, user_id="4242", filename="receipt.png", data=_receipt_image()
             )
 
     def test_approve_credits_the_wallet_exactly_once(self, env, card, notify) -> None:
         topup = self._start()
         TopUpService.attach_receipt(
-            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"\xff"
+            topup_id=topup.pk, user_id="4242", filename="receipt.png", data=_receipt_image()
         )
 
         first, _ = TopUpService.approve(topup_id=topup.pk, reviewer=ADMIN)
@@ -411,7 +491,7 @@ class TestReceiptFlow:
     def test_wallet_failure_does_not_mark_topup_paid(self, env, card, notify) -> None:
         topup = self._start()
         TopUpService.attach_receipt(
-            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"image"
+            topup_id=topup.pk, user_id="4242", filename="receipt.png", data=_receipt_image()
         )
         with patch.object(WalletService, "deposit", side_effect=RuntimeError("ledger down")):
             _, message = TopUpService.approve(topup_id=topup.pk, reviewer=ADMIN)
@@ -431,7 +511,7 @@ class TestReceiptFlow:
         )
         topup = self._start()
         TopUpService.attach_receipt(
-            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"image"
+            topup_id=topup.pk, user_id="4242", filename="receipt.png", data=_receipt_image()
         )
 
         def attempt(reviewer: str):
@@ -458,7 +538,7 @@ class TestReceiptFlow:
     def test_reject_never_credits(self, env, card, notify) -> None:
         topup = self._start()
         TopUpService.attach_receipt(
-            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"\xff"
+            topup_id=topup.pk, user_id="4242", filename="receipt.png", data=_receipt_image()
         )
         TopUpService.reject(topup_id=topup.pk, reviewer=ADMIN, reason="مبلغ نادرست")
         topup.refresh_from_db()
@@ -598,7 +678,7 @@ class TestDecisionPermissions:
             user_id="4242", amount=50_000, platform="telegram", method="card"
         )
         TopUpService.attach_receipt(
-            topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"\xff"
+            topup_id=topup.pk, user_id="4242", filename="receipt.png", data=_receipt_image()
         )
         return topup
 
@@ -622,7 +702,10 @@ class TestDecisionPermissions:
         from apps.adminpanel.services import AdminService
 
         AdminService.add_sub_admin(
-            user_id="31337", added_by=ADMIN, permissions="stats", platform="telegram"
+            user_id="31337", added_by=ADMIN, permissions="", platform="telegram"
+        )
+        AdminService.set_permissions(
+            user_id="31337", permissions=["users.view"], platform="telegram"
         )
         topup = self._receipt_topup()
         self._press(f"top:ok:{topup.pk}", "31337")
@@ -744,7 +827,7 @@ class TestWebAppEndpoints:
         topup = TopUpService.create(
             user_id="4242", amount=50_000, platform="telegram", method="card"
         )
-        upload = SimpleUploadedFile("r.jpg", b"\xff\xd8\xff\xe0", content_type="image/jpeg")
+        upload = SimpleUploadedFile("r.jpg", _receipt_image("JPEG"), content_type="image/jpeg")
         response = client.post(
             "/api/v1/webapp/topup/receipt/",
             data={"init_data": self._auth(), "topup_id": str(topup.pk), "receipt": upload},
@@ -767,7 +850,7 @@ class TestWebAppEndpoints:
         topup = TopUpService.create(
             user_id="999", amount=50_000, platform="telegram", method="card"
         )
-        upload = SimpleUploadedFile("r.jpg", b"\xff\xd8\xff", content_type="image/jpeg")
+        upload = SimpleUploadedFile("r.jpg", _receipt_image("JPEG"), content_type="image/jpeg")
         response = client.post(
             "/api/v1/webapp/topup/receipt/",
             data={"init_data": self._auth(), "topup_id": str(topup.pk), "receipt": upload},
@@ -780,7 +863,7 @@ class TestWebAppEndpoints:
             topup = TopUpService.create(
                 user_id="4242", amount=50_000, platform="telegram", method="gateway"
             )
-        upload = SimpleUploadedFile("r.jpg", b"\xff\xd8\xff", content_type="image/jpeg")
+        upload = SimpleUploadedFile("r.jpg", _receipt_image("JPEG"), content_type="image/jpeg")
         response = client.post(
             "/api/v1/webapp/topup/receipt/",
             data={"init_data": self._auth(), "topup_id": str(topup.pk), "receipt": upload},
@@ -806,7 +889,9 @@ class TestBotCommand:
         bridge_commands._COMMAND_HANDLERS.clear()
         outbox = MagicMock()
         outbox.download_file.return_value = PlatformFile(
-            content=b"\xff\xd8\xff", filename="r.jpg", mime_type="image/jpeg"
+            content=_receipt_image("JPEG"),
+            filename="r.jpg",
+            mime_type="application/octet-stream",
         )
         with patch("apps.platforms.registry.get_connector", return_value=outbox):
             with patch("apps.platforms.telegram.TelegramConnector", return_value=outbox):
@@ -848,7 +933,6 @@ class TestBotCommand:
                         "file_unique_id": "u1",
                         "width": 10,
                         "height": 10,
-                        "mime_type": "image/jpeg",
                     }
                 ],
             }
@@ -859,14 +943,42 @@ class TestBotCommand:
         assert response.status_code == 200
         assert not TopUp.objects.exists()
 
-    def test_topup_with_an_amount_starts_a_card_request(self, env, card) -> None:
+    def test_topup_with_an_amount_starts_a_card_request(self, env, card, webhook_env) -> None:
         response = self._post(self._text("/topup 50000"))
         assert response.status_code == 200
         topup = TopUp.objects.get()
         assert topup.amount == 50_000
         assert PendingTopUp.get("telegram", "4242") == topup.pk
+        message = "\n".join(call.args[1] for call in webhook_env.send_message.call_args_list)
+        assert card.card_number in message
+        assert card.card_holder in message
+        assert f"{topup.amount:,}" in message
+        assert "تصویر رسید" in message
 
-    def test_the_next_photo_becomes_the_receipt(self, env, card) -> None:
+    def test_topup_without_card_configuration_does_not_create_pending_request(
+        self, env, webhook_env
+    ) -> None:
+        response = self._post(self._text("/topup 50000"))
+        assert response.status_code == 200
+        assert not TopUp.objects.exists()
+        assert PendingTopUp.get("telegram", "4242") is None
+        messages = "\n".join(call.args[1] for call in webhook_env.send_message.call_args_list)
+        assert "پرداخت کارت به کارت" in messages
+        assert "Card-to-card payment is currently unavailable." in messages
+
+    def test_topup_with_invalid_card_configuration_does_not_create_pending_request(
+        self, env, webhook_env
+    ) -> None:
+        CardInfo.objects.create(card_number="123", card_holder="", is_active=True)
+        self._post(self._text("/topup 50000"))
+        messages = "\n".join(call.args[1] for call in webhook_env.send_message.call_args_list)
+
+        assert not TopUp.objects.exists()
+        assert PendingTopUp.get("telegram", "4242") is None
+        assert "ناقص یا نامعتبر" in messages
+        assert "Payment card details are invalid" in messages
+
+    def test_the_next_photo_becomes_the_receipt(self, env, card, webhook_env) -> None:
         self._post(self._text("/topup 50000"))
         response = self._post(self._photo())
         assert response.status_code == 200
@@ -874,20 +986,80 @@ class TestBotCommand:
         assert topup.status == TopUpStatus.RECEIPT
         assert bool(topup.receipt_image) is True
         assert PendingTopUp.get("telegram", "4242") is None
+        assert balance() == 0
+        assert webhook_env.send_photo.called
+        assert webhook_env.send_inline_keyboard.called
 
-    def test_an_image_document_becomes_the_receipt(self, env, card) -> None:
+    @pytest.mark.parametrize(
+        ("mime_type", "image_format", "extension"),
+        [("image/jpeg", "JPEG", "jpg"), ("image/png", "PNG", "png")],
+    )
+    def test_an_image_document_becomes_the_receipt(
+        self, env, card, webhook_env, mime_type, image_format, extension
+    ) -> None:
         self._post(self._text("/topup 50000"))
         update = self._photo()
         update["message"].pop("photo")
         update["message"]["document"] = {
             "file_id": "document-1",
-            "file_name": "receipt.png",
-            "mime_type": "image/png",
+            "file_name": f"receipt.{extension}",
+            "mime_type": mime_type,
             "file_size": 10,
         }
+        from apps.platforms.base import PlatformFile
+
+        webhook_env.download_file.return_value = PlatformFile(
+            content=_receipt_image(image_format),
+            filename=f"receipt.{extension}",
+            mime_type="application/octet-stream",
+        )
         response = self._post(update)
         assert response.status_code == 200
+        topup = TopUp.objects.get()
+        assert topup.status == TopUpStatus.RECEIPT
+        assert balance() == 0
+        assert PendingTopUp.get("telegram", "4242") is None
+
+    def test_missing_document_mime_uses_verified_image_content(
+        self, env, card, webhook_env
+    ) -> None:
+        self._post(self._text("/topup 50000"))
+        update = self._photo()
+        update["message"].pop("photo")
+        update["message"]["document"] = {
+            "file_id": "document-no-mime",
+            "file_name": "receipt.png",
+            "file_size": 10,
+        }
+        from apps.platforms.base import PlatformFile
+
+        webhook_env.download_file.return_value = PlatformFile(
+            content=_receipt_image(),
+            filename="receipt.png",
+            mime_type="application/octet-stream",
+        )
+        self._post(update)
         assert TopUp.objects.get().status == TopUpStatus.RECEIPT
+
+    def test_unsupported_document_does_not_consume_pending_request(
+        self, env, card, webhook_env
+    ) -> None:
+        self._post(self._text("/topup 50000"))
+        update = self._photo()
+        update["message"].pop("photo")
+        update["message"]["document"] = {
+            "file_id": "document-pdf",
+            "file_name": "receipt.pdf",
+            "mime_type": "application/pdf",
+            "file_size": 10,
+        }
+        webhook_env.download_file.return_value = MagicMock(
+            content=b"%PDF", filename="receipt.pdf", mime_type="application/pdf"
+        )
+        self._post(update)
+        topup = TopUp.objects.get()
+        assert topup.status == TopUpStatus.PENDING
+        assert PendingTopUp.get("telegram", "4242") == topup.pk
 
     def test_photo_without_a_pending_topup_stays_a_file(self, env, card) -> None:
         """No pending request → the photo is not silently swallowed as a receipt."""

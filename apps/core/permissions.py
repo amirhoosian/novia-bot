@@ -34,6 +34,7 @@ ALL_PERMISSIONS: tuple[str, ...] = (
     "broadcast",
     "settings",
     "tickets",
+    "payments",
 )
 
 

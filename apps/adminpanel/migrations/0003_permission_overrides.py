@@ -11,7 +11,6 @@ ADMIN_PERMISSIONS = (
     "payments.view",
     "payments.manage",
     "products.view",
-    "statistics.view",
 )
 
 LEGACY_PERMISSIONS = {
@@ -22,6 +21,7 @@ LEGACY_PERMISSIONS = {
     "discount": ("products.manage",),
     "plans": ("products.view", "products.manage"),
     "tickets": ("users.view",),
+    "payments": ("payments.view", "payments.manage"),
 }
 
 

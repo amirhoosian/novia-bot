@@ -13,6 +13,7 @@ from apps.adminpanel.permissions import (
     OWNER_ONLY,
     Permission,
     apply_default_permissions,
+    expand_legacy,
 )
 from apps.adminpanel.services import AdminService
 
@@ -65,8 +66,31 @@ def test_legacy_partial_row_gets_defaults_without_an_audit_decision(monkeypatch)
     identity = AdminAuth.resolve(user_id=row.user_id, platform=PLATFORM)
 
     assert identity.permissions == ADMIN_ONLY
-    assert identity.can(Permission.STATISTICS_VIEW)
+    assert not identity.can(Permission.STATISTICS_VIEW)
     assert identity.can(Permission.PAYMENTS_MANAGE)
+
+
+def test_default_catalog_covers_standard_legacy_admin_sections() -> None:
+    standard_legacy_sections = {"users", "wallet", "subscription", "plans", "tickets", "payments"}
+
+    assert set().union(*(expand_legacy(key) for key in standard_legacy_sections)) <= ADMIN_ONLY
+    assert Permission.STATISTICS_VIEW not in ADMIN_ONLY
+    assert Permission.STATISTICS_VIEW in OWNER_ONLY
+
+
+def test_existing_admin_menu_uses_effective_defaults(monkeypatch) -> None:
+    from apps.adminpanel.keyboards import legacy_menu_permissions
+
+    owner(monkeypatch)
+    row = AdminUser.objects.create(
+        user_id="771008", platform=PLATFORM, role=AdminRole.SUB, permissions=[]
+    )
+
+    menu = legacy_menu_permissions(
+        AdminAuth.resolve(user_id=row.user_id, platform=PLATFORM).permissions
+    )
+
+    assert menu == ["users", "wallet", "payments", "subscription", "plans", "tickets"]
 
 
 def test_owner_can_disable_and_reenable_a_permission(monkeypatch) -> None:
@@ -97,6 +121,21 @@ def test_owner_can_disable_and_reenable_a_permission(monkeypatch) -> None:
             reason="re-enable",
         )
     assert AdminAuth.resolve(user_id=row.user_id, platform=PLATFORM).can(Permission.PAYMENTS_MANAGE)
+
+
+def test_explicit_empty_owner_selection_stays_empty(monkeypatch) -> None:
+    owner(monkeypatch)
+    row = AdminService.add_sub_admin(
+        user_id="771010", added_by=OWNER, permissions="", platform=PLATFORM
+    )
+    AdminService.set_permissions(user_id=row.user_id, permissions=[], platform=PLATFORM)
+
+    row.refresh_from_db()
+    apply_default_permissions(row)
+    resolved_after_restart = AdminAuth.resolve(user_id=row.user_id, platform=PLATFORM)
+
+    assert row.permission_overrides == dict.fromkeys(ADMIN_ONLY, False)
+    assert resolved_after_restart.permissions == frozenset()
 
 
 def test_unrelated_updates_and_initialization_preserve_disabled_permission(monkeypatch) -> None:
@@ -172,3 +211,15 @@ def test_owner_identity_is_configured_not_a_database_role(monkeypatch) -> None:
     assert resolved.is_owner
     assert all(resolved.can(key) for key in OWNER_ONLY | ADMIN_ONLY)
     assert identity.is_owner
+
+
+def test_invalid_owner_only_add_permission_does_not_grant_defaults(monkeypatch) -> None:
+    actor = owner(monkeypatch)
+    from apps.adminpanel.services import AdminError
+
+    with pytest.raises(AdminError):
+        AdminService.add_sub_admin(
+            user_id="771009", added_by=OWNER, permissions=["stats"], platform=PLATFORM
+        )
+    assert not AdminUser.objects.filter(user_id="771009", platform=PLATFORM).exists()
+    assert actor.is_owner

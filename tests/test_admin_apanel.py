@@ -49,9 +49,8 @@ FULL_HOME: list[tuple[str, str]] = [
     ("❌ بستن", "apan:close"),
 ]
 
-#: A statistics + users Admin only earns these rows.
+#: A users-only Admin sees the user section and close control.
 LIMITED_HOME: list[tuple[str, str]] = [
-    ("📊 آمار", "apan:stats"),
     ("👥 کاربران", "apan:users"),
     ("❌ بستن", "apan:close"),
 ]
@@ -89,7 +88,7 @@ def clean_prompts():
 
 @pytest.fixture
 def sub_admin(env):
-    """An Admin limited to the statistics and the user sections."""
+    """An Admin limited to the user section."""
     from apps.adminpanel.models import AdminRole, AdminUser
     from apps.adminpanel.permissions import permission_overrides_for
 
@@ -97,8 +96,8 @@ def sub_admin(env):
         user_id=SUB_ADMIN,
         platform=PLATFORM,
         role=AdminRole.SUB,
-        permissions=["users", "stats"],
-        permission_overrides=permission_overrides_for(["users", "stats"]),
+        permissions=["users"],
+        permission_overrides=permission_overrides_for(["users"]),
         is_active=True,
     ).user_id
 

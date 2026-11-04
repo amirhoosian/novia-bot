@@ -46,21 +46,24 @@ def post(client, url: str, body: dict, user_id: str):
     )
 
 
-def test_admin_stats_never_queries_or_returns_tool_history(client, env) -> None:
-    AdminService.add_sub_admin(
+def test_admin_cannot_read_owner_statistics_or_tool_history(client, env) -> None:
+    AdminUser.objects.create(
         user_id=ADMIN,
-        added_by=OWNER,
-        permissions=["statistics.view"],
         platform=PLATFORM,
+        role=AdminRole.SUB,
+        permissions=["statistics.view"],
     )
-    with patch(
-        "apps.adminpanel.domain.AdminService.top_tools",
-        return_value=[("private-tool", 37)],
-    ) as top_tools:
+    with (
+        patch("apps.adminpanel.domain.AdminService.stats") as stats,
+        patch(
+            "apps.adminpanel.domain.AdminService.top_tools",
+            return_value=[("private-tool", 37)],
+        ) as top_tools,
+    ):
         response = get(client, STATS, ADMIN)
 
-    assert response.status_code == 200
-    assert response.json()["top_tools"] == []
+    assert response.status_code == 403
+    stats.assert_not_called()
     top_tools.assert_not_called()
     assert "private-tool" not in response.content.decode()
 

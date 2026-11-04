@@ -235,3 +235,63 @@ and `test_admin_webapp.py`; those unrelated sections were not reformatted.
 No production migration, deployment, restart, real notification/payment,
 commit, or push was performed. Unrelated untracked `apps/ai/usage.py.backup`
 and `temp_fix_domain2.py` were preserved.
+
+## Session 14 — Telegram receipts and complete admin defaults
+
+**Permission policy:** The complete existing ordinary-admin catalog is the
+eight keys `users.view`, `users.manage`, `users.message`, `wallet.view`,
+`wallet.adjust`, `payments.view`, `payments.manage`, and `products.view`.
+Statistics were moved out of that catalog and are owner-only. Legacy menu
+sections now derive from effective granular permissions, including payments.
+Non-empty admin-add payloads that normalize to no standard permission are
+refused instead of falling back to full defaults. Existing empty
+`admin_added` audit rows still resolve to defaults; `admin_perms: []` remains
+an explicit all-disabled override.
+
+**Telegram payments:** `/topup <amount>` now reads the same active card
+configuration as the Mini App, validates the card number and holder, displays
+the exact amount and transfer directions, and sets receipt-pending state only
+after sending the instructions. Receipt downloads use Telegram's incoming
+photo/document MIME metadata (not the download response's CDN MIME), enforce
+the declared/download size limit, verify the actual image bytes, and accept
+JPEG/PNG documents and Telegram photos. Invalid media keeps the request
+pending; storing a receipt does not credit the wallet. Authorized reviewers
+receive the receipt and approve/reject buttons.
+
+**Migration coverage:** `0003_permission_overrides` forward tests cover
+selected legacy permissions, defaults, owner-only statistics, empty
+`admin_added`, explicit empty `admin_perms`, and preservation of historical
+permission data. A down/up round trip confirms the audit history recreates the
+same explicit override; all migration tests use the isolated test database.
+
+**Verification:** Related admin, payment, Telegram, migration, and dashboard
+regressions passed: 537 tests. The focused migration/permission/top-up rerun
+passed: 95 tests. Django checks passed with the existing
+`nodia.W001.platforms-disabled` warning; `makemigrations --check --dry-run`
+reported no drift. `git diff --check` and focused Ruff checks passed; focused
+format checks passed for permission and top-up modules. A broader changed-file
+Ruff/format check still reports pre-existing legacy findings in older sections
+of `test_admin_apanel.py`, `test_admin_webapp.py`, and existing modules; those
+unrelated sections were left unchanged. No production database was accessed,
+migration deployed, service restarted, real message/payment performed, or
+commit/push made. Unrelated untracked `apps/ai/usage.py.backup` and
+`temp_fix_domain2.py` remain untouched.
+
+## Session 15 — Telegram colored keyboard buttons
+
+Telegram's REST adapter now adds Bot API 9.4 `primary`, `success`, and `danger`
+styles based on button action semantics for reply keyboards, inline keyboards,
+and keyboard edits. Persian and English labels are supported; unclassified
+navigation/informational buttons stay unstyled. Styling is applied to a copy so
+platform-neutral definitions and Bale behavior are not mutated. Bale strips
+Telegram-only `style` metadata from send and edit payloads.
+
+**Verification:** 51 isolated Telegram connector tests passed with
+`python -m pytest --noconftest tests/test_telegram_connector.py -q -k 'not test_get_connector_returns_telegram_connector and not test_registry_gates_on_the_telegram_flag and not test_start_update_produces_send_message'`.
+Those three integration tests were excluded because `pymysql`/Django are
+unavailable; broader Django-marked tests, `manage.py check`, and migration
+drift checks cannot run in this environment. Ruff checks passed for changed
+modules. Bale and connector-test formatting checks passed; the Telegram
+adapter and `test_telegram_files.py` formatting checks report pre-existing
+formatting differences outside this change, which were left untouched.
+`py_compile` and `git diff --check` passed.

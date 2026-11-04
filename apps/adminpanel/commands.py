@@ -16,7 +16,7 @@ from config.feature_flags import FEATURE_FLAGS
 from . import rbac, restrictions
 from .guards import deny as _deny
 from .guards import require as _require
-from .keyboards import admin_keyboard, admin_menu_text, approval_buttons
+from .keyboards import admin_keyboard, admin_menu_text, approval_buttons, legacy_menu_permissions
 from .models import CriticalAction
 from .services import AdminError, AdminService
 
@@ -97,8 +97,14 @@ def handle_admin(handler: CommandHandler, chat_id: str, user_id: str, _cmd: str)
         except Exception:  # pragma: no cover - network errors must not swallow the command
             logger.exception("Could not send the inline admin panel; using the legacy menu")
     record = AdminService.get(user_id, platform=handler.platform_name)
-    # The main admin always sees the full menu (``None`` = no restriction).
-    permissions = None if record is None or record.is_main else list(record.permissions or [])
+    if is_main_admin(user_id, handler.platform_name):
+        permissions = None
+    elif record is not None:
+        from .permissions import effective_admin_permissions
+
+        permissions = legacy_menu_permissions(effective_admin_permissions(record))
+    else:
+        permissions = []
     handler.send_message(chat_id, admin_menu_text(permissions))
     try:
         from apps.platforms.registry import get_connector
@@ -129,6 +135,11 @@ def handle_admin_menu_text(handler: CommandHandler, chat_id: str, user_id: str, 
         return False
     key = keys[0]
     if not _require(handler, chat_id, user_id, key):
+        return True
+    if key == "payments":
+        from apps.payments.commands import handle_admin_payments
+
+        handle_admin_payments(handler, chat_id, user_id)
         return True
     section = ADMIN_SECTIONS.get(key)
     if section is None:

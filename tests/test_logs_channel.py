@@ -45,6 +45,7 @@ from apps.subscriptions.services import SubscriptionService
 from apps.users.services import upsert_from_update
 from apps.wallet.services import WalletService
 from config.feature_flags import FEATURE_FLAGS
+from tests.payment_fixtures import receipt_image
 from tests.test_webapp_app import OWNER, PLATFORM, TOKEN, make_init_data
 
 pytestmark = pytest.mark.django_db
@@ -407,7 +408,13 @@ class TestEventDispatch:
 def receipt_topup() -> TopUp:
     """Create a card top-up and attach its receipt (status ``RECEIPT``)."""
     topup = TopUpService.create(user_id="4242", amount=50_000, platform=PLATFORM, method="card")
-    TopUpService.attach_receipt(topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"\xff")
+    TopUpService.attach_receipt(
+        topup_id=topup.pk,
+        user_id="4242",
+        filename="receipt.png",
+        data=receipt_image(),
+        mime_type="image/png",
+    )
     topup.refresh_from_db()
     return topup
 
@@ -521,8 +528,9 @@ class TestDecisionRBAC:
         self, env, log_channel, outbox, card
     ):
         AdminService.add_sub_admin(
-            user_id="31338", added_by=OWNER, permissions="stats", platform=PLATFORM
+            user_id="31338", added_by=OWNER, permissions="", platform=PLATFORM
         )
+        AdminService.set_permissions(user_id="31338", permissions=["users.view"], platform=PLATFORM)
         topup = receipt_topup()
         press(topup_id=topup.pk, user_id="31338", approve=True)
         topup.refresh_from_db()

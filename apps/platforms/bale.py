@@ -1,4 +1,5 @@
 import os
+from copy import deepcopy
 
 import requests
 
@@ -47,6 +48,21 @@ def build_inline_markup(
         if built:
             serialised.append(built)
     return {"inline_keyboard": serialised}
+
+
+def _bale_compatible_markup(markup: dict) -> dict:
+    """Remove Telegram-only button styles without mutating shared markup."""
+    compatible = deepcopy(markup)
+    for key in ("inline_keyboard", "keyboard"):
+        rows = compatible.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, list):
+                for button in row:
+                    if isinstance(button, dict):
+                        button.pop("style", None)
+    return compatible
 
 
 class BaleConnector(PlatformConnector):
@@ -150,7 +166,11 @@ class BaleConnector(PlatformConnector):
         """
         response = requests.post(
             f"{self.bot_api_url}/sendMessage",
-            json={"chat_id": chat_id, "text": text, "reply_markup": markup},
+            json={
+                "chat_id": chat_id,
+                "text": text,
+                "reply_markup": _bale_compatible_markup(markup),
+            },
             timeout=self.timeout_seconds,
         )
         response.raise_for_status()
@@ -265,7 +285,7 @@ class BaleConnector(PlatformConnector):
         """
         body: dict = {"chat_id": chat_id, "message_id": message_id, "text": text}
         if markup is not None:
-            body["reply_markup"] = markup
+            body["reply_markup"] = _bale_compatible_markup(markup)
         response = requests.post(
             f"{self.bot_api_url}/editMessageText",
             json=body,
@@ -289,7 +309,11 @@ class BaleConnector(PlatformConnector):
         """
         response = requests.post(
             f"{self.bot_api_url}/editMessageReplyMarkup",
-            json={"chat_id": chat_id, "message_id": message_id, "reply_markup": markup},
+            json={
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "reply_markup": _bale_compatible_markup(markup),
+            },
             timeout=self.timeout_seconds,
         )
         response.raise_for_status()

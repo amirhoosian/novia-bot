@@ -43,7 +43,6 @@ PERMISSION_CATALOG: dict[str, tuple[str, str]] = {
     Permission.PAYMENTS_VIEW: ("🧾 مشاهده پرداخت‌ها", "مشاهده پرداخت‌ها و شارژها"),
     Permission.PAYMENTS_MANAGE: ("✅ مدیریت پرداخت‌ها", "تایید یا رد پرداخت‌ها"),
     Permission.PRODUCTS_VIEW: ("📦 مشاهده محصولات", "مشاهده پلن‌ها و محصولات"),
-    Permission.STATISTICS_VIEW: ("📊 مشاهده آمار", "مشاهده آمار عملیاتی"),
 }
 
 OWNER_ONLY: frozenset[str] = frozenset(
@@ -55,13 +54,16 @@ OWNER_ONLY: frozenset[str] = frozenset(
         Permission.CHANNEL_MANAGE,
         Permission.ACTIVITY_VIEW,
         Permission.TOOLS_HISTORY,
+        Permission.STATISTICS_VIEW,
         Permission.PRODUCTS_MANAGE,
         Permission.SALES_MANAGE,
         Permission.BROADCAST_SEND,
     }
 )
 ADMIN_ONLY: frozenset[str] = frozenset(PERMISSION_CATALOG)
-OWNER_ONLY_LEGACY: frozenset[str] = frozenset({"admins", "settings", "broadcast", "discount"})
+OWNER_ONLY_LEGACY: frozenset[str] = frozenset(
+    {"admins", "settings", "broadcast", "discount", "stats"}
+)
 
 LEGACY_PERMISSION_MAP: dict[str, tuple[str, ...]] = {
     "stats": ("statistics.view",),
@@ -74,6 +76,7 @@ LEGACY_PERMISSION_MAP: dict[str, tuple[str, ...]] = {
     "broadcast": ("broadcast.send",),
     "settings": ("settings.manage",),
     "tickets": ("users.view",),
+    "payments": ("payments.view", "payments.manage"),
 }
 
 ADMIN_PERMISSIONS = PERMISSION_CATALOG

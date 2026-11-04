@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import unicodedata
+from copy import deepcopy
 
 import requests
 
@@ -18,6 +21,89 @@ from .base import PlatformConnector, PlatformConnectorError, PlatformFile
 from .html_safe import find_unsafe_tags, sanitize_html
 
 logger = logging.getLogger(__name__)
+
+_DANGER_WORDS = (
+    "reject",
+    "cancel",
+    "delete",
+    "purge",
+    "clear",
+    "remove",
+    "close",
+    "رد",
+    "لغو",
+    "انصراف",
+    "حذف",
+    "پاک کردن",
+    "پاکسازی",
+    "بستن",
+    "خروج",
+    "نه",
+)
+_SUCCESS_WORDS = (
+    "approve",
+    "accept",
+    "confirm",
+    "activate",
+    "submit",
+    "save",
+    "تایید",
+    "قبول",
+    "فعال",
+    "ثبت",
+    "ارسال",
+    "ذخیره",
+    "بله",
+)
+
+
+def _button_style(button: dict) -> str:
+    """Return a Telegram Bot API button style for clear semantic actions."""
+    text = unicodedata.normalize("NFKC", str(button.get("text", ""))).casefold()
+    text = text.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+    callback = str(button.get("callback_data", "")).casefold()
+    tokens = set(re.split(r"[^a-z0-9]+", callback))
+
+    if any(word in text for word in _DANGER_WORDS) or tokens.intersection(
+        {"reject", "no", "cancel", "delete", "purge", "clear", "remove", "close"}
+    ):
+        return "danger"
+    if any(word in text for word in _SUCCESS_WORDS) or tokens.intersection(
+        {"approve", "accept", "confirm", "ok", "yes", "activate", "submit", "save"}
+    ):
+        return "success"
+    if (
+        "منوی اصلی" in text
+        or "پنل مدیریت" in text
+        or tokens.intersection({"home", "buy", "pay", "start"})
+        or any(word in text for word in ("main menu", "admin panel", "purchase", "payment"))
+        or any(word in text for word in ("خرید", "پرداخت", "ادامه", "شروع"))
+    ):
+        return "primary"
+    return ""
+
+
+def _style_keyboard_markup(markup: dict) -> dict:
+    """Copy keyboard markup and add semantic styles for Telegram only."""
+    styled = deepcopy(markup)
+    for key in ("inline_keyboard", "keyboard"):
+        rows = styled.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row_index, row in enumerate(rows):
+            if not isinstance(row, list):
+                continue
+            styled_row = []
+            for button in row:
+                if isinstance(button, str):
+                    button = {"text": button}
+                if isinstance(button, dict):
+                    style = _button_style(button)
+                    if style and "style" not in button:
+                        button["style"] = style
+                styled_row.append(button)
+            rows[row_index] = styled_row
+    return styled
 
 
 def escape_html(text: str) -> str:
@@ -403,7 +489,7 @@ class TelegramConnector(PlatformConnector):
         """
         return self._post(
             "sendMessage",
-            {"chat_id": chat_id, "text": text, "reply_markup": markup},
+            {"chat_id": chat_id, "text": text, "reply_markup": _style_keyboard_markup(markup)},
         )
 
     def send_message_with_markup(self, chat_id: str, text: str, markup: dict) -> dict:
@@ -457,7 +543,7 @@ class TelegramConnector(PlatformConnector):
             The API ``result`` payload.
         """
         markup: dict = {
-            "keyboard": [[str(label) for label in row] for row in keyboard],
+            "keyboard": [[{"text": str(label)} for label in row] for row in keyboard],
             "resize_keyboard": True,
             "one_time_keyboard": False,
             "is_persistent": True,
@@ -533,7 +619,7 @@ class TelegramConnector(PlatformConnector):
         """
         body: dict = {"chat_id": chat_id, "message_id": message_id, "text": text}
         if markup is not None:
-            body["reply_markup"] = markup
+            body["reply_markup"] = _style_keyboard_markup(markup)
         return self._post("editMessageText", body)
 
     def edit_message_reply_markup(self, chat_id: str, message_id: int, markup: dict) -> dict:
@@ -549,7 +635,11 @@ class TelegramConnector(PlatformConnector):
         """
         return self._post(
             "editMessageReplyMarkup",
-            {"chat_id": chat_id, "message_id": message_id, "reply_markup": markup},
+            {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "reply_markup": _style_keyboard_markup(markup),
+            },
         )
 
     def delete_message(self, chat_id: str, message_id: int) -> dict:

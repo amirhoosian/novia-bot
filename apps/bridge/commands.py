@@ -543,9 +543,14 @@ class CommandHandler(ABC):
         Returns:
             English text; the platform subclass overrides it with Persian.
         """
-        from apps.payments.models import CardInfo
+        from apps.payments.topup import TopUpError, TopUpService
 
-        card = CardInfo.active()
+        card_error = ""
+        try:
+            card = TopUpService.card_details()
+        except TopUpError as exc:
+            card = None
+            card_error = str(exc)
         lines = [
             "⬆️ Wallet top-up",
             "━━━━━━━━━━━━━━━━━",
@@ -558,12 +563,17 @@ class CommandHandler(ABC):
         if card:
             lines += [
                 "Card payment:",
-                f"Card: {card.card_number}",
-                f"Name: {card.card_holder}",
-                f"Bank: {card.bank_name or '—'}",
+                f"Card: {card['number']}",
+                f"Name: {card['holder']}",
+                f"Bank: {card['bank'] or '—'}",
             ]
         else:
-            lines.append("Card payment is not configured yet.")
+            lines.extend(
+                [
+                    card_error,
+                    "Card-to-card payment is unavailable until valid card details are configured.",
+                ]
+            )
         return "\n".join(lines)
 
     def handle_topup(self, chat_id: str, user_id: str, command: str = "") -> None:
@@ -582,6 +592,7 @@ class CommandHandler(ABC):
         amount = int(args[1]) if len(args) > 1 and str(args[1]).isdigit() else 0
         if amount:
             try:
+                card = TopUpService.card_details()
                 topup = TopUpService.create(
                     user_id=user_id,
                     amount=amount,
@@ -590,14 +601,19 @@ class CommandHandler(ABC):
                     username=str(user_id),
                 )
             except TopUpError as exc:
-                self.send_message(chat_id, f"❌ {exc}")
+                self.send_message(chat_id, f"❌ {exc}"                )
                 return
-            PendingTopUp.set(self.platform_name, user_id, topup.pk)
             self.send_message(
                 chat_id,
-                f"🧾 درخواست شارژ {topup.amount:,} ریال ثبت شد.\n"
-                "حالا تصویر رسید واریز را بفرستید تا برای مدیر ارسال شود.",
+                "💳 پرداخت کارت به کارت\n"
+                "━━━━━━━━━━━━━━━━━\n"
+                f"مبلغ دقیق: {topup.amount:,} ریال\n"
+                f"شماره کارت مقصد: {card['number']}\n"
+                f"به نام: {card['holder']}\n"
+                f"بانک: {card['bank'] or '—'}\n\n"
+                "ابتدا همین مبلغ را واریز کنید، سپس تصویر رسید JPG/PNG را ارسال کنید.",
             )
+            PendingTopUp.set(self.platform_name, user_id, topup.pk)
             return
 
         self.send_screen(chat_id, self.get_topup_message(), kb.WALLET)
@@ -740,9 +756,14 @@ class BaleCommandHandler(CommandHandler):
 
     def get_topup_message(self) -> str:
         """Persian top-up instructions (online gateway first, card second)."""
-        from apps.payments.models import CardInfo
+        from apps.payments.topup import TopUpError, TopUpService
 
-        card = CardInfo.active()
+        card_error = ""
+        try:
+            card = TopUpService.card_details()
+        except TopUpError as exc:
+            card = None
+            card_error = str(exc)
         lines = ["⬆️ شارژ کیف پول", "━━━━━━━━━━━━━━━━━", ""]
         lines += [
             "🌐 پرداخت آنلاین (زرین‌پال یا آیدی‌پی):",
@@ -755,14 +776,17 @@ class BaleCommandHandler(CommandHandler):
         if card:
             lines += [
                 "💳 کارت به کارت:",
-                f"شماره کارت: {card.card_number}",
-                f"به نام: {card.card_holder}",
-                f"بانک: {card.bank_name or '—'}",
+                f"شماره کارت: {card['number']}",
+                f"به نام: {card['holder']}",
+                f"بانک: {card['bank'] or '—'}",
                 "",
                 "رسید واریز را بعد از /topup بفرستید تا مدیر تایید کند.",
             ]
         else:
-            lines.append("💳 در حال حاضر کارت به کارت فعال نیست.")
+            lines += [
+                f"💳 {card_error}",
+                "پرداخت کارت به کارت تا ثبت اطلاعات معتبر غیرفعال است.",
+            ]
         return "\n".join(lines)
 
     def get_link_message(self, user_id: str) -> str:

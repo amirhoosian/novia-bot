@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from apps.core.permissions import ALL_PERMISSIONS
+
+from .permissions import OWNER_ONLY_LEGACY, expand_legacy
 
 #: Persian label per permission, in menu order.
 MENU_LABELS: dict[str, str] = {
     "stats": "📊 آمار",
     "users": "👥 کاربران",
     "wallet": "👛 کیف پول",
+    "payments": "💳 پرداخت‌ها",
     "subscription": "⭐ اشتراک",
     "discount": "🎁 تخفیف",
     "plans": "📦 پلن",
@@ -23,6 +28,7 @@ MENU_ORDER: tuple[str, ...] = (
     "stats",
     "users",
     "wallet",
+    "payments",
     "subscription",
     "discount",
     "plans",
@@ -31,6 +37,26 @@ MENU_ORDER: tuple[str, ...] = (
     "settings",
     "tickets",
 )
+
+
+def legacy_menu_permissions(permissions: Iterable[str] | None) -> list[str] | None:
+    """Map effective granular permissions to the legacy menu sections.
+
+    Args:
+        permissions: Effective granular permission keys; ``None`` means owner.
+
+    Returns:
+        Legacy menu keys available to the caller, or ``None`` for the owner.
+    """
+    if permissions is None:
+        return None
+    granted = {str(permission).strip() for permission in permissions}
+    return [
+        key
+        for key in MENU_ORDER
+        if key not in OWNER_ONLY_LEGACY
+        and (key in granted or bool(granted.intersection(expand_legacy(key))))
+    ]
 
 
 def admin_keyboard(permissions: list[str] | None = None) -> list[list[str]]:
@@ -42,7 +68,12 @@ def admin_keyboard(permissions: list[str] | None = None) -> list[list[str]]:
     Returns:
         Rows of Persian button labels (empty list when no permission is granted).
     """
-    allowed = MENU_ORDER if permissions is None else [k for k in MENU_ORDER if k in permissions]
+    allowed_permissions = legacy_menu_permissions(permissions)
+    allowed = (
+        MENU_ORDER
+        if allowed_permissions is None
+        else [key for key in MENU_ORDER if key in allowed_permissions]
+    )
     return [[MENU_LABELS[key] for key in allowed[i : i + 2]] for i in range(0, len(allowed), 2)]
 
 
@@ -61,12 +92,13 @@ def permission_keys_from_labels(labels: list[str]) -> list[str]:
 
 def admin_menu_text(permissions: list[str] | None = None) -> str:
     """Build the Persian text shown above the admin keyboard."""
-    if permissions is None:
+    allowed = legacy_menu_permissions(permissions)
+    if allowed is None:
         return "🛡 پنل مدیریت\n\nیکی از بخش‌های زیر را انتخاب کنید:"
-    if not permissions:
+    if not allowed:
         return "⛔️ هیچ دسترسی فعالی برای شما ثبت نشده است."
     rows = ["🛡 پنل مدیریت", ""]
-    for key in permissions:
+    for key in allowed:
         if key in MENU_LABELS:
             rows.append(f"• {MENU_LABELS[key]}")
     rows += ["", "یکی از گزینه‌های زیر را انتخاب کنید:"]
@@ -94,5 +126,6 @@ __all__ = [
     "admin_keyboard",
     "admin_menu_text",
     "approval_buttons",
+    "legacy_menu_permissions",
     "permission_keys_from_labels",
 ]

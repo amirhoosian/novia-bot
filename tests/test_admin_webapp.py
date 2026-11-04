@@ -326,7 +326,7 @@ def test_permission_matrix_matches_the_granted_keys(client, env, target_user) ->
     )
     assert get(client, USERS, "600").status_code == 200
     assert get(client, USER_DETAIL, "600").status_code == 200
-    assert get(client, STATS, "600").status_code == 200
+    assert get(client, STATS, "600").status_code == 403
     assert get(client, PERMISSIONS, "600").status_code == 200
     assert (
         post(client, WALLET, {"user_id": TARGET, "amount": 1, "reason": "x"}, "600").status_code
@@ -477,37 +477,41 @@ def test_owner_can_add_admin(client, env, mock_connector) -> None:
 
 def test_owner_can_add_admin_without_permissions(client, env, mock_connector) -> None:
     """An admin added without overrides receives the operational defaults."""
+    from apps.adminpanel.permissions import ADMIN_ONLY
+
     response = post(client, ADMINS, {"user_id": "8888", "reason": "no perms"}, OWNER)
     assert response.status_code == 200
     granted = set(response.json()["admin"]["permissions"])
-    assert {"payments.view", "payments.manage", "users.view", "statistics.view"} <= granted
+    assert granted == ADMIN_ONLY
+    assert {"payments.view", "payments.manage", "users.view"} <= granted
+    assert "statistics.view" not in granted
     assert not {"admins.manage", "settings.manage", "activity.view", "tools.history"} & granted
 
 
 def test_owner_can_retrieve_admin_detail(client, env, mock_connector) -> None:
     """Owner can retrieve a specific admin's details."""
     # First add an admin
-    post(client, ADMINS, {"user_id": "7777", "permissions": ["stats"]}, OWNER)
+    post(client, ADMINS, {"user_id": "7777"}, OWNER)
     # Then retrieve
     response = get(client, f"{ADMINS}7777/", OWNER)
     assert response.status_code == 200
     data = response.json()
     assert data["ok"] is True
     assert data["admin"]["user_id"] == "7777"
-    assert "statistics.view" in data["admin"]["permissions"]
+    assert "statistics.view" not in data["admin"]["permissions"]
 
 
 def test_owner_can_update_admin_permissions(client, env, mock_connector) -> None:
     """Owner can update an admin's permissions."""
-    post(client, ADMINS, {"user_id": "6666", "permissions": ["stats"]}, OWNER)
+    post(client, ADMINS, {"user_id": "6666"}, OWNER)
     response = post(
         client,
         f"{ADMINS}6666/",
-        {"action": "permissions", "permissions": ["stats", "wallet.adjust"], "reason": "promote"},
+        {"action": "permissions", "permissions": ["wallet.adjust"], "reason": "restrict"},
         OWNER,
     )
     assert response.status_code == 200
-    expected = {"statistics.view", "wallet.adjust"}
+    expected = {"wallet.adjust"}
     assert set(response.json()["permissions"]) == expected
     # Verify it's updated in the list
     detail = get(client, f"{ADMINS}6666/", OWNER)
@@ -517,7 +521,7 @@ def test_owner_can_update_admin_permissions(client, env, mock_connector) -> None
 def test_owner_can_remove_admin(client, env, mock_connector) -> None:
     """Owner can remove a sub-admin."""
     # Mock connector prevents real Telegram requests during admin creation and removal
-    post(client, ADMINS, {"user_id": "5555", "permissions": ["stats"]}, OWNER)
+    post(client, ADMINS, {"user_id": "5555"}, OWNER)
     response = post(client, f"{ADMINS}5555/", {"action": "remove", "reason": "cleanup"}, OWNER)
     assert response.status_code == 200
     # Verify it's gone from the list
@@ -601,7 +605,7 @@ def test_admin_creation_does_not_make_real_requests(client, env) -> None:
             response = post(
                 client,
                 ADMINS,
-                {"user_id": "9991", "permissions": ["stats"], "reason": "test safety"},
+                {"user_id": "9991", "reason": "test safety"},
                 OWNER,
             )
 

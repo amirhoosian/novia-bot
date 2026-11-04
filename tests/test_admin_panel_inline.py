@@ -39,6 +39,7 @@ from apps.subscriptions.models import Plan, Subscription
 from apps.users.services import upsert_from_update
 from apps.wallet.services import WalletService
 from config.feature_flags import FEATURE_FLAGS
+from tests.payment_fixtures import receipt_image
 from tests.test_webapp_app import OWNER, PLATFORM, TOKEN
 
 pytestmark = pytest.mark.django_db
@@ -319,9 +320,7 @@ def test_a_non_owner_command_is_denied_by_the_legacy_guard(env, outbox):
 
 def test_a_sub_admin_always_gets_the_legacy_menu(env, outbox):
     """Only the owner gets the glass panel; a sub-admin keeps the old menu."""
-    AdminService.add_sub_admin(
-        user_id="31337", added_by=OWNER, permissions="stats", platform=PLATFORM
-    )
+    AdminService.add_sub_admin(user_id="31337", added_by=OWNER, permissions="", platform=PLATFORM)
     post_webhook(text_message("/admin", user_id=31337))
 
     assert outbox.inline == []
@@ -365,7 +364,13 @@ def test_a_section_behind_a_disabled_flag_is_an_alert(env, outbox):
 def test_the_stats_screen_reports_the_paid_revenue(env, outbox, card):
     """A settled top-up shows up in the 30-day financial report."""
     topup = TopUpService.create(user_id="4242", amount=77_000, platform=PLATFORM, method="card")
-    TopUpService.attach_receipt(topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"\xff")
+    TopUpService.attach_receipt(
+        topup_id=topup.pk,
+        user_id="4242",
+        filename="receipt.png",
+        data=receipt_image(),
+        mime_type="image/png",
+    )
     TopUpService.approve(topup_id=topup.pk, reviewer=OWNER)
 
     press("adm:stats")
@@ -654,9 +659,7 @@ def test_admin_permission_toggle_callback_answers_with_success_message(env, outb
     should be answered with the success message.
     """
     # First add an admin
-    AdminService.add_sub_admin(
-        user_id="2001", added_by=OWNER, permissions="stats", platform=PLATFORM
-    )
+    AdminService.add_sub_admin(user_id="2001", added_by=OWNER, permissions="", platform=PLATFORM)
 
     # Press the "toggle permission" button
     update = callback_update(

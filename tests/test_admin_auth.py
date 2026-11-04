@@ -88,7 +88,7 @@ def test_legacy_permissions_expand_to_granular(sub_admin) -> None:
     identity = _identity(sub_admin)
     assert identity.can("users.view")
     assert identity.can("users.manage")
-    assert identity.can("statistics.view")
+    assert not identity.can("statistics.view")
     # Not granted.
     assert not identity.can("wallet.adjust")
     assert not identity.can("broadcast.send")
@@ -187,11 +187,11 @@ def test_admin_management_writes_through_the_shared_service(owner) -> None:
     assert _identity("910").is_admin is False
 
     # A removed admin is re-activated, never stuck behind the tombstone.
-    AdminAuth.grant_admin(actor=_identity(owner), user_id="910", permissions=["statistics.view"])
+    AdminAuth.grant_admin(actor=_identity(owner), user_id="910", permissions=[])
     row.refresh_from_db()
     assert row.is_active is True
-    assert row.permissions == ["statistics.view"]
-    assert _identity("910").can("statistics.view") is True
+    assert row.permissions == ["users.view"]
+    assert _identity("910").can("statistics.view") is False
 
 
 def test_granting_an_active_admin_is_refused_on_every_surface(owner, sub_admin) -> None:

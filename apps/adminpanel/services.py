@@ -70,6 +70,17 @@ def normalize_permissions(raw: Any) -> list[str]:
     return sorted({p for p in items if p in known and p not in forbidden})
 
 
+def _has_permission_selection(raw: Any) -> bool:
+    """Whether an admin-add request contains a non-empty permission choice."""
+    if raw is None:
+        return False
+    if isinstance(raw, str):
+        return raw.strip() not in {"", "-"}
+    if isinstance(raw, (list, tuple, set)):
+        return bool(raw)
+    return True
+
+
 class AdminService:
     """Stateless service for admin records and the permission hierarchy."""
 
@@ -182,6 +193,9 @@ class AdminService:
         if existing is not None:
             if existing.is_active:
                 raise AdminError("این کاربر از قبل مدیر است.")
+        if _has_permission_selection(permissions) and not normalized:
+            raise AdminError("دسترسی‌های ارسالی معتبر نیستند.")
+        if existing is not None:
             # Removal is a soft delete: the tombstone must not block a later
             # re-add, otherwise a removed admin could never come back.
             existing.role = AdminRole.SUB

@@ -78,12 +78,12 @@ class TestAdminHierarchy:
             AdminService.add_sub_admin(user_id=MAIN, added_by=MAIN)
 
     def test_add_sub_admin_twice(self) -> None:
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         with pytest.raises(AdminError):
-            AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+            AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
 
     def test_remove_sub_admin(self) -> None:
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         assert AdminService.remove_admin(user_id=SUB) is True
         assert not AdminService.is_admin(SUB)
 
@@ -93,7 +93,7 @@ class TestAdminHierarchy:
             AdminService.remove_admin(user_id=MAIN)
 
     def test_set_permissions(self) -> None:
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         new = AdminService.set_permissions(user_id=SUB, permissions="wallet users")
         assert new == ["users", "wallet"]
 
@@ -103,7 +103,7 @@ class TestAdminHierarchy:
             AdminService.set_permissions(user_id=MAIN, permissions="stats")
 
     def test_normalize_permissions_filters_unknown(self) -> None:
-        assert normalize_permissions("stats,bogus, wallet") == ["stats", "wallet"]
+        assert normalize_permissions("stats,bogus, wallet") == ["wallet"]
         assert normalize_permissions(["wallet", "wallet"]) == ["wallet"]
         assert normalize_permissions(None) == []
 
@@ -115,14 +115,14 @@ class TestAdminHierarchy:
 
     def test_normalize_permissions_keeps_granular_keys(self) -> None:
         """The granular vocabulary the system checks is not dropped."""
-        assert normalize_permissions(["users.view", "stats"]) == ["stats", "users.view"]
+        assert normalize_permissions(["users.view", "stats"]) == ["users.view"]
         assert normalize_permissions("users.view,wallet.adjust") == [
             "users.view",
             "wallet.adjust",
         ]
         # Owner-only keys are never stored on a sub-admin row.
         assert normalize_permissions(["admins.manage", "users.view"]) == ["users.view"]
-        assert normalize_permissions("stats,bogus, wallet") == ["stats", "wallet"]
+        assert normalize_permissions("stats,bogus, wallet") == ["wallet"]
 
     def test_granting_a_granular_permission_reaches_the_identity(self) -> None:
         """A key the rest of the system checks survives the whole path."""
@@ -136,7 +136,7 @@ class TestAdminHierarchy:
 
     def test_a_removed_admin_can_be_added_back(self) -> None:
         """Removal is a soft delete and must not block a later re-add."""
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         assert AdminService.remove_admin(user_id=SUB) is True
         assert not AdminService.is_admin(SUB)
 
@@ -152,7 +152,7 @@ class TestAdminHierarchy:
 
         new = AdminService.set_permissions(user_id=SUB, permissions=["stats", "users.view"])
 
-        assert new == ["stats", "users.view"]
+        assert new == ["users.view"]
 
 
 class TestApprovalFlow:
@@ -436,24 +436,24 @@ class TestAdminCommands:
         handler, sent = make_handler()
         assert handler.handle_admin_menu_text("1", MAIN, "سلام") is False
 
-    def test_sub_admin_can_access_permitted_section(self) -> None:
-        """A sub-admin with a specific permission can access that section."""
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+    def test_sub_admin_can_access_standard_user_section(self) -> None:
+        """A sub-admin with standard defaults can access the user section."""
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         handler, sent = make_handler()
-        result = handler.handle_admin_menu_text("1", SUB, "📊 آمار")
+        result = handler.handle_admin_menu_text("1", SUB, "👥 کاربران")
         assert result is True
-        assert "آمار کلی" in sent[0]
+        assert "کاربران" in sent[0]
 
     def test_menu_label_denied_for_sub_admin(self) -> None:
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         handler, sent = make_handler()
         assert handler.handle_admin_menu_text("1", SUB, "📣 پیام") is True
         assert "دسترسی" in sent[0]
 
     def test_sub_admin_menu_is_limited(self) -> None:
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
-        keyboard = admin_keyboard(["stats"])
-        assert keyboard == [["📊 آمار"]]
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
+        keyboard = admin_keyboard(["users.view"])
+        assert keyboard == [["👥 کاربران", "📩 تیکت‌ها"]]
 
     def test_main_keyboard_has_every_section(self) -> None:
         keyboard = admin_keyboard(None)
@@ -480,7 +480,7 @@ class TestAdminCommands:
         assert "نحوه استفاده" in sent[0]
 
     def test_admin_add_duplicate(self) -> None:
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         handler, sent = make_handler()
         handler.handle_command("1", MAIN, f"/admin_add {SUB} stats")
         assert "از قبل مدیر" in sent[0]
@@ -494,7 +494,7 @@ class TestAdminCommands:
 
     def test_admin_add_after_remove_reactivates_the_admin(self) -> None:
         """A removed admin comes back instead of staying blocked forever."""
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         handler, sent = make_handler()
         handler.handle_command("1", MAIN, f"/admin_remove {SUB}")
         handler.handle_command("1", MAIN, f"/admin_add {SUB} users.view")
@@ -522,7 +522,7 @@ class TestAdminCommands:
 
     def test_admin_add_by_sub_admin_is_denied(self) -> None:
         """A sub-admin can never create admins — not even by asking."""
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="admins")
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         handler, sent = make_handler()
         handler.handle_command("1", SUB, "/admin_add 555 wallet")
         assert PendingApproval.objects.filter(action=CriticalAction.ADMIN_ADD).count() == 0
@@ -530,20 +530,20 @@ class TestAdminCommands:
         assert "مدیر اصلی" in sent[-1]
 
     def test_admin_remove(self) -> None:
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         handler, sent = make_handler()
         handler.handle_command("1", MAIN, f"/admin_remove {SUB}")
         assert "حذف شد" in sent[0]
 
     def test_admin_perms(self) -> None:
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         handler, sent = make_handler()
         handler.handle_command("1", MAIN, f"/admin_perms {SUB} wallet users")
         assert "wallet" in sent[0]
         assert AdminUser.objects.get(user_id=SUB).permissions == ["users", "wallet"]
 
     def test_admin_perms_clear(self) -> None:
-        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="stats")
+        AdminService.add_sub_admin(user_id=SUB, added_by=MAIN, permissions="")
         handler, sent = make_handler()
         handler.handle_command("1", MAIN, f"/admin_perms {SUB} -")
         assert AdminUser.objects.get(user_id=SUB).permissions == []
@@ -767,7 +767,7 @@ class TestSubscriptionApprovalsAndPlatform:
         monkeypatch.setenv("BALE_ADMIN_USER_ID", "999")
         handler, sent = make_handler()  # platform_name == "bale"
 
-        handler.handle_command("1", "999", "/admin_add 555 stats")
+        handler.handle_command("1", "999", "/admin_add 555")
 
         assert AdminService.get("555", "bale") is not None
         assert all(not text.startswith("⛔️") for text in sent)

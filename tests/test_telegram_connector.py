@@ -102,15 +102,38 @@ class TestMessages:
         with patch("requests.post", rec.post):
             connector.send_message_with_keyboard("1", "منو", [["آمار", "کاربران"]])
         markup = rec.calls[0][2]["reply_markup"]
-        assert markup["keyboard"] == [["آمار", "کاربران"]]
+        assert markup["keyboard"] == [[{"text": "آمار"}, {"text": "کاربران"}]]
         assert markup["resize_keyboard"] is True
+
+    @pytest.mark.parametrize(
+        ("labels", "styles"),
+        [
+            (
+                ["🏠 منوی اصلی", "راهنما", "✅ تایید", "❌ لغو"],
+                ["primary", None, "success", "danger"],
+            ),
+            (
+                ["Main menu", "Help", "Approve", "Reject"],
+                ["primary", None, "success", "danger"],
+            ),
+        ],
+    )
+    def test_reply_keyboard_styles_are_telegram_only(self, connector, labels, styles) -> None:
+        rec = Recorder()
+        with patch("requests.post", rec.post):
+            connector.send_message_with_keyboard("1", "menu", [labels[:2], labels[2:]])
+
+        rows = rec.calls[0][2]["reply_markup"]["keyboard"]
+        assert [[button["text"] for button in row] for row in rows] == [labels[:2], labels[2:]]
+        assert [[button.get("style") for button in row] for row in rows] == [styles[:2], styles[2:]]
 
     def test_send_inline_keyboard_flat(self, connector) -> None:
         rec = Recorder()
         with patch("requests.post", rec.post):
             connector.send_inline_keyboard("1", "hi", [("تایید", "ok:1"), ("رد", "no:1")])
         buttons = rec.calls[0][2]["reply_markup"]["inline_keyboard"][0]
-        assert buttons[0] == {"text": "تایید", "callback_data": "ok:1"}
+        assert buttons[0] == {"text": "تایید", "callback_data": "ok:1", "style": "success"}
+        assert buttons[1] == {"text": "رد", "callback_data": "no:1", "style": "danger"}
 
     def test_send_inline_keyboard_rows(self, connector) -> None:
         rec = Recorder()
@@ -119,12 +142,70 @@ class TestMessages:
         rows = rec.calls[0][2]["reply_markup"]["inline_keyboard"]
         assert len(rows) == 2
 
+    def test_inline_keyboard_styles_preserve_layout_callbacks_and_urls(self, connector) -> None:
+        rec = Recorder()
+        markup = {
+            "inline_keyboard": [
+                [
+                    {"text": "Purchase", "callback_data": "plan:buy:pro"},
+                    {"text": "Help", "url": "https://example.test/help"},
+                ],
+                [{"text": "Reject", "callback_data": "payment:reject:4"}],
+                [{"text": "Main menu", "callback_data": "nav:home"}],
+            ]
+        }
+        with patch("requests.post", rec.post):
+            connector.send_message_with_markup("1", "choose", markup)
+
+        sent = rec.calls[0][2]["reply_markup"]["inline_keyboard"]
+        assert [[button["text"] for button in row] for row in sent] == [
+            ["Purchase", "Help"],
+            ["Reject"],
+            ["Main menu"],
+        ]
+        assert sent[0][0] == {
+            "text": "Purchase",
+            "callback_data": "plan:buy:pro",
+            "style": "primary",
+        }
+        assert sent[0][1] == {"text": "Help", "url": "https://example.test/help"}
+        assert sent[1][0] == {
+            "text": "Reject",
+            "callback_data": "payment:reject:4",
+            "style": "danger",
+        }
+        assert sent[2][0] == {
+            "text": "Main menu",
+            "callback_data": "nav:home",
+            "style": "primary",
+        }
+        assert "style" not in markup["inline_keyboard"][0][0]
+
     def test_send_webapp_button(self, connector) -> None:
         rec = Recorder()
         with patch("requests.post", rec.post):
             connector.send_webapp_button("1", "hi", "باز کن", "https://app.example")
         button = rec.calls[0][2]["reply_markup"]["inline_keyboard"][0][0]
         assert button["web_app"] == {"url": "https://app.example"}
+
+    def test_bale_payload_strips_telegram_button_styles(self, monkeypatch) -> None:
+        from apps.platforms.bale import BaleConnector
+
+        monkeypatch.setenv("BALE_BOT_TOKEN", "456:TEST")
+        connector = BaleConnector()
+        rec = Recorder()
+        markup = {
+            "inline_keyboard": [[{"text": "تایید", "callback_data": "ok:1", "style": "success"}]]
+        }
+        with patch("requests.post", rec.post):
+            connector._send_with_markup("1", "hi", markup)
+            connector.edit_message_text("1", 55, "edited", markup)
+            connector.edit_message_reply_markup("1", 55, markup)
+
+        for _, _, body in rec.calls:
+            button = body["reply_markup"]["inline_keyboard"][0][0]
+            assert button == {"text": "تایید", "callback_data": "ok:1"}
+        assert markup["inline_keyboard"][0][0]["style"] == "success"
 
 
 class TestEditing:
@@ -154,6 +235,14 @@ class TestEditing:
             connector.edit_message_reply_markup("1", 55, markup)
         assert rec.methods == ["editMessageReplyMarkup"]
         assert rec.calls[0][2]["reply_markup"] == markup
+
+    def test_edit_message_markup_applies_telegram_style(self, connector) -> None:
+        rec = Recorder()
+        markup = {"inline_keyboard": [[{"text": "Approve", "callback_data": "pay:approve:2"}]]}
+        with patch("requests.post", rec.post):
+            connector.edit_message_reply_markup("1", 55, markup)
+        assert rec.calls[0][2]["reply_markup"]["inline_keyboard"][0][0]["style"] == "success"
+        assert "style" not in markup["inline_keyboard"][0][0]
 
     def test_answer_callback_query(self, connector) -> None:
         rec = Recorder(result=True)
@@ -322,7 +411,8 @@ class TestReplyKeyboard:
         rec = Recorder()
         with patch("requests.post", rec.post):
             connector.send_message_with_keyboard("1", "منو", kb)
-        assert rec.calls[0][2]["reply_markup"]["keyboard"] == kb
+        rows = rec.calls[0][2]["reply_markup"]["keyboard"]
+        assert [[button["text"] for button in row] for row in rows] == kb
 
     def test_resize_and_one_time_flags(self, connector) -> None:
         markup = self._markup(connector)

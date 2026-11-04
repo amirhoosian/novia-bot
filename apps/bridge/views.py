@@ -329,6 +329,7 @@ class BasePlatformWebhookAPIView(APIView):
         pending_topup = PendingTopUp.get(self.source_platform, user_id)
         if pending_topup is not None:
             try:
+                from apps.payments.topup import MAX_RECEIPT_BYTES
                 from apps.platforms.registry import get_connector
 
                 file_ref = str(document.get("file_id") or document.get("id") or "").strip()
@@ -337,14 +338,28 @@ class BasePlatformWebhookAPIView(APIView):
                         chat_id, "❌ شناسه فایل رسید دریافت نشد؛ دوباره ارسال کنید."
                     )
                     return True
-                platform_file = get_connector(self.source_platform).download_file(file_ref)
+                try:
+                    declared_size = int(document.get("file_size") or 0)
+                except (TypeError, ValueError):
+                    declared_size = 0
+                if declared_size > MAX_RECEIPT_BYTES:
+                    handler.send_message(
+                        chat_id,
+                        "❌ حجم تصویر رسید بیش از حد مجاز است.\nلطفاً تصویر کوچک‌تری بفرستید.",
+                    )
+                    return True
+                connector = get_connector(self.source_platform)
+                if self.source_platform == "telegram":
+                    platform_file = connector.download_file(file_ref, max_bytes=MAX_RECEIPT_BYTES)
+                else:
+                    platform_file = connector.download_file(file_ref)
                 TopUpService.attach_receipt(
                     topup_id=pending_topup,
                     user_id=user_id,
                     filename=platform_file.filename or "receipt.jpg",
                     data=platform_file.content,
                     platform=self.source_platform,
-                    mime_type=platform_file.mime_type,
+                    mime_type=str(document.get("mime_type") or ""),
                 )
                 PendingTopUp.pop(self.source_platform, user_id)
             except TopUpError as exc:
