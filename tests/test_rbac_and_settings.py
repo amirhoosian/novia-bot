@@ -236,20 +236,18 @@ class TestGlobalToggles:
         assert bot_settings.sales_open() is True
         assert all("مدیر اصلی" in text for text in sent)
 
-    def test_sub_admin_with_sales_permission_may_flip_the_window(self) -> None:
-        """``sales.manage`` is a routine permission, not an owner-only one."""
+    def test_sub_admin_cannot_flip_global_sales_even_with_owner_only_permission(self) -> None:
         from apps.core import bot_settings
 
         add_sub("sales.manage")
         handler, sent = make_handler()
 
         handler.handle_command("1", SUB, "/admin_sales off")
-        assert bot_settings.sales_open() is False
+        assert bot_settings.sales_open() is True
         handler.handle_command("1", SUB, "/admin_sales on")
         assert bot_settings.sales_open() is True
-        assert AdminAuditLog.objects.filter(action="sales_closed", admin_id=SUB).exists()
-        assert AdminAuditLog.objects.filter(action="sales_opened", admin_id=SUB).exists()
-        assert sent[0].startswith("⏸")
+        assert not AdminAuditLog.objects.filter(admin_id=SUB, action__in=["sales_closed", "sales_opened"]).exists()
+        assert all("مدیر اصلی" in text for text in sent)
 
     def test_sub_admin_without_sales_permission_is_refused(self) -> None:
         from apps.core import bot_settings
@@ -261,7 +259,7 @@ class TestGlobalToggles:
 
         assert bot_settings.sales_open() is True
         assert not AdminAuditLog.objects.filter(action="sales_closed").exists()
-        assert "sales.manage" in sent[-1]
+        assert "مدیر اصلی" in sent[-1]
 
     def test_sales_change_alerts_the_owner(self) -> None:
         handler, _sent = make_handler()
@@ -398,6 +396,6 @@ class TestOwnerNotifications:
         handler, sent = make_handler()
         with patch("apps.platforms.registry.get_connector") as conn:
             handler.handle_command("1", SUB, "/admin_sales off")
-        assert "sales.manage" in sent[-1]
+        assert "مدیر اصلی" in sent[-1]
         assert not AdminAuditLog.objects.filter(action="sales_closed").exists()
         conn.return_value.send_message.assert_not_called()

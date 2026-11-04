@@ -24,51 +24,19 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 
+from apps.adminpanel.permissions import (
+    ADMIN_PERMISSIONS,
+    LEGACY_PERMISSION_MAP,
+    OWNER_ONLY,
+    OWNER_ONLY_LEGACY,
+    effective_admin_permissions,
+    expand_legacy,
+)
 from apps.core.permissions import is_main_admin
 
+OWNER_ONLY_ACTIONS = OWNER_ONLY
+
 logger = logging.getLogger(__name__)
-
-#: Granular Admin permissions. ``None`` inside a tuple means "owner only".
-ADMIN_PERMISSIONS: dict[str, tuple[str, str]] = {
-    "users.view": ("👥 مشاهده کاربران", "مشاهده پروفایل و جستجوی کاربران"),
-    "users.manage": ("🛡 مدیریت کاربران", "مسدودسازی، ویژه‌سازی و تغییر وضعیت کاربران"),
-    "users.message": ("✉️ پیام به کاربر", "ارسال پیام تکی به کاربر"),
-    "wallet.view": ("💰 مشاهده مالی", "مشاهده موجودی و تراکنش‌ها"),
-    "wallet.adjust": ("💳 تغییر موجودی", "افزودن یا کسر موجودی"),
-    "payments.view": ("🧾 مشاهده پرداخت‌ها", "مشاهده پرداخت‌ها و شارژها"),
-    "payments.manage": ("✅ مدیریت پرداخت‌ها", "تایید یا رد پرداخت‌ها"),
-    "products.view": ("📦 مشاهده محصولات", "مشاهده پلن‌ها و محصولات"),
-    "products.manage": ("✏️ مدیریت محصولات", "ساخت، ویرایش و حذف پلن‌ها"),
-    "sales.manage": ("🛒 کنترل فروش", "باز/بسته کردن فروش"),
-    "broadcast.send": ("📢 پیام همگانی", "ارسال پیام به همه کاربران"),
-    "statistics.view": ("📊 مشاهده آمار", "مشاهده آمار و گزارش‌ها"),
-    "activity.view": ("📜 گزارش فعالیت", "مشاهده لاگ فعالیت مدیران"),
-}
-
-#: Permissions that only the owner may ever hold — an Admin can never be
-#: granted these, no matter what the request says.
-OWNER_ONLY_ACTIONS = frozenset(
-    {
-        "admins.manage",
-        "settings.manage",
-        "owner.manage",
-    }
-)
-
-#: Legacy flat permission keys (kept for backward compatibility with the
-#: existing ``AdminUser.permissions`` JSON list and ``rbac.py``).
-_LEGACY_MAP: dict[str, tuple[str, ...]] = {
-    "stats": ("statistics.view",),
-    "users": ("users.view", "users.manage", "users.message"),
-    "wallet": ("wallet.view", "wallet.adjust"),
-    "subscription": ("users.manage",),
-    "discount": ("products.manage",),
-    "plans": ("products.view", "products.manage"),
-    "admins": ("admins.manage",),
-    "broadcast": ("broadcast.send",),
-    "settings": ("settings.manage",),
-    "tickets": ("users.view",),
-}
 
 
 @dataclass(frozen=True)
@@ -133,26 +101,6 @@ class AuthorizationError(Exception):
     """Raised when an identity attempts an action it is not allowed to take."""
 
 
-def expand_legacy(legacy_keys) -> frozenset[str]:
-    """Expand legacy flat permission keys into granular permission keys.
-
-    Args:
-        legacy_keys: Iterable of legacy keys (``stats``, ``users`` …).
-
-    Returns:
-        The union of the granular keys each legacy key maps to. Owner-only
-        keys (``admins``, ``settings``) are never granted here — they stay
-        reserved for the owner.
-    """
-    out: set[str] = set()
-    for key in legacy_keys or []:
-        for granular in _LEGACY_MAP.get(str(key).strip(), ()):
-            if granular in OWNER_ONLY_ACTIONS:
-                continue
-            out.add(granular)
-    return frozenset(out)
-
-
 class AdminAuth:
     """Resolve identity, role and permissions for both interfaces."""
 
@@ -186,8 +134,7 @@ class AdminAuth:
             row = _admin_row(uid, platform)
             if row is not None:
                 is_admin = True
-                perms |= expand_legacy(row.permissions)
-                perms |= {str(p).strip() for p in row.permissions or [] if "." in str(p)}
+                perms |= effective_admin_permissions(row)
 
         # Check for special user designation
         is_special = False
@@ -419,9 +366,11 @@ def _normalize(permissions) -> set[str]:
         key = str(item).strip().lower()
         if not key:
             continue
-        if key in _LEGACY_MAP:
+        if key in OWNER_ONLY_LEGACY:
+            raise AuthorizationError(f"دسترسی «{key}» فقط برای مالک است.")
+        if key in LEGACY_PERMISSION_MAP:
             out |= {k for k in expand_legacy([key]) if k not in OWNER_ONLY_ACTIONS}
-            out.add(key)  # keep the legacy key for the stored JSON
+            out.add(key)
         else:
             out.add(key)
     return out

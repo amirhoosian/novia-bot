@@ -189,12 +189,14 @@ def test_admin_can_adjust_balance(admin_identity, target_user) -> None:
 def test_balance_adjustment_requires_permission(owner_identity, target_user) -> None:
     """An identity without wallet.adjust is rejected."""
     from apps.adminpanel.models import AdminRole, AdminUser
+    from apps.adminpanel.permissions import permission_overrides_for
 
     AdminUser.objects.create(
         user_id="333",
         platform=PLATFORM,
         role=AdminRole.SUB,
         permissions=["users"],  # no wallet
+        permission_overrides=permission_overrides_for(["users"]),
         is_active=True,
     )
     identity = AdminAuth.resolve(user_id="333", platform=PLATFORM)

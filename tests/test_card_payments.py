@@ -263,7 +263,7 @@ class TestUserFlow:
 
 
 class TestApproval:
-    """Only the main admin can decide."""
+    """Authorized admins can decide through the guarded payment service."""
 
     def test_approve_activates_subscription(self, outbox, plan) -> None:
         obj = card.create_request(user_id=USER, platform="telegram", plan=plan, amount=50000)

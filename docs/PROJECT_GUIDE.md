@@ -89,7 +89,8 @@ POST /api/v1/bridge/webhooks/telegram/     apps/bridge/views.py
 
 ```
 UserProfile (platform, user_id, role, username, first/last_name, is_banned, first/last_seen_at)
-AdminUser (platform, user_id, role=main|sub, permissions=[...], is_active)
+AdminUser (platform, user_id, role=main|sub, permissions=[...],
+           permission_overrides={permission: bool}|null, is_active)
 ```
 
 * **مالک (Owner)** = ``<PLATFORM>_ADMIN_USER_ID`` از محیط — تنها مالک؛
@@ -153,6 +154,12 @@ WebApp:   apps/adminpanel/admin_api.py    (/api/v1/webapp/admin/*)
 
 ### مجوزهای خرد ادمین
 
+ادمین عادی در نبود تصمیم صریح مالک، مجوزهای عملیاتی کاتالوگ را به‌صورت
+پیش‌فرض دریافت می‌کند. ``permission_overrides = null`` یعنی «تصمیمی ثبت نشده»؛
+نقشهٔ بولی، انتخاب صریح مالک را نگه می‌دارد و ``false`` را پس از راه‌اندازی
+مجدد یا ویرایش پروفایل دوباره فعال نمی‌کند. همین پیش‌فرض برای رکوردهای قدیمی
+بدون تصمیم ثبت‌شده نیز اعمال می‌شود.
+
 | کلید | معنا |
 |---|---|
 | ``users.view`` | جستجو و دیدن پروفایل |
@@ -161,21 +168,20 @@ WebApp:   apps/adminpanel/admin_api.py    (/api/v1/webapp/admin/*)
 | ``wallet.view`` | دیدن موجودی و تراکنش |
 | ``wallet.adjust`` | تغییر موجودی |
 | ``payments.view`` / ``payments.manage`` | دیدن / تایید یا رد پرداخت |
-| ``products.view`` / ``products.manage`` | دیدن / مدیریت پلن‌ها |
-| ``sales.manage`` | باز/بسته کردن فروش |
-| ``broadcast.send`` | پیام همگانی |
+| ``products.view`` | دیدن محصولات |
 | ``statistics.view`` | آمار |
-| ``activity.view`` | لاگ فعالیت مدیران |
 
 کلیدهای قدیمی ``AdminUser.permissions`` (``stats``، ``users``، ``wallet``،
 ``plans``، ``broadcast``، ``tickets``…) توسط ``expand_legacy`` به مجموعه
-کلیدهای خرد نگاشت می‌شوند، بنابراین سطرهای موجود بدون مهاجرت داده کار
-می‌کنند.
+کلیدهای خرد نگاشت می‌شوند. مهاجرت ``0003_permission_overrides`` انتخاب‌های
+ثبت‌شدهٔ مالک در لاگ را حفظ می‌کند؛ رکوردهای بدون چنین انتخابی از پیش‌فرض
+استفاده می‌کنند.
 
 ### محافظت‌های فقط-مالک
 
-مجموعه ``OWNER_ONLY_ACTIONS = {admins.manage, settings.manage,
-owner.manage}``. این‌ها:
+شامل ``admins.manage``، ``settings.manage``، ``owner.manage``، کنترل وضعیت
+سراسری ربات و کانال‌ها، ``activity.view``، ``tools.history``،
+``products.manage``، ``sales.manage`` و ``broadcast.send`` است. این‌ها:
 
 * هرگز به ادمین عادی اعطا نمی‌شوند (``AdminAuth.grant_admin`` /
   ``set_permissions`` اعتبارسنجی می‌کنند)؛
@@ -184,6 +190,8 @@ owner.manage}``. این‌ها:
 
 مسیرهای مالک: ``rbac.can(user_id, "manage_admins"|"pricing"|"global_settings"|
 "delete_user")``، ``MAIN_ONLY_ACTIONS`` در ``apps/adminpanel/rbac.py``.
+آمار پایه می‌تواند برای ادمین مجاز باشد؛ تاریخچهٔ فعالیت و ``top_tools`` فقط
+برای مالک است و ``statistics.view`` به‌تنهایی این اطلاعات را مجاز نمی‌کند.
 
 ### جریان‌های پنل ادمین تلگرام
 
@@ -192,7 +200,8 @@ owner.manage}``. این‌ها:
   و سوییچ‌های سراسری.
 * ``/apanel`` → پنل عملیاتی **هر ادمین مجاز**
   (``apps/adminpanel/admin_panel.py``، پیشوند ``apan:``): آمار، جستجو و
-  مدیریت کاربران، مالی، پیام همگانی. مدیریت ادمین عمداً اینجا وجود ندارد.
+  مدیریت کاربران و مالی بر اساس مجوزهای ثبت‌شده. پیام همگانی و مدیریت ادمین
+  فقط برای مالک است.
 * هر دو از همان ``AdminAuth``/``AdminService`` صدا زده می‌شوند.
 
 ### WebApp
@@ -201,10 +210,10 @@ owner.manage}``. این‌ها:
   (``apps/bridge/webapp_views.py:_authenticate``).
 * **مسیرهای ادمین جدید** (``apps/adminpanel/admin_api.py``):
   ``/permissions/``، ``/users/``، ``/users/<id>/``، ``/wallet/``،
-  ``/ban/``، ``/special/``، ``/stats/``.
+  ``/ban/``، ``/special/``، ``/stats/``، ``/sales/`` و مدیریت ادمین.
 * **محرمانگی فرانت‌اند:** تب‌ها از پاسخ ``/permissions/`` مشتق می‌شوند
   (``visibleAdminTabs()``). این فقط UX است؛ هر endpoint مستقل مجوز را
-  دوباره بررسی می‌کند.
+  دوباره بررسی می‌کند. ``top_tools`` از API آمار برای ادمین عادی حذف می‌شود.
 * **مسیرهای فقط-مالک موجود** (``/api/v1/admin/*`` پوشش ``billing_views``،
   ``settings_api``، ``ai_views``، ``analytics_views``، ``logs_views``)
   حفظ شده‌اند و همچنان توسط ``superadmin_required`` محافظت می‌شوند:
@@ -217,12 +226,14 @@ owner.manage}``. این‌ها:
 
 **مالک می‌تواند:** ادمین بسازد/حذف کند، مجوزها را تغییر دهد، کاربران را
 مدیریت کند، وضعیت ویژه بدهد، موجودی را تغییر دهد، فروش را باز/بسته کند،
-پلن و درگاه و کارت و کانال لاگ و کلید AI را مدیریت کند، آمار و لاگ فعالیت
-را ببیند، پیام همگانی بفرستد.
+پلن و درگاه و کارت و کانال‌ها و تنظیمات سراسری را مدیریت کند، آمار و لاگ
+فعالیت و تاریخچهٔ ابزارها را ببیند، پیام همگانی بفرستد.
 
 **ادمین نمی‌تواند:** ادمین بسازد/حذف/ارتقا دهد، مالک را تغییر دهد، مجوز
 مالک‌محور بدهد، به خودش مجوز اضافه کند، یا با صدا زدن مستقیم endpoint/ساخت
-callback_data مجوز را دور بزند.
+callback_data مجوز را دور بزند. بررسی و تایید/رد پرداخت‌های عادی در صورت
+داشتن مجوز ``payments.manage`` از مسیر اتمیک و ثبت‌شدهٔ موجود انجام می‌شود؛
+تغییر کارت یا تنظیمات پرداخت سراسری فقط برای مالک است.
 
 **کاربر ویژه ادمین نیست:** ``Identity.is_staff`` برای premium همیشه
 ``False`` است و هیچ کلید ادمینی به او داده نمی‌شود.

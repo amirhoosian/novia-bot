@@ -402,7 +402,7 @@ class TopUpService:
 
         recipients = [
             value
-            for value in authorized_admin_ids(topup.platform, "payments.manage", "wallet.adjust")
+            for value in authorized_admin_ids(topup.platform, "payments.manage")
             if value.lstrip("-").isdigit()
         ]
         if not recipients:
@@ -553,11 +553,16 @@ class TopUpService:
         Returns:
             ``(topup, message)``; ``topup`` is ``None`` when it does not exist.
         """
-        topup = TopUp.objects.filter(pk=topup_id).first()
+        from apps.adminpanel.auth import AdminAuth
+        from apps.core.permissions import default_platform
+
+        scope = str(platform or default_platform())
+        topup = TopUp.objects.filter(pk=topup_id, platform=scope).first()
         if topup is None:
             return None, "❌ این درخواست پیدا نشد."
-        if platform and topup.platform != str(platform):
-            return topup, "❌ این درخواست متعلق به این پلتفرم نیست."
+        identity = AdminAuth.resolve(user_id=str(reviewer), platform=scope)
+        if not identity.can("payments.manage"):
+            return None, "⛔️ شما دسترسی بررسی پرداخت‌ها را ندارید."
         if topup.is_paid:
             TopUpService._edit_channel(topup, approved=True, reviewer=reviewer)
             return topup, f"ℹ️ این درخواست قبلاً {topup.get_status_display()} شده است."
@@ -607,11 +612,16 @@ class TopUpService:
         Returns:
             ``(topup, message)``; ``topup`` is ``None`` when it does not exist.
         """
-        topup = TopUp.objects.filter(pk=topup_id).first()
+        from apps.adminpanel.auth import AdminAuth
+        from apps.core.permissions import default_platform
+
+        scope = str(platform or default_platform())
+        topup = TopUp.objects.filter(pk=topup_id, platform=scope).first()
         if topup is None:
             return None, "❌ این درخواست پیدا نشد."
-        if platform and topup.platform != str(platform):
-            return topup, "❌ این درخواست متعلق به این پلتفرم نیست."
+        identity = AdminAuth.resolve(user_id=str(reviewer), platform=scope)
+        if not identity.can("payments.manage"):
+            return None, "⛔️ شما دسترسی بررسی پرداخت‌ها را ندارید."
         if topup.is_decided:
             # Only a rejected row may claim "rejected" on the channel card —
             # pressing reject on an already-paid request must not rewrite it.

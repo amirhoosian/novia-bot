@@ -6,7 +6,7 @@ Three boundaries are under test here:
   a gateway redirect or an admin press arrives;
 * **trust** — the browser never decides anything: verification goes through
   the gateway's own ``verify`` call, and card receipts need an admin;
-* **permissions** — a user (or a sub-admin without ``wallet``) may not approve
+* **permissions** — a user (or a sub-admin without ``payments.manage``) may not approve
   their own top-up.
 """
 
@@ -421,6 +421,14 @@ class TestReceiptFlow:
         assert balance("4242") == 0
 
     def test_concurrent_approval_attempts_credit_once(self, env, card, notify) -> None:
+        from apps.adminpanel.models import AdminRole, AdminUser
+
+        AdminUser.objects.create(
+            user_id="31337",
+            platform="telegram",
+            role=AdminRole.SUB,
+            permissions=["payments.manage"],
+        )
         topup = self._start()
         TopUpService.attach_receipt(
             topup_id=topup.pk, user_id="4242", filename="r.jpg", data=b"image"
@@ -610,7 +618,7 @@ class TestDecisionPermissions:
         assert balance("4242") == 50_000
         assert connector.answer_callback_query.called
 
-    def test_a_sub_admin_without_wallet_cannot_approve(self, env) -> None:
+    def test_a_sub_admin_without_payment_permission_cannot_approve(self, env) -> None:
         from apps.adminpanel.services import AdminService
 
         AdminService.add_sub_admin(
@@ -622,11 +630,14 @@ class TestDecisionPermissions:
         assert topup.status == TopUpStatus.RECEIPT
         assert balance("4242") == 0
 
-    def test_a_sub_admin_with_wallet_approves(self, env) -> None:
-        from apps.adminpanel.services import AdminService
+    def test_a_sub_admin_with_payment_permission_approves(self, env) -> None:
+        from apps.adminpanel.models import AdminRole, AdminUser
 
-        AdminService.add_sub_admin(
-            user_id="31337", added_by=ADMIN, permissions="wallet", platform="telegram"
+        AdminUser.objects.create(
+            user_id="31337",
+            platform="telegram",
+            role=AdminRole.SUB,
+            permissions=["payments.manage"],
         )
         topup = self._receipt_topup()
         self._press(f"top:ok:{topup.pk}", "31337")

@@ -91,12 +91,14 @@ def clean_prompts():
 def sub_admin(env):
     """An Admin limited to the statistics and the user sections."""
     from apps.adminpanel.models import AdminRole, AdminUser
+    from apps.adminpanel.permissions import permission_overrides_for
 
     return AdminUser.objects.create(
         user_id=SUB_ADMIN,
         platform=PLATFORM,
         role=AdminRole.SUB,
         permissions=["users", "stats"],
+        permission_overrides=permission_overrides_for(["users", "stats"]),
         is_active=True,
     ).user_id
 
@@ -338,15 +340,13 @@ def test_a_reply_keyboard_label_is_navigation_not_a_query(env, outbox) -> None:
 
 def test_a_search_after_the_permission_was_revoked_is_refused(env, outbox, sub_admin) -> None:
     """The ``users.view`` check runs on the query, not only on the screen."""
-    from apps.adminpanel.models import AdminUser
+    from apps.adminpanel.services import AdminService
 
     press("apan:users", user_id=int(sub_admin))
     press("apan:users:search", user_id=int(sub_admin))
     assert admin_panel.has_prompt(PLATFORM, sub_admin)
 
-    record = AdminUser.objects.get(user_id=sub_admin, platform=PLATFORM)
-    record.permissions = ["stats"]
-    record.save(update_fields=["permissions"])
+    AdminService.set_permissions(user_id=sub_admin, permissions=["stats"], platform=PLATFORM)
 
     type_text("sara", user_id=int(sub_admin))
 
@@ -706,8 +706,9 @@ def test_ai_and_file_controls_require_users_manage_permission(env, outbox, sub_a
     press("apan:u:8894", user_id=int(sub_admin))
     # The sub_admin fixture has users permission, so this should work
     # Let's test with an admin that has no permissions
-    from apps.adminpanel.models import AdminUser
-    AdminUser.objects.filter(user_id=sub_admin).update(permissions=["stats"])
+    from apps.adminpanel.services import AdminService
+
+    AdminService.set_permissions(user_id=sub_admin, permissions=["stats"], platform=PLATFORM)
 
     press("apan:u:8894:ai", user_id=int(sub_admin))
     alerts_list = alerts(outbox)

@@ -7,9 +7,12 @@ Progress tracker for the NOVIA recovery + feature implementation session.
 ## Status
 
 - **Branch:** `main` (tracking `origin/main`)
-- **Git state:** 2 modified tracked files + 3 untracked files
-- **Session outcome:** Admin prompt store hardened with file-based locking, logging, and comprehensive regression tests
-- **Last verified:** Session 8 completion — all tests passing, Django checks clean
+- **Git state:** Existing user changes preserved; the current admin-permission
+  repair is uncommitted and includes unrelated pre-existing untracked files.
+- **Session outcome:** Admin permission defaults, owner overrides, payment
+  review authorization, and owner-only boundaries repaired and verified.
+- **Last verified:** Session 13 — 571 relevant tests passed; Django checks and
+  migration drift checks passed with the existing Bale-disabled warning.
 
 ## Session 8 Prompt Store Hardening
 
@@ -199,3 +202,36 @@ Oversize messages include Persian and English maximum-size wording.
 and broader file tests passed during this session. The full suite retains the
 pre-existing root-only cache-permission failure documented above. No migration,
 deployment, restart, production change, commit, or push was performed.
+
+## Session 13 — Admin permission audit and repair (2026-11-04)
+
+**Permission model:** Centralized the ordinary permission catalog and
+owner-only actions. New and existing admins without an owner decision receive
+the operational defaults. Nullable `AdminUser.permission_overrides` records
+explicit true/false owner choices; migration `0003_permission_overrides`
+backfills historical decisions from admin audit rows and leaves unspecified
+records on defaults. Owner identity remains tied to the configured platform
+owner id.
+
+**Boundary repairs:** Admin management, global settings/status, channel and
+platform controls, global sales, broadcast, audit activity, and tool history
+are owner-only at server-side entry points. Basic permitted stats remain
+available to ordinary admins, but `top_tools` is omitted. Owner-only commands
+deny incomplete/manual invocations before returning usage or global state.
+Payment review uses `payments.manage` at command and service layers, retains
+atomic state/credit handling, and scopes decisions to the active platform.
+
+**Verification:** Five focused permission modules passed (28 tests), including
+defaults, override persistence/reactivation, historical migration backfill,
+crafted API/callback/command denial, payment approval/rejection/duplicate
+protection, and cross-platform isolation. The broader related admin, payment,
+logging, frontend, and support suites passed (571 tests; 22 existing
+multiprocessing deprecation warnings). Django checks passed with the existing
+`nodia.W001.platforms-disabled` warning; `makemigrations --check --dry-run`
+reported no drift. Focused Ruff, Black, isort, and permission-module mypy
+checks passed. Full changed-file Ruff/format checks still report pre-existing
+lint/format findings in legacy sections of `domain.py`, `test_admin_apanel.py`,
+and `test_admin_webapp.py`; those unrelated sections were not reformatted.
+No production migration, deployment, restart, real notification/payment,
+commit, or push was performed. Unrelated untracked `apps/ai/usage.py.backup`
+and `temp_fix_domain2.py` were preserved.

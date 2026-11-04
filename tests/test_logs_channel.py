@@ -495,7 +495,7 @@ class TestChannelApprovals:
 
 
 class TestDecisionRBAC:
-    """Owner or ``wallet``-holding sub-admin — never anybody else."""
+    """Owner or payment-review sub-admin — never anybody else."""
 
     def test_a_plain_user_gets_the_exact_denial(self, env, log_channel, outbox, card):
         topup = receipt_topup()
@@ -506,9 +506,9 @@ class TestDecisionRBAC:
         assert outbox.answers[-1] == ("cb1", NO_ACCESS, True)
         assert not outbox.edits  # the channel card is untouched
 
-    def test_a_wallet_sub_admin_may_approve(self, env, log_channel, outbox, card):
+    def test_a_payments_sub_admin_may_approve(self, env, log_channel, outbox, card):
         AdminService.add_sub_admin(
-            user_id="31337", added_by=OWNER, permissions="wallet", platform=PLATFORM
+            user_id="31337", added_by=OWNER, permissions="payments.manage", platform=PLATFORM
         )
         topup = receipt_topup()
         press(topup_id=topup.pk, user_id="31337", approve=True)
@@ -517,7 +517,9 @@ class TestDecisionRBAC:
         assert balance("4242") == 50_000
         assert "✅ تایید شد توسط 31337" in outbox.edits[-1][2]
 
-    def test_a_sub_admin_without_wallet_may_not_decide(self, env, log_channel, outbox, card):
+    def test_a_sub_admin_without_payment_review_may_not_decide(
+        self, env, log_channel, outbox, card
+    ):
         AdminService.add_sub_admin(
             user_id="31338", added_by=OWNER, permissions="stats", platform=PLATFORM
         )

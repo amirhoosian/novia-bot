@@ -260,6 +260,9 @@ ADMIN_SECTIONS: dict[str, Callable[..., str | tuple[str, dict]]] = {
 
 def handle_admin_add(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_add <user_id> [permissions]`` — add a sub-admin."""
+    if not rbac.can(user_id, "manage_admins", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("manage_admins"))
+        return
     parts = cmd.split()
     if len(parts) < 2:
         handler.send_message(
@@ -296,6 +299,9 @@ def handle_admin_add(handler: CommandHandler, chat_id: str, user_id: str, cmd: s
 
 def handle_admin_remove(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_remove <user_id>`` — remove a sub-admin."""
+    if not rbac.can(user_id, "manage_admins", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("manage_admins"))
+        return
     parts = cmd.split()
     if len(parts) < 2:
         handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_remove «شناسه»")
@@ -316,6 +322,9 @@ def handle_admin_remove(handler: CommandHandler, chat_id: str, user_id: str, cmd
 
 def handle_admin_perms(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_perms <user_id> <permissions>`` — change a sub-admin's access."""
+    if not rbac.can(user_id, "manage_admins", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("manage_admins"))
+        return
     parts = cmd.split()
     if len(parts) < 3:
         handler.send_message(
@@ -387,13 +396,17 @@ def handle_admin_toggle_subscription(
 
 def handle_admin_broadcast(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_broadcast <text>`` — send a message to every known user."""
+    from .auth import AdminAuth
+
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=handler.platform_name)
+    if not identity.can("broadcast.send"):
+        handler.send_message(chat_id, "⛔️ پیام همگانی فقط برای مدیر اصلی (مالک) است.")
+        return
     from .broadcast import broadcast
 
     text = cmd.split(maxsplit=1)[1].strip() if len(cmd.split(maxsplit=1)) > 1 else ""
     if not text:
         handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_broadcast «متن پیام»")
-        return
-    if not _require(handler, chat_id, user_id, "broadcast"):
         return
     # The shared service is also what the panel button and the WebApp call, so
     # all three surfaces send identically (and all three are audited).
@@ -403,6 +416,9 @@ def handle_admin_broadcast(handler: CommandHandler, chat_id: str, user_id: str, 
 
 def handle_admin_plan_create(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_plan_create <code> <title> <price> <days>`` — create a plan."""
+    if not rbac.can(user_id, "pricing", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("pricing"))
+        return
     parts = cmd.split()
     if len(parts) < 5:
         handler.send_message(
@@ -412,11 +428,6 @@ def handle_admin_plan_create(handler: CommandHandler, chat_id: str, user_id: str
         )
         return
     code, title, price, days = parts[1], parts[2], parts[3], parts[4]
-    if not _require(handler, chat_id, user_id, "plans"):
-        return
-    if not rbac.can(user_id, "pricing", platform=handler.platform_name):
-        handler.send_message(chat_id, rbac.deny_message("pricing"))
-        return
     try:
         int(price)
         int(days)
@@ -446,6 +457,9 @@ def handle_admin_plan_create(handler: CommandHandler, chat_id: str, user_id: str
 
 def handle_admin_plan_edit(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_plan_edit <code> <field=value> ...`` — edit a plan."""
+    if not rbac.can(user_id, "pricing", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("pricing"))
+        return
     parts = cmd.split()
     if len(parts) < 3:
         handler.send_message(
@@ -465,11 +479,6 @@ def handle_admin_plan_edit(handler: CommandHandler, chat_id: str, user_id: str, 
             handler.send_message(chat_id, f"❌ فیلد مجاز نیست: {key}")
             return
         payload[key] = int(value) if key in {"price", "duration_days"} else value
-    if not _require(handler, chat_id, user_id, "plans"):
-        return
-    if not rbac.can(user_id, "pricing", platform=handler.platform_name):
-        handler.send_message(chat_id, rbac.deny_message("pricing"))
-        return
     from apps.subscriptions.services import SubscriptionService
 
     plan = SubscriptionService.get_plan(code)
@@ -499,16 +508,14 @@ def handle_admin_plan_edit(handler: CommandHandler, chat_id: str, user_id: str, 
 
 def handle_admin_plan_delete(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_plan_delete <code>`` — delete a plan."""
+    if not rbac.can(user_id, "pricing", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("pricing"))
+        return
     parts = cmd.split()
     if len(parts) < 2:
         handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_plan_delete «کد»")
         return
     code = parts[1]
-    if not _require(handler, chat_id, user_id, "plans"):
-        return
-    if not rbac.can(user_id, "pricing", platform=handler.platform_name):
-        handler.send_message(chat_id, rbac.deny_message("pricing"))
-        return
     from apps.subscriptions.models import Plan
 
     plan = Plan.objects.filter(code=code).first()
@@ -533,6 +540,9 @@ def handle_admin_plan_delete(handler: CommandHandler, chat_id: str, user_id: str
 
 def handle_admin_discount(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_discount <code> <percent> [title]`` — create a discount code."""
+    if not rbac.can(user_id, "pricing", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("pricing"))
+        return
     parts = cmd.split()
     if len(parts) < 3:
         handler.send_message(
@@ -543,8 +553,6 @@ def handle_admin_discount(handler: CommandHandler, chat_id: str, user_id: str, c
         return
     code, percent = parts[1], parts[2]
     title = " ".join(parts[3:]) or f"تخفیف {percent}٪"
-    if not _require(handler, chat_id, user_id, "discount"):
-        return
     try:
         percent_value = int(percent)
         if not 0 <= percent_value <= 100:
@@ -709,6 +717,9 @@ def _restrict_command(
 
 def handle_admin_maintenance(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_maintenance on|off [message]`` — the global kill switch (owner)."""
+    if not rbac.can(user_id, "global_settings", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("global_settings"))
+        return
     from apps.core import bot_settings
 
     parts = cmd.split(maxsplit=2)
@@ -719,9 +730,6 @@ def handle_admin_maintenance(handler: CommandHandler, chat_id: str, user_id: str
             "متن پیام:\n"
             f"«{bot_settings.maintenance_message()}»",
         )
-        return
-    if not rbac.can(user_id, "global_settings", platform=handler.platform_name):
-        handler.send_message(chat_id, rbac.deny_message("global_settings"))
         return
     enabled = parts[1].lower() in {"on", "روشن"}
     message = parts[2].strip() if len(parts) > 2 else ""
@@ -742,26 +750,22 @@ def handle_admin_maintenance(handler: CommandHandler, chat_id: str, user_id: str
 def handle_admin_sales(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_sales on|off`` — open/close the sales window.
 
-    The owner always holds ``sales.manage``; a sub-admin needs it granted
-    explicitly (``ADMIN_PERMISSIONS["sales.manage"]``). The switch itself is
-    flipped by :meth:`apps.adminpanel.domain.AdminService.set_sales`, the same
-    service the WebApp sales control calls.
+    The global sales switch is owner-only. The setting is changed through
+    :meth:`apps.adminpanel.domain.AdminService.set_sales`, the same service
+    the WebApp sales control calls.
     """
     from apps.core import bot_settings
 
     from .auth import AdminAuth
 
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=handler.platform_name)
+    if not identity.can("sales.manage"):
+        handler.send_message(chat_id, "⛔️ کنترل فروش فقط برای مدیر اصلی (مالک) است.")
+        return
     parts = cmd.split()
     if len(parts) < 2 or parts[1].lower() not in {"on", "off", "باز", "بسته"}:
         state = "باز ✅" if bot_settings.sales_open() else "بسته ❌"
         handler.send_message(chat_id, f"ℹ️ وضعیت فروش: {state}\nنحوه استفاده: /admin_sales on|off")
-        return
-    identity = AdminAuth.resolve(user_id=str(user_id), platform=handler.platform_name)
-    if not identity.can("sales.manage"):
-        handler.send_message(
-            chat_id,
-            "⛔️ کنترل فروش فقط برای مدیر اصلی (مالک) یا ادمین دارای دسترسی " "«sales.manage» است.",
-        )
         return
     open_ = parts[1].lower() in {"on", "باز"}
     from .domain import AdminService as DomainAdminService
@@ -779,6 +783,9 @@ def handle_admin_sales(handler: CommandHandler, chat_id: str, user_id: str, cmd:
 
 def handle_admin_perm_toggle(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_perm_toggle <user_id> <permission>`` — flip one admin permission."""
+    if not rbac.can(user_id, "manage_admins", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("manage_admins"))
+        return
     from apps.core.permissions import ALL_PERMISSIONS
 
     from .auth import ADMIN_PERMISSIONS, OWNER_ONLY_ACTIONS, AuthorizationError
@@ -792,10 +799,6 @@ def handle_admin_perm_toggle(handler: CommandHandler, chat_id: str, user_id: str
             f"دسترسی‌های تفکیکی: {', '.join(ADMIN_PERMISSIONS)}",
         )
         return
-    if not rbac.can(user_id, "manage_admins", platform=handler.platform_name):
-        handler.send_message(chat_id, rbac.deny_message("manage_admins"))
-        return
-
     target, permission = parts[1], parts[2].strip().lower()
     if permission in OWNER_ONLY_ACTIONS:
         handler.send_message(chat_id, f"❌ دسترسی «{permission}» فقط برای مالک است.")
@@ -836,15 +839,15 @@ def handle_admin_perm_toggle(handler: CommandHandler, chat_id: str, user_id: str
 
 def handle_admin_delete_user(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_delete_user <user_id>`` — delete a user's data (owner only)."""
+    if not rbac.can(user_id, "delete_user", platform=handler.platform_name):
+        handler.send_message(chat_id, rbac.deny_message("delete_user"))
+        return
     parts = cmd.split()
     if len(parts) < 2:
         handler.send_message(chat_id, "ℹ️ نحوه استفاده: /admin_delete_user «شناسه»")
         return
     target = parts[1]
     if not _require(handler, chat_id, user_id, "users"):
-        return
-    if not rbac.can(user_id, "delete_user", platform=handler.platform_name):
-        handler.send_message(chat_id, rbac.deny_message("delete_user"))
         return
     from apps.payments.models import Payment
     from apps.subscriptions.models import Subscription

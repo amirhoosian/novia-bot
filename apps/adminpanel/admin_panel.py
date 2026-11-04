@@ -284,8 +284,12 @@ def _markup(rows: list[list[tuple[str, str]]]) -> dict:
 def _stats_screen(identity: Identity) -> dict:
     """The statistics section."""
     s = AdminService.stats(platform=identity.platform)
-    tools = AdminService.top_tools(platform=identity.platform, limit=5)
-    tool_lines = "\n".join(f"• {a} — {n:,}" for a, n in tools) or "—"
+    # Tool-usage history is owner-only (tools.history permission).
+    if identity.can("tools.history"):
+        tools = AdminService.top_tools(platform=identity.platform, limit=5)
+        tool_lines = "\n".join(f"• {a} — {n:,}" for a, n in tools) or "—"
+    else:
+        tool_lines = "— (فقط برای مدیر اصلی)"
     return {
         "text": (
             "📊 <b>آمار سیستم</b>\n"

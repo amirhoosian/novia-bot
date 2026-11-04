@@ -703,7 +703,7 @@ class AdminService:
         neither interface can diverge in permission, audit or notification.
 
         Args:
-            actor: The acting identity — needs ``sales.manage``.
+            actor: The acting identity — must be the configured owner.
             open_: ``True`` to allow purchases again.
             reason: Audit reason; a plain description is used when empty.
 
@@ -711,7 +711,7 @@ class AdminService:
             The resulting window state.
 
         Raises:
-            AuthorizationError: When the actor lacks ``sales.manage``.
+            AuthorizationError: When the actor is not the owner.
             AdminError: When the switch cannot be written.
         """
         AdminAuth.authorize(actor, "sales.manage")
@@ -890,7 +890,7 @@ class AdminService:
             reason: Optional audit reason.
 
         Returns:
-            The stored, normalized permission list.
+            The effective granular permission list.
 
         Raises:
             AuthorizationError: When the actor is not the owner.
@@ -905,6 +905,10 @@ class AdminService:
         stored = Records.set_permissions(
             user_id=target, permissions=permissions, platform=actor.platform
         )
+        from .permissions import effective_admin_permissions
+
+        updated = Records.get(target, actor.platform)
+        effective = sorted(effective_admin_permissions(updated)) if updated else stored
         _audit(
             actor=actor,
             action="admin_perms",
@@ -913,7 +917,7 @@ class AdminService:
             detail={"permissions": list(stored)},
             notify=True,
         )
-        return list(stored)
+        return effective
 
     # --- reports ---
 
@@ -1050,6 +1054,8 @@ def _admin_row(admin, platform: str) -> dict:
     """
     from apps.users.models import UserProfile
 
+    from .permissions import effective_admin_permissions
+
     profile = UserProfile.objects.filter(platform=platform, user_id=str(admin.user_id)).first()
     return {
         "user_id": str(admin.user_id),
@@ -1058,7 +1064,7 @@ def _admin_row(admin, platform: str) -> dict:
         "role": admin.get_role_display(),
         "is_main": bool(getattr(admin, "is_main", False)),
         "is_active": bool(admin.is_active),
-        "permissions": list(admin.permissions or []),
+        "permissions": sorted(effective_admin_permissions(admin)),
         "added_by": str(admin.added_by or ""),
     }
 

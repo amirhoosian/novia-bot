@@ -281,7 +281,11 @@ def handle_admin_payments(
 
 def handle_admin_setcard(handler: CommandHandler, chat_id: str, user_id: str, cmd: str) -> None:
     """``/admin_setcard <number> <holder> <bank>`` — rotate the card."""
-    if not _require_admin(handler, chat_id, user_id, "payments.manage"):
+    from apps.adminpanel.auth import AdminAuth
+
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=handler.platform_name)
+    if not identity.can("settings.manage"):
+        handler.send_message(chat_id, "⛔️ تغییر اطلاعات پرداخت فقط برای مدیر اصلی (مالک) است.")
         return
     parts = cmd.split()
     if len(parts) < 3:
@@ -463,12 +467,12 @@ def handle_topup_decision(
         user_id: Id of the admin who pressed.
         chat_id: Chat the button belongs to.
     """
-    from apps.core.permissions import has_permission, is_main_admin
+    from apps.adminpanel.auth import AdminAuth
 
     from .topup import APPROVE_PREFIX, REJECT_PREFIX, TopUpService
 
-    allowed = is_main_admin(user_id, platform) or has_permission(user_id, "wallet", platform)
-    if not allowed:
+    identity = AdminAuth.resolve(user_id=str(user_id), platform=platform)
+    if not identity.can("payments.manage"):
         _answer(platform, callback_query_id, NO_ACCESS, alert=True)
         return
 

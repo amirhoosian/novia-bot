@@ -188,11 +188,14 @@ def test_owner_can_view_stats(client, env, target_user) -> None:
 @pytest.fixture
 def limited_admin(env):
     """A sub-admin with users.view only (no wallet/adjust, no manage)."""
+    from apps.adminpanel.permissions import permission_overrides_for
+
     AdminUser.objects.create(
         user_id=SUB_ADMIN,
         platform=PLATFORM,
         role=AdminRole.SUB,
         permissions=["users"],
+        permission_overrides=permission_overrides_for(["users"]),
         is_active=True,
     )
     return SUB_ADMIN
@@ -212,11 +215,14 @@ def test_admin_without_wallet_permission_is_rejected(
 
 def test_admin_without_manage_cannot_ban(client, env, target_user) -> None:
     """An Admin holding only ``users.view`` cannot ban."""
+    from apps.adminpanel.permissions import permission_overrides_for
+
     AdminUser.objects.create(
         user_id="444",
         platform=PLATFORM,
         role=AdminRole.SUB,
         permissions=["users.view"],
+        permission_overrides=permission_overrides_for(["users.view"]),
         is_active=True,
     )
     response = post(
@@ -308,12 +314,14 @@ def test_every_route_rejects_normal_users(client, env, target_user, url, method,
 def test_permission_matrix_matches_the_granted_keys(client, env, target_user) -> None:
     """Each route is answered exactly for the identities holding its key."""
     from apps.adminpanel.models import AdminRole, AdminUser
+    from apps.adminpanel.permissions import permission_overrides_for
 
     AdminUser.objects.create(
         user_id="600",
         platform=PLATFORM,
         role=AdminRole.SUB,
         permissions=["users.view", "statistics.view"],
+        permission_overrides=permission_overrides_for(["users.view", "statistics.view"]),
         is_active=True,
     )
     assert get(client, USERS, "600").status_code == 200
@@ -411,9 +419,8 @@ def test_admin_without_sales_permission_is_refused(client, env, limited_admin) -
     assert bot_settings.sales_open() is True
 
 
-def test_admin_with_sales_permission_can_close_sales(client, env) -> None:
-    """``sales.manage`` is the whole authorization rule, on both interfaces."""
-    from apps.adminpanel.models import AdminAuditLog
+def test_admin_cannot_close_sales_even_with_the_legacy_permission(client, env) -> None:
+    """Global sales availability is owner-only, even for crafted permission data."""
     from apps.core import bot_settings
 
     AdminUser.objects.create(
@@ -424,13 +431,10 @@ def test_admin_with_sales_permission_can_close_sales(client, env) -> None:
         is_active=True,
     )
 
-    with patch("apps.platforms.registry.get_connector"):
-        response = post(client, SALES, {"open": False}, "701")
+    response = post(client, SALES, {"open": False}, "701")
 
-    assert response.status_code == 200
-    assert response.json()["open"] is False
-    assert bot_settings.sales_open() is False
-    assert AdminAuditLog.objects.filter(action="sales_closed", admin_id="701").exists()
+    assert response.status_code == 403
+    assert bot_settings.sales_open() is True
 
 
 # --- admin management --------------------------------------------------------
@@ -472,10 +476,12 @@ def test_owner_can_add_admin(client, env, mock_connector) -> None:
 
 
 def test_owner_can_add_admin_without_permissions(client, env, mock_connector) -> None:
-    """Owner can add admin with no initial permissions."""
+    """An admin added without overrides receives the operational defaults."""
     response = post(client, ADMINS, {"user_id": "8888", "reason": "no perms"}, OWNER)
     assert response.status_code == 200
-    assert response.json()["admin"]["permissions"] == []
+    granted = set(response.json()["admin"]["permissions"])
+    assert {"payments.view", "payments.manage", "users.view", "statistics.view"} <= granted
+    assert not {"admins.manage", "settings.manage", "activity.view", "tools.history"} & granted
 
 
 def test_owner_can_retrieve_admin_detail(client, env, mock_connector) -> None:
@@ -488,7 +494,7 @@ def test_owner_can_retrieve_admin_detail(client, env, mock_connector) -> None:
     data = response.json()
     assert data["ok"] is True
     assert data["admin"]["user_id"] == "7777"
-    assert "stats" in data["admin"]["permissions"]
+    assert "statistics.view" in data["admin"]["permissions"]
 
 
 def test_owner_can_update_admin_permissions(client, env, mock_connector) -> None:
@@ -501,10 +507,11 @@ def test_owner_can_update_admin_permissions(client, env, mock_connector) -> None
         OWNER,
     )
     assert response.status_code == 200
-    assert set(response.json()["permissions"]) == {"stats", "wallet.adjust"}
+    expected = {"statistics.view", "wallet.adjust"}
+    assert set(response.json()["permissions"]) == expected
     # Verify it's updated in the list
     detail = get(client, f"{ADMINS}6666/", OWNER)
-    assert set(detail.json()["admin"]["permissions"]) == {"stats", "wallet.adjust"}
+    assert set(detail.json()["admin"]["permissions"]) == expected
 
 
 def test_owner_can_remove_admin(client, env, mock_connector) -> None:

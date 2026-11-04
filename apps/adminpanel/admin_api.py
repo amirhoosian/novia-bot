@@ -13,8 +13,6 @@ re-checks server-side.
 
 from __future__ import annotations
 
-import logging
-
 from rest_framework import permissions, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
@@ -23,8 +21,6 @@ from apps.adminpanel.auth import ADMIN_PERMISSIONS, AdminAuth, AuthorizationErro
 from apps.adminpanel.domain import AdminError, AdminService
 from apps.bridge.miniapp import MiniAppError
 from apps.bridge.webapp_views import PLATFORM, _authenticate, _rejected
-
-logger = logging.getLogger(__name__)
 
 
 def _identity(request):
@@ -343,10 +339,14 @@ def webapp_admin_stats(request):
                 "revenue": s.revenue,
                 "files_total": s.files_total,
             },
-            "top_tools": [
-                {"action": a, "count": n}
-                for a, n in AdminService.top_tools(platform=PLATFORM, limit=5)
-            ],
+            "top_tools": (
+                [
+                    {"action": a, "count": n}
+                    for a, n in AdminService.top_tools(platform=PLATFORM, limit=5)
+                ]
+                if identity.can("tools.history")
+                else []
+            ),
         }
     )
 
@@ -369,9 +369,7 @@ def webapp_admin_sales(request):
     if error is not None:
         return error
     if not identity.can("sales.manage"):
-        return _forbidden(
-            "⛔️ کنترل فروش فقط برای مدیر اصلی (مالک) یا ادمین دارای دسترسی " "«sales.manage» است."
-        )
+        return _forbidden("⛔️ کنترل فروش فقط برای مدیر اصلی (مالک) است.")
     from apps.core import bot_settings
 
     if request.method == "GET":

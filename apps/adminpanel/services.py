@@ -2,8 +2,8 @@
 
 Rules enforced here:
 
-* the main admin (``BALE_ADMIN_USER_ID``) always has full power;
-* sub-admins only get the permissions stored on their record;
+* the configured main admin always has full power;
+* sub-admins receive the operational defaults, subject to owner overrides;
 * *critical* actions (see :class:`apps.adminpanel.models.CriticalAction`) are
   queued as :class:`~apps.adminpanel.models.PendingApproval` and only executed
   after the main admin presses ``[✅ تایید]``.
@@ -27,6 +27,12 @@ from apps.core.permissions import (
 from .auth import ADMIN_PERMISSIONS, OWNER_ONLY_ACTIONS
 from .domain import AdminError
 from .models import AdminRole, AdminUser, ApprovalStatus, CriticalAction, PendingApproval
+from .permissions import (
+    ADMIN_ONLY,
+    OWNER_ONLY_LEGACY,
+    apply_default_permissions,
+    permission_overrides_for,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +66,8 @@ def normalize_permissions(raw: Any) -> list[str]:
     else:
         items = [str(raw).strip()]
     known = set(ALL_PERMISSIONS) | set(ADMIN_PERMISSIONS)
-    return sorted({p for p in items if p in known and p not in OWNER_ONLY_ACTIONS})
+    forbidden = OWNER_ONLY_ACTIONS | OWNER_ONLY_LEGACY
+    return sorted({p for p in items if p in known and p not in forbidden})
 
 
 class AdminService:
@@ -170,6 +177,7 @@ class AdminService:
         if is_main_admin(user_id, platform):
             raise AdminError("این شناسه مدیر اصلی است.")
         key = str(user_id)
+        normalized = normalize_permissions(permissions)
         existing = AdminUser.objects.filter(user_id=key, platform=platform).first()
         if existing is not None:
             if existing.is_active:
@@ -177,20 +185,33 @@ class AdminService:
             # Removal is a soft delete: the tombstone must not block a later
             # re-add, otherwise a removed admin could never come back.
             existing.role = AdminRole.SUB
-            existing.permissions = normalize_permissions(permissions)
             existing.added_by = str(added_by)
             existing.is_active = True
+            if normalized:
+                existing.permissions = normalized
+                existing.permission_overrides = permission_overrides_for(normalized)
             existing.save(
-                update_fields=["role", "permissions", "added_by", "is_active", "updated_at"]
+                update_fields=[
+                    "role",
+                    "permissions",
+                    "permission_overrides",
+                    "added_by",
+                    "is_active",
+                    "updated_at",
+                ]
             )
+            if not normalized:
+                apply_default_permissions(existing)
             return existing
-        return AdminUser.objects.create(
+        new_admin = AdminUser.objects.create(
             user_id=key,
             platform=platform,
             role=AdminRole.SUB,
-            permissions=normalize_permissions(permissions),
+            permissions=normalized or sorted(ADMIN_ONLY),
+            permission_overrides=permission_overrides_for(normalized) if normalized else None,
             added_by=str(added_by),
         )
+        return new_admin
 
     @staticmethod
     def remove_admin(*, user_id: str, platform: str | None = None) -> bool:
@@ -223,7 +244,8 @@ class AdminService:
         if record.is_main:
             raise AdminError("دسترسی مدیر اصلی قابل تغییر نیست.")
         record.permissions = normalize_permissions(permissions)
-        record.save(update_fields=["permissions", "updated_at"])
+        record.permission_overrides = permission_overrides_for(record.permissions)
+        record.save(update_fields=["permissions", "permission_overrides", "updated_at"])
         return record.permissions
 
     @staticmethod

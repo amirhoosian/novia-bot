@@ -1,9 +1,8 @@
 """Admin users and pending approval requests.
 
-The main admin (id ``259162804`` by default) has full power. Sub-adins only get
-the permissions listed in their JSON ``permissions`` field, and *critical*
-actions always require the main admin's approval through
-:class:`PendingApproval`.
+The configured owner has full authority. Ordinary admins receive operational
+permission defaults unless ``permission_overrides`` records an owner decision.
+Critical actions may also require owner approval through :class:`PendingApproval`.
 """
 
 from __future__ import annotations
@@ -48,6 +47,7 @@ class AdminUser(models.Model):
     platform = models.CharField(max_length=50, default="bale", db_index=True)
     role = models.CharField(max_length=10, choices=AdminRole.choices, default=AdminRole.SUB)
     permissions = models.JSONField(default=list, blank=True)
+    permission_overrides = models.JSONField(null=True, blank=True, default=None)
     added_by = models.CharField(max_length=191, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -73,11 +73,12 @@ class AdminUser(models.Model):
             permission: Permission key, e.g. ``wallet``.
 
         Returns:
-            ``True`` for the main admin (full power) or when listed.
+            ``True`` for the configured owner or when granted by the
+            effective permission defaults and owner overrides.
         """
-        if not self.is_active:
-            return False
-        return self.is_main or permission in (self.permissions or [])
+        from .permissions import has_admin_permission
+
+        return has_admin_permission(self, permission)
 
 
 class PendingApproval(models.Model):

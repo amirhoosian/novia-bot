@@ -276,19 +276,23 @@ def approve(
     Returns:
         ``(request, message)``; ``request`` is ``None`` when it does not exist.
     """
+    from apps.adminpanel.auth import AdminAuth
+    from apps.core.permissions import default_platform
     from apps.subscriptions.services import SubscriptionService
 
+    scope = str(platform or default_platform())
     with transaction.atomic():
         obj = (
             PaymentRequest.objects.select_for_update()
             .select_related("plan")
-            .filter(pk=request_id)
+            .filter(pk=request_id, platform=scope)
             .first()
         )
         if obj is None:
             return None, "❌ این درخواست پیدا نشد."
-        if platform and obj.platform != str(platform):
-            return obj, "❌ این درخواست متعلق به این پلتفرم نیست."
+        identity = AdminAuth.resolve(user_id=str(reviewer), platform=scope)
+        if not identity.can("payments.manage"):
+            return None, "⛔️ شما دسترسی بررسی پرداخت‌ها را ندارید."
         if not obj.is_pending:
             return obj, f"ℹ️ این درخواست قبلاً {obj.get_status_display()} شده است."
         SubscriptionService.activate(
@@ -335,17 +339,22 @@ def reject(
     Returns:
         ``(request, message)``; ``request`` is ``None`` when it does not exist.
     """
+    from apps.adminpanel.auth import AdminAuth
+    from apps.core.permissions import default_platform
+
+    scope = str(platform or default_platform())
     with transaction.atomic():
         obj = (
             PaymentRequest.objects.select_for_update()
             .select_related("plan")
-            .filter(pk=request_id)
+            .filter(pk=request_id, platform=scope)
             .first()
         )
         if obj is None:
             return None, "❌ این درخواست پیدا نشد."
-        if platform and obj.platform != str(platform):
-            return obj, "❌ این درخواست متعلق به این پلتفرم نیست."
+        identity = AdminAuth.resolve(user_id=str(reviewer), platform=scope)
+        if not identity.can("payments.manage"):
+            return None, "⛔️ شما دسترسی بررسی پرداخت‌ها را ندارید."
         if not obj.is_pending:
             return obj, f"ℹ️ این درخواست قبلاً {obj.get_status_display()} شده است."
         obj.reject(reviewer=reviewer, reason=reason)

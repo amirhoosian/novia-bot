@@ -43,12 +43,14 @@ def owner() -> str:
 def sub_admin(owner):
     """An active sub-admin with a limited permission set."""
     from apps.adminpanel.models import AdminRole, AdminUser
+    from apps.adminpanel.permissions import permission_overrides_for
 
     return AdminUser.objects.create(
         user_id=SUB_ADMIN,
         platform=PLATFORM,
         role=AdminRole.SUB,
         permissions=["users", "stats"],
+        permission_overrides=permission_overrides_for(["users", "stats"]),
         is_active=True,
     ).user_id
 

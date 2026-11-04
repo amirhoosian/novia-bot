@@ -1025,3 +1025,24 @@ dependencies were not changed.
 - Full-suite status remains one environment-specific root-permission failure in
   `test_prompt_store_handles_cache_permission_failure_gracefully`; no file or
   WebApp regression failures were observed.
+
+## Step 14 — Admin permission defaults and owner boundary (2026-11-04)
+
+**Changes:** Centralized admin permissions and added nullable owner overrides
+with migration backfill from recorded admin audit decisions. Ordinary admins
+without explicit owner decisions receive the operational permission defaults;
+explicit disabled permissions remain disabled through profile edits,
+reactivation, and initialization. Owner-only bot/global controls, platform and
+channel settings, administrator management, global sales, broadcast, audit
+activity, and tool-usage history are denied by server-side checks. Payment
+decisions use `payments.manage`, preserve existing transaction workflows, and
+are scoped to the active platform.
+
+**Verification:** Focused permission tests: 28 passed. Combined relevant admin,
+payment, logging, frontend, and support suites: 571 passed, 22 existing
+multiprocessing deprecation warnings. Django `check` passed with the existing
+Bale-disabled warning; `makemigrations --check --dry-run` found no drift.
+Focused Ruff, Black, isort, and mypy checks passed. Broader Ruff/format checks
+still report pre-existing findings in legacy regions of touched files; no
+unrelated formatting cleanup was applied. No production migration/deployment,
+restart, real notification/payment, commit, or push was performed.
